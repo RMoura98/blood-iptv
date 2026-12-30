@@ -28,13 +28,16 @@ pub struct Reel {
     pub sounds: Vec<Track>
     scale: u64
     pub trouble: str
+    /// Only for a film without an index: where its pieces begin, as far as known, and the end.
+    pub marks: Vec<Mark>
+    step: u64
 }
 
 priv fn blank_track() -> Track {
     Track { number: 0, codec: "", language: "", name: "", main: true, setup: [], width: 0, height: 0, rate: 48_000, channels: 2, frame_ns: 0, prefix: [], trouble: "" }
 }
 
-priv fn no_reel(why: str) -> Reel { Reel { parts: [], video: blank_track(), sounds: [], scale: 1_000_000, trouble: why.clone() } }
+priv fn no_reel(why: str) -> Reel { Reel { parts: [], video: blank_track(), sounds: [], scale: 1_000_000, trouble: why.clone(), marks: [], step: 0 } }
 
 /// One element's id, its body and its end. An end of `u64.MAX` means "not said".
 @derive(Copy)
@@ -88,8 +91,9 @@ priv fn decimal(b: [u8], e: Elem) -> f64 {
 
 priv fn letters(b: [u8], e: Elem) -> str { std.text.from_utf8_lossy(b[e.body..e.end]).replace("\0", "") }
 
-/// Reads the film's index: its tracks, and where each stretch of a few seconds lies.
-pub fn open_reel(read: |u64, u64| -> Option<std.bytes.Bytes>) -> Reel {
+/// Reads the film's index: its tracks, and where each stretch of a few seconds lies. `measure`
+/// gives the size of the file, once some of it has been read.
+pub fn open_reel(read: |u64, u64| -> Option<std.bytes.Bytes>, measure: || -> u64) -> Reel {
     let gone = "The film could not be read."
     let top = read(0, 64) ?? return no_reel(gone)
     let ebml = elem(top.view_of(), 0) ?? return no_reel("This isn't a film that can be played.")
@@ -144,7 +148,12 @@ pub fn open_reel(read: |u64, u64| -> Option<std.bytes.Bytes>) -> Reel {
             cues = read_cues(b.view_of(), 0)
         }
     }
-    if cues.len() == 0 { return no_reel("This film has no index, so it can't be played yet.") }
+    if cues.len() == 0 {
+        let size = measure()
+        // A film cut short is not as long as it says.
+        let short = seg.end != std.u64.MAX && seg.end > size
+        return open_loose(read, size, at, if short { 0 } else { (long * scale.to_f64()).to_u64() }, tracks, tracks[video], scale)
+    }
 
     // Cut at least every six seconds, always where a picture can start.
     let marks: Vec<(u64, u64)> = []
@@ -164,8 +173,13 @@ pub fn open_reel(read: |u64, u64| -> Option<std.bytes.Bytes>) -> Reel {
         parts.push(Part { at: from, len: (if more { base + marks[i + 1].1 } else { last }) - from, start_ns: marks[i].0, long_ns: (if more { marks[i + 1].0 } else { end_ns }) - marks[i].0 })
     }
 
-    // Dolby sound describes itself only in its frames, so look at the first few seconds.
     let first = read(parts[0].at, parts[0].len) ?? return no_reel(gone)
+    Reel { parts, video: tracks[video].clone(), sounds: sounds_in(tracks, first.view_of(), scale), scale, trouble: "", marks: [], step: 0 }
+}
+
+/// The sound tracks that can be played. Dolby sound describes itself only in its frames, so
+/// `first` is the first few seconds of the film.
+priv fn sounds_in(tracks: Vec<Track>, first: [u8], scale: u64) -> Vec<Track> {
     let sounds: Vec<Track> = []
     for t in tracks {
         if !t.codec.starts_with("A_") || t.trouble.len() > 0 { continue }
@@ -173,17 +187,17 @@ pub fn open_reel(read: |u64, u64| -> Option<std.bytes.Bytes>) -> Reel {
         if !ok || (t.codec == "A_AAC" && t.setup.len() < 2) { continue }
         let one = t.clone()
         if t.codec == "A_AC3" || t.codec == "A_EAC3" {
-            let f = frames(first.view_of(), t.number, scale)
+            let f = frames(first, t.number, scale, 0)
             if f.len() == 0 { continue }
             let start = f[0].at
-            one.setup = dolby_setup(first.view_of()[start..start + f[0].len], t.codec == "A_EAC3")
+            one.setup = dolby_setup(first[start..start + f[0].len], t.codec == "A_EAC3")
             if one.setup.len() == 0 { continue }
         }
         sounds.push(move one)
     }
     // The one the film marks as its main sound comes first.
     sounds.sort_by { a, b => a.order().cmp(b.order()) }
-    Reel { parts, video: tracks[video].clone(), sounds, scale, trouble: "" }
+    sounds
 }
 
 priv fn read_track(b: [u8], t: Elem) -> Track {
@@ -244,10 +258,10 @@ priv fn read_cues(b: [u8], from: u64) -> Vec<(u64, u64)> {
 priv struct Frame { at: u64, len: u64, ns: u64 }
 
 /// The frames of one track in a stretch of clusters, in file order. Frames packed together share
-/// the time of the first.
-priv fn frames(b: [u8], track: u64, scale: u64) -> Vec<Frame> {
+/// the time of the first. `begin` is the time of the cluster that `b` starts inside, if any.
+priv fn frames(b: [u8], track: u64, scale: u64, begin: i64) -> Vec<Frame> {
     let out: Vec<Frame> = []
-    let cluster: i64 = 0
+    let cluster = begin
     let at: u64 = 0
     while at < b.len() {
         let e = elem(b, at) ?? break
@@ -450,9 +464,10 @@ priv fn put_track(mut b: std.bytes.Bytes, t: Track, id: u32, video: bool) {
 /// Rewraps part `k`, whose raw bytes are `raw`.
 pub fn Reel.piece(m: Reel, raw: [u8], k: u64, track: u64) -> std.bytes.Bytes {
     let b = std.bytes.Bytes.new()
-    let pictures = frames(raw, m.video.number, m.scale)
+    let begin: i64 = if k < m.marks.len() { m.marks[k].cluster } else { 0 }
+    let pictures = frames(raw, m.video.number, m.scale, begin)
     let has = track < m.sounds.len()
-    let sound = if has { frames(raw, m.sounds[track].number, m.scale) } else { [] }
+    let sound = if has { frames(raw, m.sounds[track].number, m.scale, begin) } else { [] }
     let moof = open_box(mut b, "moof")
     let mfhd = full_box(mut b, "mfhd", 0, 0); b.push_u32_be((k + 1).to_u32()); shut_box(mut b, mfhd)
     let data_marks: Vec<u64> = []

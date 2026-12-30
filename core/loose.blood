@@ -1,0 +1,207 @@
+/// MKV films without an index. The player is told of evenly spaced cuts straight away, and where
+/// each one lies in the file is looked up when it is needed: jump to roughly the right place, then
+/// walk to the last picture before the cut that stands on its own.
+namespace blood_iptv
+
+/// Where a piece begins, and the time of the cluster around it.
+@derive(Copy)
+pub struct Mark { pub at: u64, cluster: i64, pub known: bool }
+
+priv const CHUNK: u64 = 256 * 1024
+/// Stretches shorter than this are walked rather than searched.
+priv const SHORT: u64 = 2 * 1024 * 1024
+
+/// What a walk through the film came across.
+priv struct Walk {
+    /// The last picture up to the asked time that stands on its own.
+    mark: Option<Mark>
+    keys: u64
+    latest_ns: u64
+    /// The film ended first.
+    over: bool
+}
+
+/// A stretch of the film held in memory, so that small looks don't each read the disk.
+priv struct Window { at: u64, bytes: std.bytes.Bytes }
+
+/// Brings `n` bytes at `at` into the window, fewer at the end of the film.
+priv fn Window.look(mut w: Window, read: |u64, u64| -> Option<std.bytes.Bytes>, at: u64, n: u64) -> bool {
+    if at >= w.at && at + n <= w.at + w.bytes.len() { return true }
+    w.bytes = read(at, CHUNK) ?? return false
+    w.at = at
+    true
+}
+
+/// The time of the cluster at `at`, if there really is one.
+priv fn cluster_time(b: [u8], at: u64) -> Option<u64> {
+    let c = elem(b, at) ?? return .None
+    if c.id != 0x1f43b675 { return .None }
+    let p = c.body
+    for _i in 0..3u64 {
+        let e = elem(b, p) ?? return .None
+        if e.end > b.len() { return .None }
+        if e.id == 0xe7 { return if e.end - e.body <= 8 { .Some(number(b, e)) } else { .None } }
+        // A checksum or padding may come first.
+        if e.id != 0xbf && e.id != 0xec { return .None }
+        p = e.end
+    }
+    .None
+}
+
+/// The first cluster that begins in `from..to`: its place and time. The outer `None` means the
+/// film couldn't be read.
+priv fn next_cluster(read: |u64, u64| -> Option<std.bytes.Bytes>, from: u64, to: u64) -> Option<Option<(u64, u64)>> {
+    let p = from
+    while p < to {
+        let b = read(p, CHUNK + 64) ?? return .None
+        let v = b.view_of()
+        for i in 0..std.num.min(std.num.min(v.len(), CHUNK), to - p) {
+            if v[i] != 0x1f || i + 4 > v.len() || v[i + 1] != 0x43 || v[i + 2] != 0xb6 || v[i + 3] != 0x75 { continue }
+            if cluster_time(v, i) is .Some(t) { return .Some(.Some((p + i, t))) }
+        }
+        if v.len() < CHUNK { break }
+        p += CHUNK
+    }
+    .Some(.None)
+}
+
+/// Goes through the film from `from` until just past `until_ns`.
+priv fn walk(read: |u64, u64| -> Option<std.bytes.Bytes>, size: u64, track: u64, scale: u64, from: Mark, until_ns: u64) -> Option<Walk> {
+    let out = Walk { mark: .None, keys: 0, latest_ns: 0, over: false }
+    let w = Window { at: 0, bytes: std.bytes.Bytes.new() }
+    let cluster = from.cluster
+    let at = from.at
+    while at < size {
+        if !w.look(read, at, 64) { return .None }
+        let e = elem(w.bytes.view_of(), at - w.at) ?? Elem { id: 0, body: 0, end: std.u64.MAX }
+        if e.id == 0x1f43b675 { at = w.at + e.body; continue }
+        if e.end == std.u64.MAX || w.at + e.end > size {
+            // Damaged here, so carry on from the next cluster.
+            let next = next_cluster(read, at + 1, size) ?? return .None
+            let .Some(c) = next else { break }
+            at = c.0
+            continue
+        }
+        let end = w.at + e.end
+        if e.id == 0xe7 && e.end <= w.bytes.len() { cluster = number(w.bytes.view_of(), e).to_i64() }
+        let block: Option<Elem> = .None
+        let key = false
+        if e.id == 0xa3 { block = .Some(Elem { id: e.id, body: w.at + e.body, end }) }
+        if e.id == 0xa0 {
+            // A block in a group leans on others when the group says so.
+            key = true
+            let p = w.at + e.body
+            while p < end {
+                if !w.look(read, p, 64) { return .None }
+                let x = elem(w.bytes.view_of(), p - w.at) ?? break
+                if x.end == std.u64.MAX { break }
+                if x.id == 0xa1 { block = .Some(Elem { id: x.id, body: w.at + x.body, end: w.at + x.end }) }
+                if x.id == 0xfb { key = false }
+                p = w.at + x.end
+            }
+        }
+        if block is .Some(b) {
+            if !w.look(read, b.body, 16) { return .None }
+            let v = w.bytes.view_of()
+            let p = b.body - w.at
+            if vint(v, p, false) is .Some(n) && n.0 == track && p + n.1 + 3 <= v.len() {
+                let off = v[p + n.1].to_i64() << 8 | v[p + n.1 + 1].to_i64()
+                if off >= 32_768 { off -= 65_536 }
+                if b.id == 0xa3 { key = v[p + n.1 + 2] & 0x80 != 0 }
+                let ns = std.num.max(cluster + off, 0).to_u64() * scale
+                if ns > until_ns && (key || ns - until_ns > SECOND_NS) { return .Some(out) }
+                out.latest_ns = std.num.max(out.latest_ns, ns)
+                if key { out.mark = .Some(Mark { at, cluster, known: true }); out.keys += 1 }
+            }
+        }
+        at = end
+    }
+    out.over = true
+    .Some(out)
+}
+
+/// Prepares a film without an index. `start` is its first cluster, and `long_ns` how long it says
+/// it is, or zero.
+priv fn open_loose(read: |u64, u64| -> Option<std.bytes.Bytes>, size: u64, start: u64, long_ns: u64, tracks: Vec<Track>, video: Track, scale: u64) -> Reel {
+    let gone = "The film could not be read."
+    let head = read(start, 64) ?? return no_reel(gone)
+    let zero = (cluster_time(head.view_of(), 0) ?? return no_reel("This film has no index, and its pictures couldn't be found.")) * scale
+    let first = Mark { at: start, cluster: 0, known: true }
+
+    // How long it is, from its last picture.
+    let end_ns = long_ns
+    if end_ns <= zero {
+        for back in [1u64, 8u64, 64u64] {
+            let from = std.num.max(size - std.num.min(back * 1024 * 1024, size), start)
+            let c = next_cluster(read, from, size) ?? return no_reel(gone)
+            if c is .Some(x) {
+                let w = walk(read, size, video.number, scale, Mark { at: x.0, cluster: 0, known: true }, std.u64.MAX) ?? return no_reel(gone)
+                end_ns = w.latest_ns + (if video.frame_ns > 0 { video.frame_ns } else { SECOND_NS / 25 })
+                if w.latest_ns > 0 { break }
+            }
+            if from == start { break }
+        }
+    }
+    if end_ns <= zero { return no_reel("This film has no index, and its length couldn't be found.") }
+
+    // Every piece needs a picture that stands on its own, and some films have few.
+    let step: u64 = 12 * SECOND_NS
+    let second: Option<Mark> = .None
+    for _i in 0..4u64 {
+        let w = walk(read, size, video.number, scale, first, zero + step) ?? return no_reel(gone)
+        if w.over || w.keys > 1 { second = w.mark; break }
+        step *= 2
+    }
+    let .Some(next) = second else { return no_reel("This film has no index, and can't be cut into pieces.") }
+
+    let n = std.num.max((end_ns - zero + step - 2 * SECOND_NS) / step, 1)
+    let parts: Vec<Part> = []
+    let marks: Vec<Mark> = []
+    for k in 0..n {
+        let from = zero + k * step
+        parts.push(Part { at: 0, len: 0, start_ns: from, long_ns: (if k + 1 < n { from + step } else { end_ns }) - from })
+        marks.push(if k == 0 { first } else if k == 1 { next } else { Mark { at: 0, cluster: 0, known: false } })
+    }
+    marks.push(Mark { at: size, cluster: 0, known: true })
+    let b = read(start, marks[1].at - start) ?? return no_reel(gone)
+    Reel { parts, video: video.clone(), sounds: sounds_in(tracks, b.view_of(), scale), scale, trouble: "", marks, step }
+}
+
+/// Finds where piece `k` begins. `ordered` is for servers that only send a film from its start.
+pub fn Reel.find(m: Reel, read: |u64, u64| -> Option<std.bytes.Bytes>, k: u64, ordered: bool) -> Option<Mark> {
+    if m.marks[k].known { return .Some(m.marks[k]) }
+    let n = m.parts.len()
+    let size = m.marks[n].at
+    let goal = m.parts[k].start_ns
+    let j = k
+    while !m.marks[j].known { j -= 1 }
+    if ordered || k - j <= 2 { return (walk(read, size, m.video.number, m.scale, m.marks[j], goal) ?? return .None).mark }
+    let after = k
+    while !m.marks[after].known { after += 1 }
+    let back = 10 * SECOND_NS
+    for _try in 0..4u64 {
+        let lo = m.marks[j]
+        let lo_ns = m.parts[j].start_ns
+        let hi = m.marks[after].at
+        let hi_ns = if after < n { m.parts[after].start_ns } else { m.parts[n - 1].start_ns + m.parts[n - 1].long_ns }
+        let aim = goal - std.num.min(back, goal - lo_ns)
+        for i in 0..16u64 {
+            if hi <= lo.at + SHORT || hi_ns <= lo_ns { break }
+            // Guess from the bitrate, and halve every other time, since films aren't even. Every guess
+            // costs a new connection.
+            let share = if i % 2 == 0 { std.num.min((aim - lo_ns).to_f64() / (hi_ns - lo_ns).to_f64(), 0.98) } else { 0.5 }
+            let guess = lo.at + ((hi - lo.at).to_f64() * share).to_u64()
+            let c = next_cluster(read, guess, hi) ?? return .None
+            let .Some(x) = c else { hi = guess; continue }
+            let ns = x.1 * m.scale
+            if ns > aim + 8 * SECOND_NS { hi = guess; hi_ns = ns; continue }
+            lo = Mark { at: x.0, cluster: 0, known: true }
+            lo_ns = std.num.min(ns, aim)
+            if ns + m.step >= aim { break }
+        }
+        let w = walk(read, size, m.video.number, m.scale, lo, goal) ?? return .None
+        if w.mark is .Some(x) { return .Some(x) }
+        back *= 3
+    }
+    .None
+}

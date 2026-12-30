@@ -33,10 +33,12 @@ pub struct Film {
     pub trouble: str
     /// How an MKV film divides into pieces, once read.
     pub reel: Option<Reel>
+    /// Someone is looking for where a piece of a film without an index begins.
+    finding: bool
 }
 
 pub fn Film.new(id: u64, url: str, provider: u64) -> Film {
-    Film { id, url: url.clone(), provider, size: 0, have: [], want: 0, want_ns: 0, fed_ns: 0, whole: false, begun: 0, stop: false, peer: 0, seen_ns: 0, taken: false, trouble: "", reel: .None }
+    Film { id, url: url.clone(), provider, size: 0, have: [], want: 0, want_ns: 0, fed_ns: 0, whole: false, begun: 0, stop: false, peer: 0, seen_ns: 0, taken: false, trouble: "", reel: .None, finding: false }
 }
 
 /// The first byte at or after `at` that isn't here yet.
@@ -205,6 +207,37 @@ pub fn parse_range(s: str, size: u64) -> (u64, u64) {
     (std.num.min(from, size), std.num.max(std.num.min(to, size), std.num.min(from, size)))
 }
 
+/// Where piece `k` of a film without an index begins. One search runs at a time, so that they don't
+/// pull the only download about.
+priv fn find_mark(cfg: Config, hub: Shared<Mutex<State>>, id: u64, k: u64) -> Option<Mark> needs { Outside } {
+    let began = std.sys.Clock.now()
+    loop {
+        let known: Option<Mark> = .None
+        // Some: it's our turn to look.
+        let turn: Option<(Reel, bool)> = .None
+        let here = Shared.with_mutex(hub, { mut s =>
+            let i = s.film(id) ?? return false
+            let .Some(m) = s.films[i].reel else { return false }
+            if s.films[i].stop || k >= m.marks.len() { return false }
+            if m.marks[k].known { known = .Some(m.marks[k]); return true }
+            if !s.films[i].finding { s.films[i].finding = true; turn = .Some((m.clone(), s.films[i].whole)) }
+            true
+        })
+        if !here || known is .Some(_) { return known }
+        if turn is .Some(t) {
+            let found = t.0.find({ at, len => film_read(cfg, hub, id, at, len) }, k, t.1)
+            Shared.with_mutex(hub, { mut s =>
+                let i = s.film(id) ?? return ()
+                s.films[i].finding = false
+                if found is .Some(x) && s.films[i].reel is .Some(m) { let kept = m.clone(); kept.marks[k] = x; s.films[i].reel = .Some(move kept) }
+            })
+            return found
+        }
+        if std.sys.Clock.now() - began > 60 * SECOND_NS { return .None }
+        std.sys.Clock.sleep(std.time.millis(15))
+    }
+}
+
 /// `/film/USER/PASS/ID/...`: `file.mp4` as it is, or an MKV as a playlist with its pieces.
 priv fn serve_film(cfg: Config, hub: Shared<Mutex<State>>, fd: std.os.Fd, a: Ask, id: u64, name: str) needs { Outside } {
     if name.starts_with("file.") {
@@ -231,7 +264,9 @@ priv fn serve_film(cfg: Config, hub: Shared<Mutex<State>>, fd: std.os.Fd, a: Ask
     })
     if reel is .None {
         // Asked for once by the playlist; the pieces come after it.
-        let opened = open_reel({ at, len => film_read(cfg, hub, id, at, len) })
+        let opened = open_reel({ at, len => film_read(cfg, hub, id, at, len) }) { =>
+            Shared.with_mutex(hub, { mut s => let i = s.film(id) ?? return 0; s.films[i].size })
+        }
         if opened.trouble.len() > 0 {
             Shared.with_mutex(hub, { mut s => if s.film(id) is .Some(i) && s.films[i].trouble.len() == 0 { s.films[i].trouble = opened.trouble.clone() } })
             unavailable(fd)
@@ -249,7 +284,16 @@ priv fn serve_film(cfg: Config, hub: Shared<Mutex<State>>, fd: std.os.Fd, a: Ask
     }
     let k = digits(stem(name)) ?? { not_found(fd); return }
     if k >= m.parts.len() { not_found(fd); return }
-    let raw = film_read(cfg, hub, id, m.parts[k].at, m.parts[k].len) ?? { unavailable(fd); return }
+    let from = m.parts[k].at
+    let len = m.parts[k].len
+    if m.marks.len() > 0 {
+        let a = find_mark(cfg, hub, id, k) ?? { unavailable(fd); return }
+        let z = find_mark(cfg, hub, id, k + 1) ?? { unavailable(fd); return }
+        m.marks[k] = a
+        from = a.at
+        len = std.num.max(z.at, a.at) - a.at
+    }
+    let raw = film_read(cfg, hub, id, from, len) ?? { unavailable(fd); return }
     let b = m.piece(raw.view_of(), k, track)
     if send_head(fd, "200 OK", "video/iso.segment", .Some(b.len())) { std.sys.Net.send(fd, b) ?? () }
 }

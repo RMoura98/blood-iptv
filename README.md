@@ -125,7 +125,7 @@ A provider's `kind` is `xtream` or `m3u` (a web address or a file). `backup_urls
 It's early. Not there yet:
 
 - **There is no Linux app yet.** Linux has the server.
-- **Some films.** AVI and other old formats don't play in the app, and neither does an MKV without an index.
+- **Some films.** AVI and other old formats don't play in the app.
 - **HEVC and MPEG-2 channels** may not play in the app, because macOS and Windows don't accept them this way. Auto tries 4K last for that reason.
 - **Encrypted or fragmented-MP4 HLS** channels don't play.
 - **Switching needs a second copy.** With only one, there's nothing to switch to.
