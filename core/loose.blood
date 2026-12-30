@@ -66,7 +66,7 @@ priv fn next_cluster(read: |u64, u64| -> Option<std.bytes.Bytes>, from: u64, to:
 }
 
 /// Goes through the film from `from` until just past `until_ns`.
-priv fn walk(read: |u64, u64| -> Option<std.bytes.Bytes>, size: u64, track: u64, scale: u64, from: Mark, until_ns: u64) -> Option<Walk> {
+priv fn walk_film(read: |u64, u64| -> Option<std.bytes.Bytes>, size: u64, track: u64, scale: u64, from: Mark, until_ns: u64) -> Option<Walk> {
     let out = Walk { mark: .None, keys: 0, latest_ns: 0, over: false }
     let w = Window { at: 0, bytes: std.bytes.Bytes.new() }
     let cluster = from.cluster
@@ -135,7 +135,7 @@ priv fn open_loose(read: |u64, u64| -> Option<std.bytes.Bytes>, size: u64, start
             let from = std.num.max(size - std.num.min(back * 1024 * 1024, size), start)
             let c = next_cluster(read, from, size) ?? return no_reel(gone)
             if c is .Some(x) {
-                let w = walk(read, size, video.number, scale, Mark { at: x.0, cluster: 0, known: true }, std.u64.MAX) ?? return no_reel(gone)
+                let w = walk_film(read, size, video.number, scale, Mark { at: x.0, cluster: 0, known: true }, std.u64.MAX) ?? return no_reel(gone)
                 end_ns = w.latest_ns + (if video.frame_ns > 0 { video.frame_ns } else { SECOND_NS / 25 })
                 if w.latest_ns > 0 { break }
             }
@@ -148,7 +148,7 @@ priv fn open_loose(read: |u64, u64| -> Option<std.bytes.Bytes>, size: u64, start
     let step: u64 = 12 * SECOND_NS
     let second: Option<Mark> = .None
     for _i in 0..4u64 {
-        let w = walk(read, size, video.number, scale, first, zero + step) ?? return no_reel(gone)
+        let w = walk_film(read, size, video.number, scale, first, zero + step) ?? return no_reel(gone)
         if w.over || w.keys > 1 { second = w.mark; break }
         step *= 2
     }
@@ -175,7 +175,7 @@ pub fn Reel.find(m: Reel, read: |u64, u64| -> Option<std.bytes.Bytes>, k: u64, o
     let goal = m.parts[k].start_ns
     let j = k
     while !m.marks[j].known { j -= 1 }
-    if ordered || k - j <= 2 { return (walk(read, size, m.video.number, m.scale, m.marks[j], goal) ?? return .None).mark }
+    if ordered || k - j <= 2 { return (walk_film(read, size, m.video.number, m.scale, m.marks[j], goal) ?? return .None).mark }
     let after = k
     while !m.marks[after].known { after += 1 }
     let back = 10 * SECOND_NS
@@ -199,7 +199,7 @@ pub fn Reel.find(m: Reel, read: |u64, u64| -> Option<std.bytes.Bytes>, k: u64, o
             lo_ns = std.num.min(ns, aim)
             if ns + m.step >= aim { break }
         }
-        let w = walk(read, size, m.video.number, m.scale, lo, goal) ?? return .None
+        let w = walk_film(read, size, m.video.number, m.scale, lo, goal) ?? return .None
         if w.mark is .Some(x) { return .Some(x) }
         back *= 3
     }
