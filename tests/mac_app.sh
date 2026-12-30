@@ -61,6 +61,10 @@ click 145 79; sleep 3; click 120 203; sleep 3; shot 25-episodes
 click 120 243; sleep 6; shot 26-episode-mp4
 click 75 79; sleep 1; click 120 283; sleep 7; shot 27-dolby
 click 25 79; sleep 1; click 120 255; sleep 6; shot 28-tv-again
+# Record what is on, stop, and watch it.
+key 'keystroke "r"'; sleep 9; shot 40-recording; key 'keystroke "r"'; sleep 2
+click 235 79; sleep 2; shot 41-recordings; click 120 163; sleep 6; shot 42-watching-it
+ls -la "$HOME/Movies/Blood IPTV"
 cat "$BLOOD_IPTV_HOME/memory.json"; echo
 grep -o '"quality": *"[^"]*"' "$BLOOD_IPTV_HOME/settings.json"
 ps -o rss=,pcpu= -p $pid
@@ -71,4 +75,4 @@ kill $pid $fake
 # Every channel opened has to show a picture: at the start, after a zap, back again, after a quality change,
 # from the archive, and for films.
 pictures="$(grep -c "picture after" "$shots/play.log")"; echo "pictures: $pictures"
-grep -q "playing PT: RTP1 HD" "$shots/play.log" && [ $alive = 1 ] && [ "$pictures" -ge 9 ]
+grep -q "playing PT: RTP1 HD" "$shots/play.log" && [ $alive = 1 ] && [ "$pictures" -ge 10 ]

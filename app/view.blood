@@ -141,6 +141,7 @@ priv fn ready(s: Desk, mut v: ui.View<Msg>) {
     v.key(ui.KeyIn.Left, ui.Mods { shift: true }, .Skip(-60))
     v.key(ui.KeyIn.Right, ui.Mods { shift: true }, .Skip(60))
     v.key(ui.KeyIn.Char { ch: 'g' }, ui.Mods {}, .Guide)
+    v.key(ui.KeyIn.Char { ch: 'r' }, ui.Mods {}, .Tape(0))
     v.key(ui.KeyIn.Up, ui.Mods {}, .Zap(-1))
     v.key(ui.KeyIn.Down, ui.Mods {}, .Zap(1))
     v.key(ui.KeyIn.Escape, ui.Mods {}, .Narrow)
@@ -362,7 +363,7 @@ priv fn stage(s: Desk, mut v: ui.View<Msg>) {
             v.on_click(if showing { .Toggle } else { .Nothing })
             if !showing {
                 v.text("pick", "Pick something to watch", big)
-                v.text("tip", "Space pauses, ← → skip, ↑ ↓ change channel, G opens the guide, F fills the screen.", small)
+                v.text("tip", "Space pauses, ← → skip, ↑ ↓ change channel, G opens the guide, R records, F fills the screen.", small)
             } else if s.lost {
                 drop(mut v, "drop", true)
                 v.text("pick", if s.kind is .Live { "This channel isn't working right now" } else { "This can't be played right now" }, big)
