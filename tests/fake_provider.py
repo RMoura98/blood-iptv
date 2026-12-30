@@ -150,6 +150,8 @@ class H(BaseHTTPRequestHandler):
                 with lock:open_n[i]-=1;closed[0]=time.time()
             return
         s.send_response(404);s.end_headers()
+# Python looks its own name up before it listens, which can take half a minute on GitHub's Macs.
+socket.getfqdn=lambda name="":name or "localhost"
 server=ThreadingHTTPServer(("127.0.0.1",PORT),H)
 if "tls" in sys.argv:
     import ssl

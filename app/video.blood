@@ -26,6 +26,10 @@ pub struct TvState {
     /// Pictures shown far too soon or too late after the one before. Only counted on Windows.
     pub early: f64 = 0.0
     pub late: f64 = 0.0
+    /// Only on Windows: 0 whole pictures, 1 looking for halves, 2 showing halves, -1 can't.
+    pub split: i32 = 0
+    /// Torn spots in a million, the most lately.
+    pub torn: f64 = 0.0
 }
 
 pub extern service Tv {
@@ -37,6 +41,8 @@ pub extern service Tv {
     fn breathe() = "tv_breathe"
     fn play(on: i32) = "tv_play"
     fn mute(on: i32) = "tv_mute"
+    /// Tells the player that this stream sends each picture as two halves.
+    fn halves(on: i32) = "tv_halves"
     fn seek(at: f64) = "tv_seek"
     /// Keeps the computer from falling asleep while recordings are planned.
     fn awake(on: i32) = "tv_awake"

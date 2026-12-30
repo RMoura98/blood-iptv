@@ -1,5 +1,5 @@
 /// Films and episodes: a file on the provider's server, fetched over one connection into a file
-/// here. Reading ahead and skipping about both work, and nothing is downloaded twice.
+/// here. Reading ahead and skipping about both work, and hardly anything is downloaded twice.
 namespace blood_iptv
 
 /// How far to download past what is being watched.
@@ -8,6 +8,8 @@ priv const AHEAD: u64 = 300 * 1024 * 1024
 priv const NEAR: u64 = 6 * 1024 * 1024
 /// Windows asks for several pieces at once. Those up to this far on wait their turn.
 priv const QUEUE: u64 = 64 * 1024 * 1024
+/// Up to this much is fetched twice when that saves a new connection.
+priv const AGAIN: u64 = 3 * 1024 * 1024
 /// No film is larger than this. Bigger numbers are mistakes, or meant to do harm.
 pub const LARGEST: u64 = 1 << 50
 
@@ -198,7 +200,8 @@ priv fn fetch(cfg: Config, hub: Shared<Mutex<State>>, f: Film) needs { Outside }
                 // Caught up with something fetched earlier, or far enough ahead.
                 let want = s.films[i].want
                 let need = s.films[i].gap(want)
-                known == to && to < want + AHEAD && need >= to && need <= to + NEAR
+                // A short stretch that is here already is quicker to fetch again than to connect anew.
+                known <= to + AGAIN && (known == to || known < s.films[i].size) && to < want + AHEAD && need >= to && need <= to + NEAR
             })
             done += bytes.len()
             go

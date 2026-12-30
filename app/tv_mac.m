@@ -16,7 +16,9 @@ typedef struct TvState {
     double shown, missed;   // frames; macOS only tells the missed ones
     double rate, ahead;     // the stream's frames a second, and seconds of video in hand
     int32_t laced;          // sent as half pictures
-    double early, late;     // only Windows tells these
+    double early, late;     // only Windows tells these, and the next two
+    int32_t split;
+    double torn;
 } TvState;
 
 @interface TvView : NSView
@@ -173,3 +175,4 @@ void tv_pointer(int32_t on) { [NSCursor setHiddenUntilMouseMoves:!on]; }
 int32_t tv_plays(int32_t kind) { return kind != 0x01 && kind != 0x02; }
 uint64_t tv_picture(uint64_t window, int32_t w, int32_t h) { return 0; } // only Linux needs it
 int32_t tv_zone(double at) { return (int32_t)[NSTimeZone.localTimeZone secondsFromGMTForDate:[NSDate dateWithTimeIntervalSince1970:at]]; }
+void tv_halves(int32_t on) { (void)on; } // macOS sees to it itself

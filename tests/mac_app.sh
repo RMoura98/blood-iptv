@@ -54,7 +54,7 @@ for t in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
 S
 }
 click 915 666; sleep 2; shot 10-choosing
-click 850 469; sleep 5; shot 11-chosen; sleep 4; shot 12-chosen; sleep 6; shot 13-chosen
+click 850 534; sleep 5; shot 11-chosen; sleep 4; shot 12-chosen; sleep 6; shot 13-chosen
 key 'keystroke "g"'; sleep 2; shot 20-guide
 click 230 184; sleep 9; shot 21-from-start
 key 'keystroke "g"'; sleep 1

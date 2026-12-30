@@ -25,7 +25,9 @@ typedef struct TvState {
     double shown, missed;   // frames
     double rate, ahead;     // the stream's frames a second, and seconds of video in hand
     int32_t laced;          // sent as half pictures
-    double early, late;     // only Windows tells these
+    double early, late;     // only Windows tells these, and the next two
+    int32_t split;
+    double torn;
 } TvState;
 
 // From Blood's own window code.
@@ -200,6 +202,7 @@ void tv_close(void) {
     tell(words);
 }
 
+void tv_halves(int32_t on) { (void)on; } // mpv sees to it itself
 void tv_breathe(void) {} // Blood's own loop already delivers the window's messages.
 void tv_mute(int32_t on) { int v = on != 0; if (!broken && mpv) mpv_set_property_async(mpv, 0, "mute", MPV_FORMAT_FLAG, &v); }
 

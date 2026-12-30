@@ -1,6 +1,6 @@
 """Opens the real app on channels in HEVC and MPEG-2, and on one that changes format half-way.
 Usage: python3 tests/formats.py path/to/app-binary shots. Mac or Windows; needs ffmpeg. Under two minutes."""
-import http.server,json,os,re,subprocess as S,sys,tempfile,threading,time
+import http.server,json,os,re,socket,subprocess as S,sys,tempfile,threading,time
 exe,shots=map(os.path.abspath,sys.argv[1:3]);W=tempfile.mkdtemp();os.makedirs(shots,exist_ok=True);mac=sys.platform=="darwin";dead=set();P=19031
 def make(n,src,*c):return S.Popen(["ffmpeg","-v","error","-y","-f","lavfi","-i",src+"=s=1280x720:r=25,format=yuv420p","-f","lavfi","-i","sine=r=48000","-t","60",*c,"-g","50","-f","mpegts",f"{W}/{n}.ts"])
 X265=["-c:v","libx265","-preset","ultrafast","-x265-params","log-level=error:keyint=50:min-keyint=50:repeat-headers=1"]
@@ -22,6 +22,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 s.wfile.write(d[k*n:k*n+n]);time.sleep(.1 if k>30 else 0)
         except OSError:pass
 CASES={"hevc":[("FHD","hevc")],"mptwo":[("FHD","hevcmp2")],"mpeg":[("FHD","mpeg2")],"spare":[("FHD","mpeg2"),("HD","h264")],"change":[("FHD","hevc"),("HD","h264")]}
+socket.getfqdn=lambda name="":name or "localhost" # a slow lookup on some Macs
 threading.Thread(target=http.server.ThreadingHTTPServer(("127.0.0.1",P),H).serve_forever,daemon=True).start()
 def shot(n):
     if mac:S.run(["screencapture","-x",f"{shots}/{n}.png"]);return

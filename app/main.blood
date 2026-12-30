@@ -643,6 +643,9 @@ priv fn tick(mut d: Desk, hub: Shared<Mutex<blood_iptv.State>>, post: Shared<Mut
             if !(d.kind is .Film) {
                 let r: (u64, u64) = Shared.with_mutex(hub, { mut s => if s.live(d.playing) is .Some(i) { (s.lives[i].sent_rate(), s.lives[i].weight()) } else { (0, 0) } })
                 sent = r.0
+                // Twice as many sent as the player gets out of it means two halves for each picture.
+                let whole = d.tv.rate * (if d.tv.laced != 0 { 5.0 } else { 10.0 })
+                if whole > 0.0 && sent > 0 { Tv.halves(if sent.to_f64() > whole * 1.7 { 1 } else { 0 }) }
                 // Small changes aren't worth writing to disk for.
                 if r.1 > 0 && (d.memory.weight == 0 || r.1 * 10 > d.memory.weight * 11 || r.1 * 10 < d.memory.weight * 9) { d.memory.weight = r.1 }
             }
@@ -662,7 +665,7 @@ priv fn tick(mut d: Desk, hub: Shared<Mutex<blood_iptv.State>>, post: Shared<Mut
                 "sent ${x.pictures * 10_000 / x.duration_ms} pictures in 10 s, last piece ${x.duration_ms} ms ${x.bytes / 1024} kB, $k pieces"
             })
             let t = std.time.format_rfc3339(std.sys.Clock.wall())
-            d.journal.push("${t[11..19]} ${d.title}: ${d.tv.wide}x${d.tv.high} shown ${((d.tv.shown - d.shown_then) / secs * 10.0 + 0.5).to_u64()} in 10 s, skipped ${std.num.max(d.tv.missed - d.missed_then, 0.0).to_u64()}, player says ${(d.tv.rate * 100.0 + 0.5).to_u64()}/100 a second${if d.tv.laced != 0 { ", interlaced" } else { "" }}, in hand ${(std.num.max(d.tv.ahead, 0.0) * 1000.0).to_u64()} ms, behind ${std.num.max(d.tv.end - d.tv.pos, 0.0).to_u64()} s, ${d.tv.early.to_u64()} shown too early and ${d.tv.late.to_u64()} too late so far, moved ${((d.tv.pos - d.pos_then) * 1000.0 / secs).to_i64()} ms a second, waited ${d.waits}, playing ${d.tv.playing} waiting ${d.tv.waiting}, took ${(secs * 1000.0).to_u64()} ms; $sent")
+            d.journal.push("${t[11..19]} ${d.title}: ${d.tv.wide}x${d.tv.high} shown ${((d.tv.shown - d.shown_then) / secs * 10.0 + 0.5).to_u64()} in 10 s, skipped ${std.num.max(d.tv.missed - d.missed_then, 0.0).to_u64()}, player says ${(d.tv.rate * 100.0 + 0.5).to_u64()}/100 a second${if d.tv.laced != 0 { ", interlaced" } else { "" }}, halves ${d.tv.split} torn ${d.tv.torn.to_u64()}, in hand ${(std.num.max(d.tv.ahead, 0.0) * 1000.0).to_u64()} ms, behind ${std.num.max(d.tv.end - d.tv.pos, 0.0).to_u64()} s, ${d.tv.early.to_u64()} shown too early and ${d.tv.late.to_u64()} too late so far, moved ${((d.tv.pos - d.pos_then) * 1000.0 / secs).to_i64()} ms a second, waited ${d.waits}, playing ${d.tv.playing} waiting ${d.tv.waiting}, took ${(secs * 1000.0).to_u64()} ms; $sent")
             if d.journal.len() > 600 { d.journal = d.journal.slice(300, d.journal.len()) }
             // The disk only hears of it every ten seconds.
             if d.journal.len() % 5 == 0 { std.sys.Fs.write(d.journal_at, std.bytes.of_str(std.text.join(d.journal, "\n"))) ?? () }

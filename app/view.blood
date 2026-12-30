@@ -520,7 +520,6 @@ priv fn controls(s: Desk, mut v: ui.View<Msg>) {
             if s.now_on.len() > 0 && s.now_on != s.title { line(mut v, "now", s.now_on, inner, small, ui.Font.sized(13.0, ui.FACE_REGULAR)) }
         } }
         v.spacer("clear", .Fill, .Fill)
-        if s.choosing { v.row("menu", ui.Box { justify: .End, pad: ui.Insets.xy(20.0, 0.0) }) { mut v => gear_menu(s, mut v) } }
         v.col("foot", ui.Box { h: .Fixed(180.0), style: below }) { mut v => v.col("low", ui.Box { h: .Fill, justify: .End, gap: 6.0, pad: ui.Insets { left: 20.0, top: 0.0, right: 20.0, bottom: 10.0 }, style: below }) { mut v =>
             seek_line(s, inner, mut v)
             v.row("keys", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
@@ -555,6 +554,10 @@ priv fn controls(s: Desk, mut v: ui.View<Msg>) {
                 for b in right { if tool(mut v, b.0, b.1, b.2, b.3.clone()) { hint = b.1.clone(); spot = 0.0 - from }; from -= 38.0 }
             }
         } }
+    }
+    // Just above the red line, with its right edge over the gear's.
+    if s.choosing {
+        v.col("menu", ui.Box { h: .Fill, justify: .End, align: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 58.0, bottom: 74.0 } }) { mut v => gear_menu(s, mut v) }
     }
     // The name of the button under the mouse.
     if hint.len() > 0 && !s.choosing {
