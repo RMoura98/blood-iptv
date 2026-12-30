@@ -398,7 +398,7 @@ priv fn play(mut d: Desk, id: u64, asks: std.sync.Channel<u64>, blank: blood_ipt
         return
     }
     let wrap = if r.file.ends_with(".mkv") { ".m3u8" } else { "" }
-    open(mut d, .Film, id, title, "$base/${if d.series.len() > 0 { "series" } else { "movie" }}/$login/${r.file}$wrap?p=${r.provider}${if on_windows() { "&as=ts" } else { "" }}")
+    open(mut d, .Film, id, title, "$base/${if d.series.len() > 0 { "series" } else { "movie" }}/$login/${r.file}$wrap?p=${r.provider}")
     d.guide = false
     d.playing = 0
     d.now_on = ""
