@@ -76,6 +76,8 @@ pub struct Desk {
     pub toast_until: u64 = 0
     pub switches: u64 = 0
     pub lost: bool = false
+    /// Whether the current channel has shown a picture yet.
+    pub seen: bool = false
     pub opened_at: u64 = 0
     pub tv: TvState = TvState {}
     pub muted: bool = false

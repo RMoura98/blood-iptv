@@ -207,6 +207,7 @@ priv fn play(mut d: Desk, id: u64, asks: std.sync.Channel<u64>, base: str) needs
     d.toast = ""
     d.switches = 0
     d.lost = false
+    d.seen = false
     d.opened_at = std.sys.Clock.now()
     d.tv = TvState {}
     Tv.open(std.bytes.of_str("$base/$id.m3u8"))
@@ -214,7 +215,7 @@ priv fn play(mut d: Desk, id: u64, asks: std.sync.Channel<u64>, base: str) needs
 }
 
 /// Brings the window up to date, four times a second.
-priv fn tick(mut d: Desk, hub: Shared<Mutex<blood_iptv.State>>, post: Shared<Mutex<Desktop>>, now: u64, base: str) needs { Tv, std.sys.Clock } {
+priv fn tick(mut d: Desk, hub: Shared<Mutex<blood_iptv.State>>, post: Shared<Mutex<Desktop>>, now: u64, base: str) needs { Tv, blood_iptv.Outside } {
     let side: f64 = if d.wide || !(d.phase is .Ready) { 0.0 } else { SIDE.to_f64() }
     Tv.inset(side, 0.0, 0.0, if d.wide { 0.0 } else { BAR.to_f64() })
     Tv.state(mut d.tv)
@@ -243,6 +244,10 @@ priv fn tick(mut d: Desk, hub: Shared<Mutex<blood_iptv.State>>, post: Shared<Mut
         Tv.open(std.bytes.of_str("$base/$id.m3u8"))
     }
     if d.tv.ready != 0 && d.tv.playing != 0 { d.lost = false }
+    if d.tv.ready != 0 && !d.seen {
+        d.seen = true
+        std.sys.Stdio.eprintln("${d.title}: picture after ${waited / 1_000_000} ms")
+    }
 
     let secs = std.sys.Clock.wall().ns / 1_000_000_000
     let line: str = Shared.with_mutex(post, { mut p =>

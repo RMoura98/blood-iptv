@@ -43,6 +43,7 @@ int32_t tv_attach(void) {
             view.layer.backgroundColor = NSColor.blackColor.CGColor;
             view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
             player = [AVPlayer new];
+            player.automaticallyWaitsToMinimizeStalling = NO; // the buffer is on this Mac already
             layer = [AVPlayerLayer playerLayerWithPlayer:player];
             layer.videoGravity = AVLayerVideoGravityResizeAspect;
             layer.frame = view.layer.bounds;
@@ -102,7 +103,7 @@ void tv_state(TvState *out) {
         out->start = seconds(r.start);
         out->end = seconds(CMTimeRangeGetEnd(r));
     }
-    out->ready = item.status == AVPlayerItemStatusReadyToPlay;
+    out->ready = item.status == AVPlayerItemStatusReadyToPlay && layer.readyForDisplay;
     out->failed = item.status == AVPlayerItemStatusFailed || player.status == AVPlayerStatusFailed;
     out->playing = player.rate > 0;
     out->waiting = player.timeControlStatus == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate;
