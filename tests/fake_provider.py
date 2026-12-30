@@ -37,7 +37,9 @@ class H(BaseHTTPRequestHandler):
             if a=="get_series_info":return s.j({"info":{},"episodes":{"1":[{"id":"501","episode_num":1,"title":"Pilot","container_extension":"mkv","season":1},{"id":"502","episode_num":"2","title":"Second","container_extension":"mp4","season":1}]}})
             return s.j({"epg_listings":[{"id":"9","title":"VGVsZWpvcm5hbA==","stream":q.get("stream_id")}]})
         if p[0]=="list.m3u":
-            b=("#EXTM3U url-tvg=\"http://127.0.0.1:%d/guide.xml.gz\"\n"%PORT+"#EXTINF:-1 tvg-id=\"h\" tvg-logo=\"http://127.0.0.1:%d/logo/1.png\" group-title=\"Web\",HLS One\n#EXTVLCOPT:http-user-agent=Special/1\nhttp://127.0.0.1:%d/hls/master.m3u8\n"%(PORT,PORT)).encode()
+            b=("#EXTM3U url-tvg=\"http://127.0.0.1:%d/guide.xml.gz\"\n"%PORT+"#EXTINF:-1 tvg-id=\"h\" tvg-logo=\"http://127.0.0.1:%d/logo/1.png\" group-title=\"Web\",HLS One\n#EXTVLCOPT:http-user-agent=Special/1\nhttp://127.0.0.1:%d/hls/master.m3u8\n"%(PORT,PORT)
+               # The same channel as fragmented MP4 and as MPEG-TS, and one that sends its sound apart.
+               +"".join("#EXTINF:-1 group-title=\"Web\",%s\nhttp://127.0.0.1:%d/%s\n"%(n,PORT,u) for n,u in (("Boxed One FHD","mp4/live.m3u8"),("Boxed One HD","hls/live.m3u8"),("Split One","mp4/master.m3u8")))).encode()
             s.send_response(200);s.end_headers();s.wfile.write(b);return
         if p[0]=="logo":b=png(30,120,200);s.send_response(200);s.send_header("Content-Length",str(len(b)));s.end_headers();s.wfile.write(b);return
         if p[0]=="guide.xml.gz":
@@ -51,6 +53,14 @@ class H(BaseHTTPRequestHandler):
             elif p[1]=="live.m3u8":b=("#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:%d\n"%n+"".join("#EXTINF:4,\nseg%d.ts\n"%(n+k) for k in range(5))).encode()
             else:
                 k=int(p[1][3:-3])%60;b=open(D+"/hls%03d.ts"%k,"rb").read()
+            s.send_response(200);s.end_headers();s.wfile.write(b);return
+        if p[0]=="mp4":
+            if p[0] in dead:s.send_response(404);s.end_headers();return
+            n=int((time.time()-T0)/4);k=p[1].split(".")[0]
+            if k=="master":b=b'#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="x",DEFAULT=YES,URI="sound.m3u8"\n#EXT-X-STREAM-INF:BANDWIDTH=9,AUDIO="a"\npicture.m3u8\n'
+            elif p[1].endswith(".m3u8"):b=("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:%d\n#EXT-X-MAP:URI=\"%s_init.mp4\"\n"%(n,k)+"".join("#EXTINF:4,\n%s_%d.m4s\n"%(k,n+j) for j in range(5))).encode()
+            elif k.endswith("_init"):b=open(D+"/%s.mp4"%k,"rb").read()
+            else:b=open(D+"/%s_%03d.m4s"%(k.split("_")[0],int(k.split("_")[1])%60),"rb").read()
             s.send_response(200);s.end_headers();s.wfile.write(b);return
         if p[0]=="xmltv.php":
             s.send_response(200);s.end_headers();

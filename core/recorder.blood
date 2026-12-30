@@ -222,14 +222,24 @@ pub struct HlsList {
     pub target_s: u64
     pub first: u64
     pub parts: Vec<str>
+    /// For each part, the fragmented-MP4 setup it needs, or nothing when it is MPEG-TS.
+    pub maps: Vec<str>
+    /// The playlist that holds the variant's sound, when that is apart.
+    pub sound: str
     pub ended: bool
     pub unsupported: str
 }
 
 pub fn parse_hls(text: str) -> HlsList {
-    let out = HlsList { variant: "", target_s: 6, first: 0, parts: [], ended: false, unsupported: "" }
+    let out = HlsList { variant: "", target_s: 6, first: 0, parts: [], maps: [], sound: "", ended: false, unsupported: "" }
     let best: u64 = 0
     let bandwidth: Option<u64> = .None
+    let map = ""
+    let group = ""
+    let best_group = ""
+    // Group, address, and whether it is the usual choice.
+    let sounds: Vec<(str, str, bool)> = []
+    let ranges = false
     for raw in text.lines() {
         let line = raw.trim().clone()
         if line.starts_with("#EXT-X-STREAM-INF:") {
@@ -238,17 +248,26 @@ pub fn parse_hls(text: str) -> HlsList {
             if (try line.find(":BANDWIDTH=")) is .Ok(i) { n = leading_number(line[i + 11..line.len()]) }
             else if (try line.find(",BANDWIDTH=")) is .Ok(i) { n = leading_number(line[i + 11..line.len()]) }
             bandwidth = .Some(n)
+            group = attribute(line, "AUDIO")
         } else if line.starts_with("#EXT-X-TARGETDURATION:") { out.target_s = std.num.clamp(leading_number(line[22..line.len()]), 1, 30) }
         else if line.starts_with("#EXT-X-MEDIA-SEQUENCE:") { out.first = leading_number(line[22..line.len()]) }
         else if line.starts_with("#EXT-X-ENDLIST") { out.ended = true }
         else if line.starts_with("#EXT-X-KEY:") && !line.contains("METHOD=NONE") { out.unsupported = "this channel is encrypted" }
-        else if line.starts_with("#EXT-X-MAP:") { out.unsupported = "this channel uses fragmented MP4, which isn't supported yet" }
+        else if line.starts_with("#EXT-X-MAP:") { map = attribute(line, "URI"); if line.contains("BYTERANGE=") { ranges = true } }
+        else if line.starts_with("#EXT-X-BYTERANGE:") { ranges = true }
+        else if line.starts_with("#EXT-X-MEDIA:") && line.contains("TYPE=AUDIO") { sounds.push((attribute(line, "GROUP-ID"), attribute(line, "URI"), line.contains("DEFAULT=YES"))) }
         else if line.len() > 0 && !line.starts_with("#") {
             if bandwidth is .Some(n) {
-                if out.variant.len() == 0 || n > best { out.variant = line.clone(); best = n }
+                if out.variant.len() == 0 || n > best { out.variant = line.clone(); best = n; best_group = group.clone() }
                 bandwidth = .None
-            } else { out.parts.push(line.clone()) }
+            } else { out.parts.push(line.clone()); out.maps.push(map.clone()) }
         }
+    }
+    if map.len() > 0 && ranges { out.unsupported = "this channel sends its pieces in one long file, which isn't supported yet" }
+    if best_group.len() > 0 {
+        // A choice without an address means that sound travels with the picture.
+        let i = sounds.find_index({ x => x.0 == best_group && x.2 }) ?? (sounds.find_index({ x => x.0 == best_group }) ?? sounds.len())
+        if i < sounds.len() { out.sound = sounds[i].1.clone() }
     }
     out
 }
@@ -263,31 +282,111 @@ priv fn leading_number(s: str) -> u64 {
     n
 }
 
+/// One playlist being followed.
+priv struct Follow {
+    slot: u64
+    url: str
+    next: Option<u64>
+    /// The setup last read for fragmented MP4.
+    map: str
+    target_s: u64
+    ended: bool
+    fresh: u64
+}
+
+priv fn Follow.new(slot: u64, url: str) -> Follow needs { Outside } {
+    Follow { slot, url: url.clone(), next: .None, map: "", target_s: 6, ended: false, fresh: std.sys.Clock.now() }
+}
+
+priv const MAX_PART: u64 = 64 * 1024 * 1024
+
 priv fn play_hls(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, mut t: Tape, start: str, via: Via) -> Ending needs { Outside } {
-    let url = start.clone()
-    let next: Option<u64> = .None
-    let fresh = std.sys.Clock.now()
+    let main = Follow.new(0, start)
+    let sound: Option<Follow> = .None
+    let mp4 = Rewrap.new(false)
     while wanted(cfg, hub, id, run) {
-        let text = pull_text(url, via, 4 * 1024 * 1024) catch { PullError { reason } => return .Failed(reason.clone()) }
+        let text = pull_text(main.url, via, 4 * 1024 * 1024) catch { PullError { reason } => return .Failed(reason.clone()) }
         let list = parse_hls(text)
         if list.unsupported.len() > 0 { return .Failed(list.unsupported.clone()) }
-        if list.variant.len() > 0 { url = resolve_url(url, list.variant); continue }
-        let end = list.first + list.parts.len()
-        let from = next ?? (end - std.num.min(3, list.parts.len()))
-        // The server restarted its numbering, or we fell behind what it still keeps.
-        if from > end + 5 || from < list.first { from = end - std.num.min(3, list.parts.len()) }
-        for n in from..std.num.max(end, from) {
-            let ending = pull(resolve_url(url, list.parts[n - list.first]), via) { bytes =>
+        if list.variant.len() > 0 {
+            if list.sound.len() > 0 { sound = .Some(Follow.new(1, resolve_url(main.url, list.sound))) }
+            main.url = resolve_url(main.url, list.variant)
+            continue
+        }
+        // Sound on its own is only joined to fragmented MP4. It goes first, so that pictures don't wait for it.
+        if sound is .Some(f) && list.maps.len() > 0 && list.maps[0].len() > 0 {
+            if !mp4.apart { mp4 = Rewrap.new(true) }
+            let words = pull_text(f.url, via, 4 * 1024 * 1024) catch { PullError { reason } => return .Failed(reason.clone()) }
+            let other = parse_hls(words)
+            if other.unsupported.len() > 0 { return .Failed(other.unsupported.clone()) }
+            let g = f.clone()
+            if follow(cfg, hub, id, run, mut t, mut g, other, via, mut mp4) is .Some(ending) { return ending }
+            sound = .Some(move g)
+        }
+        if follow(cfg, hub, id, run, mut t, mut main, list, via, mut mp4) is .Some(ending) { return ending }
+        if main.ended {
+            let rest = std.bytes.Bytes.new()
+            mp4.flush(mut rest)
+            let done = t.cutter.feed(rest.view_of())
+            let _ = keep(cfg, hub, id, run, mut t, done)
+            return .Done
+        }
+        let slow = std.sys.Clock.now() - main.fresh > (main.target_s * 3 + 5) * SECOND_NS
+        if sound is .Some(f) && mp4.apart && std.sys.Clock.now() - f.fresh > (f.target_s * 3 + 5) * SECOND_NS { slow = true }
+        if slow { return .Failed("the playlist stopped moving") }
+        std.sys.Clock.sleep(std.time.millis((main.target_s * 400).to_i64()))
+    }
+    .Stopped
+}
+
+/// Downloads the parts of one playlist that are new. Answers only when the channel can't go on.
+priv fn follow(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, mut t: Tape, mut f: Follow, list: HlsList, via: Via, mut mp4: Rewrap) -> Option<Ending> needs { Outside } {
+    let end = list.first + list.parts.len()
+    let from = f.next ?? (end - std.num.min(3, list.parts.len()))
+    // The server restarted its numbering, or we fell behind what it still keeps.
+    if from > end + 5 || from < list.first { from = end - std.num.min(3, list.parts.len()) }
+    for n in from..std.num.max(end, from) {
+        let i = n - list.first
+        let url = resolve_url(f.url, list.parts[i])
+        if list.maps[i].len() == 0 {
+            // Sound outside MP4 can't be joined in.
+            if f.slot == 1 { return .Some(.Failed("this channel's sound comes in a form that isn't supported yet")) }
+            let ending = pull(url, via) { bytes =>
                 let done = t.cutter.feed(bytes)
                 wanted(cfg, hub, id, run) && keep(cfg, hub, id, run, mut t, done)
             }
-            if !(ending is .Done) { return ending }
-            fresh = std.sys.Clock.now()
+            if !(ending is .Done) { return .Some(ending) }
+        } else {
+            let made = std.bytes.Bytes.new()
+            let map = resolve_url(f.url, list.maps[i])
+            if map != f.map {
+                let head = std.bytes.Bytes.new()
+                let ending = pull_part(cfg, hub, id, run, map, via, mut head)
+                if !(ending is .Done) { return .Some(ending) }
+                let trouble = mp4.setup(f.slot, head.view_of(), mut made)
+                if trouble.len() > 0 { return .Some(.Failed(trouble)) }
+                f.map = map.clone()
+            }
+            let part = std.bytes.Bytes.new()
+            let ending = pull_part(cfg, hub, id, run, url, via, mut part)
+            if !(ending is .Done) { return .Some(ending) }
+            mp4.feed(f.slot, part.view_of(), mut made)
+            let done = t.cutter.feed(made.view_of())
+            if !keep(cfg, hub, id, run, mut t, done) { return .Some(.Stopped) }
         }
-        next = .Some(std.num.max(end, from))
-        if list.ended { return .Done }
-        if std.sys.Clock.now() - fresh > (list.target_s * 3 + 5) * SECOND_NS { return .Failed("the playlist stopped moving") }
-        std.sys.Clock.sleep(std.time.millis((list.target_s * 400).to_i64()))
+        f.fresh = std.sys.Clock.now()
     }
-    .Stopped
+    f.next = .Some(std.num.max(end, from))
+    f.target_s = list.target_s
+    f.ended = list.ended
+    .None
+}
+
+/// Downloads one whole part. Fragmented MP4 can't be converted until all of it is there.
+priv fn pull_part(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, url: str, via: Via, mut into: std.bytes.Bytes) -> Ending needs { Outside } {
+    let ending = pull(url, via) { bytes =>
+        into.push_bytes(bytes)
+        into.len() <= MAX_PART && wanted(cfg, hub, id, run)
+    }
+    if into.len() > MAX_PART { .Failed("a piece was too large") } else { ending }
 }
