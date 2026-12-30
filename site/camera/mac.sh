@@ -43,9 +43,11 @@ S
 swiftc /tmp/screen.swift -o /tmp/screen
 read -r wide high pixels <<< "$(/tmp/screen)"; echo "screen: $wide x $high, $pixels pixels across"; sleep 3
 W=1180; H=740; if [ "$wide" -lt 1200 ]; then W=1000; H=680; fi
-right=$((W - 70)); title=$((25 + H - 79)); bar=$((25 + H - 38)); foot=$((25 + H - 21))
-# Moves the pointer off the window first, so nothing looks hovered. The window only, without the desktop.
-shot() { /tmp/click $((W + 15)) 400 move; sleep 1; screencapture -x -R0,25,$W,$H "$shots/$1.png"; echo "$1"; }
+gear=$((W - 85)); row=$((H - 14)); bar=$((H - 46)); foot=$((H - 10))   # in the picture and at the foot of the rail
+tv=130; movies=184; tapes=292                                          # the rail, 38 from the left
+# The controls hide unless the pointer moved over the picture just now. It then leaves the window, so nothing looks hovered. The window only, without the desktop.
+stir() { /tmp/click 640 400 move; }
+shot() { stir; /tmp/click $((W + 15)) 400 move; sleep 1; screencapture -x -R0,25,$W,$H "$shots/$1.png"; echo "$1"; }
 
 "$bin" 2>"$shots/setup.log" & pid=$!
 sleep 8; place; sleep 2; shot setup; kill $pid; wait $pid 2>/dev/null
@@ -53,18 +55,20 @@ echo '{"port":8080,"username":"x","password":"y","country":"UK","buffer_dir":"."
 BLOOD_IPTV_AUTOPLAY=1 "$bin" 2>"$shots/play.log" & pid=$!
 sleep 5; place; sleep 12; shot watching
 for id in 1000 1001; do curl -s "http://127.0.0.1:19001/kill/$id" >/dev/null; done
-for i in 1 2 3 4 5 6 7 8; do sleep 1; screencapture -x -R0,25,$W,$H "$shots/heal-$i.png"; done
+for i in 1 2 3 4 5 6 7 8; do sleep 1; stir; screencapture -x -R0,25,$W,$H "$shots/heal-$i.png"; done
 curl -s http://127.0.0.1:19001/revive >/dev/null
 sleep 25
 key 'keystroke " "'; sleep 9; key 'keystroke " "'; key 'key code 123'; key 'key code 123'; sleep 4; shot behind
 key 'keystroke "l"'; sleep 2; key 'keystroke "g"'; sleep 2; shot guide; key 'keystroke "g"'; sleep 1
-click 120 303; sleep 12; shot sea
+click 200 263; sleep 12; shot sea
 key 'keystroke "r"'; sleep 10; shot recording; key 'keystroke "r"'; sleep 2
-click 120 255; sleep 10; key 'keystroke "r"'; sleep 8; key 'keystroke "r"'; sleep 2
-click 235 79; sleep 2; shot recordings
-click 75 79; sleep 3; click 120 203; sleep 8; click 640 $bar; sleep 6; shot film
-click 25 79; sleep 1; click 120 207; sleep 10; key 'keystroke "b"'; sleep 2; shot folded; key 'keystroke "b"'; sleep 1
-click $right $title; sleep 1; shot quality; key 'key code 53'; sleep 1
-click 265 $foot; sleep 2; shot settings
+click 200 215; sleep 10; key 'keystroke "r"'; sleep 8; key 'keystroke "r"'; sleep 2
+click 38 $tapes; sleep 2; shot recordings
+click 38 $movies; sleep 3; click 200 163; sleep 8; click 640 $bar; sleep 6; shot film
+click 38 $tv; sleep 1; click 200 167; sleep 10; key 'keystroke "b"'; sleep 2; shot folded; key 'keystroke "b"'; sleep 1
+click $gear $row; sleep 2; shot quality; key 'key code 53'; sleep 1
+key 'keystroke "f"'; sleep 7; /tmp/click 600 400 move; /tmp/click 640 420 move; sleep 1; screencapture -x "$shots/full.png"; echo full
+key 'key code 53'; sleep 4; place; sleep 1
+click 38 $foot; sleep 2; shot settings
 cat "$shots/play.log"
 kill $pid $fake
