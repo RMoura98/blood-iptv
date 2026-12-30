@@ -14,6 +14,9 @@ def png(r,g,b,w=120,h=90):
     return b"\x89PNG\r\n\x1a\n"+k(b"IHDR",struct.pack(">IIBBBBB",w,h,8,2,0,0,0))+k(b"IDAT",zlib.compress((b"\0"+bytes((r,g,b))*w)*h))+k(b"IEND",b"")
 class H(BaseHTTPRequestHandler):
     def log_message(s,*a):pass
+    def left(s):
+        """Whether the player hung up. An encrypted connection can't be peeked at, but has nothing more to say either."""
+        return select.select([s.connection],[],[],0)[0] and not s.connection.recv(1,*([] if "tls" in sys.argv else [socket.MSG_PEEK]))
     def j(s,o):
         b=json.dumps(o).encode();s.send_response(200);s.send_header("Content-Length",str(len(b)));s.end_headers();s.wfile.write(b)
     def do_GET(s):
@@ -73,7 +76,7 @@ class H(BaseHTTPRequestHandler):
                 with open(f,"rb") as h:
                     h.seek(at)
                     while 1:
-                        if select.select([s.connection],[],[],0)[0] and not s.connection.recv(1,socket.MSG_PEEK):break
+                        if s.left():break
                         d=h.read(65536)
                         if not d:break
                         s.wfile.write(d)
@@ -97,7 +100,7 @@ class H(BaseHTTPRequestHandler):
             size=os.path.getsize(f.name);rate=size/300;sent=0;t=time.time()
             try:
                 while i not in dead:
-                    if select.select([s.connection],[],[],0)[0] and not s.connection.recv(1,socket.MSG_PEEK):break
+                    if s.left():break
                     if i in frozen:time.sleep(.1);continue
                     want=(time.time()-t+1)*rate
                     if sent<want:
