@@ -177,3 +177,8 @@ test "the window's title says what is on and how it is going" {
     d.held = true
     assert d.headline() == "RTP 1 · Telejornal · Paused"
 }
+
+test "disk space for rewinding" {
+    assert disk_for(120, 475_000) == "3.4 GB"
+    assert disk_for(60, 0) == "1.8 GB"
+}

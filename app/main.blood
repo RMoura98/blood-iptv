@@ -260,6 +260,8 @@ priv fn window(
     let tapes_due: u64 = 0
     let asked: u64 = 0
     let title = ""
+    let looked = ""
+    let drawn_due: u64 = 0
     let checks_due: u64 = 0
     let saved = std.json.encode<Memory>(d.memory)
     let save_due: u64 = 0
@@ -384,7 +386,13 @@ priv fn window(
         }
         let named = d.headline()
         if named != title { title = named.clone(); let _ = r.with_window(ui.app.MAIN, { mut w => let _ = ui.WindowHost.set_title(w.host_handle(), std.bytes.of_str(named)) }) }
-        r.invalidate_all()
+        // While a picture simply runs, the interface is drawn once a second, or when something in it changed.
+        let looks = "$named|${d.toast}|${d.trouble}|${d.picture}|${d.tv.idle < 3.0}|${d.tv.playing}|${d.tv.waiting}|${d.now_on}|${d.showing}|${d.pace.len()}|${d.shows.len()}|${d.rows.len()}|${d.tapes.len()}|${came.len()}|${d.on_air.len()}|${d.lost}|${d.checked}|${d.newest}"
+        if looks != looked || now > drawn_due || !d.picture || !(d.phase is .Ready) {
+            looked = looks
+            drawn_due = now + blood_iptv.SECOND_NS - TICK_NS / 2
+            r.invalidate_all()
+        }
     }
 }
 
@@ -592,6 +600,10 @@ priv fn tick(mut d: Desk, hub: Shared<Mutex<blood_iptv.State>>, post: Shared<Mut
     if d.picture && !d.seen {
         d.seen = true
         d.opened_ms = waited / 1_000_000
+        // Count from the first picture, not from the opening.
+        d.counted_at = now
+        d.shown_then = d.tv.shown
+        d.missed_then = d.tv.missed
         std.sys.Stdio.eprintln("${d.title}: picture after ${waited / 1_000_000} ms")
     }
 
@@ -616,7 +628,14 @@ priv fn tick(mut d: Desk, hub: Shared<Mutex<blood_iptv.State>>, post: Shared<Mut
         if d.counted_at > 0 && d.picture {
             let n = (d.tv.shown - d.shown_then) / secs
             let gone = std.num.max(d.tv.missed - d.missed_then, 0.0)
-            d.pace = "Opened in ${d.opened_ms / 100 / 10}.${d.opened_ms / 100 % 10} s · ${d.tv.wide}×${d.tv.high}${if d.tv.shown > 0.0 { " · ${(n + 0.5).to_u64()} pictures a second" } else { "" }} · ${gone.to_u64()} skipped${if d.waits > 0 { " · waited ${d.waits}×" } else { "" }}"
+            let sent: u64 = 0
+            if !(d.kind is .Film) {
+                let r: (u64, u64) = Shared.with_mutex(hub, { mut s => if s.live(d.playing) is .Some(i) { (s.lives[i].sent_rate(), s.lives[i].weight()) } else { (0, 0) } })
+                sent = r.0
+                // Small changes aren't worth writing to disk for.
+                if r.1 > 0 && (d.memory.weight == 0 || r.1 * 10 > d.memory.weight * 11 || r.1 * 10 < d.memory.weight * 9) { d.memory.weight = r.1 }
+            }
+            d.pace = "Opened in ${d.opened_ms / 100 / 10}.${d.opened_ms / 100 % 10} s · ${d.tv.wide}×${d.tv.high}${if d.tv.shown > 0.0 { " · ${(n + 0.5).to_u64()} pictures a second" } else { "" }}${if sent > 0 { ", ${(sent + 5) / 10} sent" } else { "" }} · ${gone.to_u64()} skipped${if on_windows() { " · ${d.tv.late.to_u64()} late" } else { "" }}${if d.waits > 0 { " · waited ${d.waits}×" } else { "" }}"
             if std.sys.Clock.wall().ns / 1_000_000_000 % 10 < 2 { std.sys.Stdio.eprintln("${d.title}: ${d.pace} · ${std.num.max(d.tv.end - d.tv.pos, 0.0).to_u64()} s behind") }
         }
         if d.counted_at > 0 && d.current is .Some(_) && d.journal_at.len() > 0 {
@@ -629,9 +648,10 @@ priv fn tick(mut d: Desk, hub: Shared<Mutex<blood_iptv.State>>, post: Shared<Mut
                 "sent ${x.pictures * 10_000 / x.duration_ms} pictures in 10 s, last piece ${x.duration_ms} ms ${x.bytes / 1024} kB, $k pieces"
             })
             let t = std.time.format_rfc3339(std.sys.Clock.wall())
-            d.journal.push("${t[11..19]} ${d.title}: ${d.tv.wide}x${d.tv.high} shown ${((d.tv.shown - d.shown_then) / secs * 10.0 + 0.5).to_u64()} in 10 s, skipped ${std.num.max(d.tv.missed - d.missed_then, 0.0).to_u64()}, player says ${(d.tv.rate * 100.0 + 0.5).to_u64()}/100 a second${if d.tv.laced != 0 { ", interlaced" } else { "" }}, in hand ${(std.num.max(d.tv.ahead, 0.0) * 1000.0).to_u64()} ms, behind ${std.num.max(d.tv.end - d.tv.pos, 0.0).to_u64()} s, moved ${((d.tv.pos - d.pos_then) * 1000.0 / secs).to_i64()} ms a second, waited ${d.waits}, playing ${d.tv.playing} waiting ${d.tv.waiting}, took ${(secs * 1000.0).to_u64()} ms; $sent")
+            d.journal.push("${t[11..19]} ${d.title}: ${d.tv.wide}x${d.tv.high} shown ${((d.tv.shown - d.shown_then) / secs * 10.0 + 0.5).to_u64()} in 10 s, skipped ${std.num.max(d.tv.missed - d.missed_then, 0.0).to_u64()}, player says ${(d.tv.rate * 100.0 + 0.5).to_u64()}/100 a second${if d.tv.laced != 0 { ", interlaced" } else { "" }}, in hand ${(std.num.max(d.tv.ahead, 0.0) * 1000.0).to_u64()} ms, behind ${std.num.max(d.tv.end - d.tv.pos, 0.0).to_u64()} s, ${d.tv.early.to_u64()} shown too early and ${d.tv.late.to_u64()} too late so far, moved ${((d.tv.pos - d.pos_then) * 1000.0 / secs).to_i64()} ms a second, waited ${d.waits}, playing ${d.tv.playing} waiting ${d.tv.waiting}, took ${(secs * 1000.0).to_u64()} ms; $sent")
             if d.journal.len() > 600 { d.journal = d.journal.slice(300, d.journal.len()) }
-            std.sys.Fs.write(d.journal_at, std.bytes.of_str(std.text.join(d.journal, "\n"))) ?? ()
+            // The disk only hears of it every ten seconds.
+            if d.journal.len() % 5 == 0 { std.sys.Fs.write(d.journal_at, std.bytes.of_str(std.text.join(d.journal, "\n"))) ?? () }
         }
         d.pos_then = d.tv.pos
         d.counted_at = now

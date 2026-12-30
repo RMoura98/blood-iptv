@@ -23,6 +23,9 @@ pub struct TvState {
     /// Seconds of video in hand.
     pub ahead: f64 = 0.0
     pub laced: i32 = 0
+    /// Pictures shown far too soon or too late after the one before. Only counted on Windows.
+    pub early: f64 = 0.0
+    pub late: f64 = 0.0
 }
 
 pub extern service Tv {

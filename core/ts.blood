@@ -152,6 +152,9 @@ priv fn tick(mut c: Cutter, now: u64) {
     let step: u64 = 0
     if c.last_clock is .Some(before) { step = clock_step(before, now) }
     let same_instant = c.last_clock is .Some(before) && before == now
+    // Some streams' clocks step back a little now and then. Taking that for a new source would move
+    // every later picture, so wait for the clock to catch up.
+    if c.last_clock is .Some(before) && !same_instant && (before + CLOCK_WRAP - now) % CLOCK_WRAP < CLOCK_HZ / 2 { return }
     if step == 0 && !same_instant {
         // A new source, or a jump inside one: continue just after the last thing viewers saw.
         if c.out_clock is .Some(o) { c.shift = (o + CLOCK_HZ / 10 + CLOCK_WRAP - now) % CLOCK_WRAP }

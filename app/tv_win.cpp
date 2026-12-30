@@ -9,6 +9,7 @@
 #endif
 #include <windows.h>
 #include <commctrl.h>
+#include <mmsystem.h>
 #include <shellapi.h>
 #include <dwmapi.h>
 #include <d3d11.h>
@@ -33,6 +34,7 @@ struct TvState {
     double shown, missed;   // frames
     double rate, ahead;     // the stream's frames a second, and seconds of video in hand
     int32_t laced;          // sent as half pictures
+    double early, late;     // pictures shown far too soon or too late after the one before
 };
 
 // Listens to one player. The player may still be talking after it has been replaced.
@@ -182,6 +184,227 @@ static bool make_player_parts(void) {
     return true;
 }
 
+// Shows the pictures. Windows' player can put them on the screen itself, but does so by a coarse
+// clock: each lands a little early or late, which looks choppy though none is skipped. So a thread of
+// our own takes each picture as it comes due and shows it at an even pace, in step with the screen.
+struct Slide { ID3D11Texture2D *sheet; double due; };
+struct Show {
+    IMFMediaEngineEx *of;
+    IDXGISwapChain1 *pane;              // none when Windows' player shows the pictures itself
+    HANDLE thread;
+    volatile LONG stop, wide, high;     // the size wanted
+    volatile LONG shown, lost, early, late;
+};
+static Show *show;
+// For finding out what makes playback uneven: milliseconds between one picture and the next.
+static float gaps[8192];
+static volatile LONG gap_count;
+// 0: our own thread shows the pictures. 1: Windows' player does. 2: the same, with a finer clock.
+static int way;
+
+static double clock_ms(void) {
+    static LARGE_INTEGER f;
+    LARGE_INTEGER t;
+    if (!f.QuadPart) QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&t);
+    return t.QuadPart * 1000.0 / f.QuadPart;
+}
+
+static void nap(HANDLE clock, double ms) {
+    LARGE_INTEGER wait;
+    wait.QuadPart = -(LONGLONG)(ms * 10000);
+    if (clock && SetWaitableTimer(clock, &wait, 0, nullptr, nullptr, FALSE)) WaitForSingleObject(clock, 100); else Sleep(1);
+}
+
+// The screen the window is on, to keep in step with it.
+static IDXGIOutput *screen_of(HMONITOR on) {
+    IDXGIFactory1 *f = nullptr;
+    IDXGIOutput *found = nullptr;
+    if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), (void **)&f))) return nullptr;
+    IDXGIAdapter *card = nullptr;
+    for (UINT i = 0; !found && SUCCEEDED(f->EnumAdapters(i, &card)); i++) {
+        IDXGIOutput *o = nullptr;
+        for (UINT k = 0; !found && SUCCEEDED(card->EnumOutputs(k, &o)); k++) {
+            DXGI_OUTPUT_DESC d;
+            if (SUCCEEDED(o->GetDesc(&d)) && d.Monitor == on) found = o; else o->Release();
+        }
+        card->Release();
+    }
+    f->Release();
+    return found;
+}
+
+// `apart` is how far apart the pictures should be.
+static void shown_one(Show *me, double at, double apart, double &before) {
+    if (before && apart > 0 && apart < 500) {
+        double gap = at - before;
+        gaps[(gap_count & 8191)] = (float)gap;
+        InterlockedIncrement(&gap_count);
+        // Half a picture off, but never less than a screen at 60 Hz can help.
+        double slack = fmax(12, apart / 2);
+        if (gap < apart - slack) InterlockedIncrement(&me->early);
+        if (gap > apart + slack) InterlockedIncrement(&me->late);
+    }
+    before = at;
+}
+
+static DWORD WINAPI show_pictures(void *p) {
+    Show *me = (Show *)p;
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+    HANDLE clock = CreateWaitableTimerExW(nullptr, nullptr, 0x2 /* high resolution */, TIMER_ALL_ACCESS);
+    ID3D11DeviceContext *c = nullptr;
+    gpu->GetImmediateContext(&c);
+    IDXGIOutput *glass = nullptr;
+    HMONITOR on = nullptr;
+    const int ROOM = 4;
+    Slide line[ROOM] = {}; // pictures waiting for their turn, oldest first
+    int n = 0;
+    double off = 0, beat = 1000.0 / 60, before = 0, last = 0, looked = 0, was = 0;
+    bool steady = false, any = false;
+    LONG wide = 0, high = 0;
+    while (!me->stop) {
+        double t = clock_ms();
+        if (t - looked > 1000) {
+            looked = t;
+            HMONITOR m = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+            if (m != on) { on = m; drop(glass); glass = screen_of(m); }
+        }
+        if (!glass || FAILED(glass->WaitForVBlank()) || clock_ms() - t < .3) nap(clock, 4);
+        double v = clock_ms();
+        if (was && v - was > 3 && v - was < 45) beat += (v - was - beat) * .02;
+        was = v;
+
+        bool fresh = false;
+        if (me->wide > 0 && me->high > 0 && (me->wide != wide || me->high != high)) {
+            LONG x = me->wide, y = me->high;
+            for (Slide &s : line) drop(s.sheet);
+            n = 0;
+            if (FAILED(me->pane->ResizeBuffers(0, x, y, DXGI_FORMAT_UNKNOWN, 0))) continue;
+            D3D11_TEXTURE2D_DESC d = {};
+            d.Width = x; d.Height = y; d.MipLevels = d.ArraySize = 1; d.Format = DXGI_FORMAT_B8G8R8A8_UNORM; d.SampleDesc.Count = 1;
+            d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+            bool good = true;
+            for (Slide &s : line) good = good && SUCCEEDED(gpu->CreateTexture2D(&d, nullptr, &s.sheet));
+            if (!good) continue;
+            wide = x; high = y;
+            fresh = any;
+        }
+        if (!wide) continue;
+        RECT all = { 0, 0, wide, high };
+        MFARGB none = { 0, 0, 0, 255 };
+        LONGLONG stamp = 0;
+        if (fresh) {
+            // The window changed size: draw the same picture again, also while paused.
+            ID3D11Texture2D *back = nullptr;
+            if (SUCCEEDED(me->of->TransferVideoFrame(line[0].sheet, nullptr, &all, &none)) && SUCCEEDED(me->pane->GetBuffer(0, __uuidof(ID3D11Texture2D), (void **)&back))) {
+                c->CopyResource(back, line[0].sheet);
+                back->Release();
+                me->pane->Present(0, 0);
+            }
+        }
+        if (me->of->OnVideoStreamTick(&stamp) == S_OK) {
+            double due = stamp / 10000.0, raw = v - due;
+            // How far the stream's clock is from ours. Single readings are rough, so they are averaged.
+            if (!steady || fabs(raw - off) > 120) { off = raw; steady = true; if (n && line[n - 1].due > due) n = 0; } else off += (raw - off) * .03;
+            if (n == ROOM) { Slide s = line[0]; for (int i = 1; i < ROOM; i++) line[i - 1] = line[i]; line[--n] = s; InterlockedIncrement(&me->lost); }
+            if (SUCCEEDED(me->of->TransferVideoFrame(line[n].sheet, nullptr, &all, &none))) line[n++].due = due;
+        }
+        // One and a half beats later than the player says leaves room for its rough clock.
+        int k = 0;
+        while (k < n && line[k].due + off + beat * 1.5 <= v) k++;
+        if (!k) continue;
+        // Two are due after a missed beat. If the screen is faster than the stream, there is room to catch up.
+        while (k > 1 && v - (line[0].due + off + beat * 1.5) < beat * 2) k--;
+        if (k > 1) InterlockedExchangeAdd(&me->lost, k - 1);
+        Slide s = line[k - 1];
+        ID3D11Texture2D *back = nullptr;
+        if (SUCCEEDED(me->pane->GetBuffer(0, __uuidof(ID3D11Texture2D), (void **)&back))) {
+            c->CopyResource(back, s.sheet);
+            back->Release();
+            me->pane->Present(1, 0);
+            InterlockedIncrement(&me->shown);
+            shown_one(me, v, any ? s.due - last : 0, before);
+            any = true;
+            last = s.due;
+        }
+        // The ones that were shown go to the end, to be used again.
+        for (int r = 0; r < k; r++) { Slide f = line[0]; for (int i = 1; i < ROOM; i++) line[i - 1] = line[i]; line[ROOM - 1] = f; }
+        n -= k;
+    }
+    for (Slide &s : line) drop(s.sheet);
+    drop(glass);
+    drop(c);
+    if (clock) CloseHandle(clock);
+    return 0;
+}
+
+// Only times the pictures that Windows' player shows.
+static DWORD WINAPI watch_pictures(void *p) {
+    Show *me = (Show *)p;
+    HANDLE clock = CreateWaitableTimerExW(nullptr, nullptr, 0x2, TIMER_ALL_ACCESS);
+    ULONG had = 0;
+    double before = 0, apart = 0;
+    while (!me->stop) {
+        nap(clock, 1);
+        PROPVARIANT n;
+        PropVariantInit(&n);
+        if (FAILED(me->of->GetStatistics(MF_MEDIA_ENGINE_STATISTIC_FRAMES_RENDERED, &n))) continue;
+        ULONG now = n.ulVal;
+        PropVariantClear(&n);
+        if (now == had) continue;
+        double at = clock_ms();
+        if (before && at - before < 200) apart = apart ? apart + (at - before - apart) * .02 : at - before;
+        shown_one(me, at, apart, before);
+        had = now;
+        InterlockedExchange(&me->shown, (LONG)now);
+    }
+    if (clock) CloseHandle(clock);
+    return 0;
+}
+
+static void end_show(void) {
+    if (!show) return;
+    InterlockedExchange(&show->stop, 1);
+    // A screen that is switched off can keep its thread waiting. Better to leave it than to hang.
+    if (WaitForSingleObject(show->thread, 1500) == WAIT_OBJECT_0) {
+        CloseHandle(show->thread);
+        drop(show->of);
+        drop(show->pane);
+        delete show;
+    }
+    show = nullptr;
+}
+
+static bool start_show(void) {
+    if (!engine_ex) return false;
+    Show *s = new Show();
+    if (way == 0) {
+        IDXGIDevice *dx = nullptr;
+        IDXGIAdapter *card = nullptr;
+        IDXGIFactory2 *maker = nullptr;
+        DXGI_SWAP_CHAIN_DESC1 d = {};
+        d.Width = 1280; d.Height = 720;
+        d.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        d.SampleDesc.Count = 1;
+        d.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        d.BufferCount = 3;
+        d.Scaling = DXGI_SCALING_STRETCH;
+        d.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+        d.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+        bool good = ok(gpu->QueryInterface(__uuidof(IDXGIDevice), (void **)&dx), "graphics device") && ok(dx->GetAdapter(&card), "graphics card") &&
+                    ok(card->GetParent(__uuidof(IDXGIFactory2), (void **)&maker), "graphics factory") && ok(maker->CreateSwapChainForComposition(gpu, &d, nullptr, &s->pane), "picture") &&
+                    ok(screen->SetContent(s->pane), "picture layer");
+        drop(maker); drop(card); drop(dx);
+        if (!good) { drop(s->pane); delete s; return false; }
+    }
+    s->of = engine_ex;
+    s->of->AddRef();
+    s->thread = CreateThread(nullptr, 0, way == 0 ? show_pictures : watch_pictures, s, 0, nullptr);
+    if (!s->thread) { drop(s->of); drop(s->pane); delete s; return false; }
+    show = s;
+    return true;
+}
+
 static bool settled;
 static ULONGLONG shown_at;
 
@@ -222,7 +445,9 @@ static void place(void) {
     edge->SetBottomLeftRadiusX(curve); edge->SetBottomLeftRadiusY(curve); edge->SetBottomRightRadiusX(curve); edge->SetBottomRightRadiusY(curve);
     screen->SetOffsetX((float)want.left);
     screen->SetOffsetY((float)want.top);
-    if (engine_ex && !EqualRect(&want, &placed)) {
+    if (way == 0) {
+        if (show && nx) { InterlockedExchange(&show->high, want.bottom - want.top); InterlockedExchange(&show->wide, want.right - want.left); }
+    } else if (engine_ex && !EqualRect(&want, &placed)) {
         RECT size = { 0, 0, want.right - want.left, want.bottom - want.top };
         MFARGB none = { 0, 0, 0, 255 };
         if (SUCCEEDED(engine_ex->UpdateVideoStream(nullptr, &size, &none)) && nx) placed = want;
@@ -232,6 +457,7 @@ static void place(void) {
 }
 
 static void stop(void) {
+    end_show();
     if (panel && screen) { root->RemoveVisual(panel); panel->RemoveVisual(screen); }
     if (engine) engine->Shutdown();
     drop(engine_ex);
@@ -258,6 +484,9 @@ int32_t tv_attach(void) {
     DwmSetWindowAttribute(window, 35 /* DWMWA_CAPTION_COLOR */, &bar, sizeof bar);
     DwmSetWindowAttribute(window, 36 /* DWMWA_TEXT_COLOR */, &ink, sizeof ink);
     DwmSetWindowAttribute(window, 34 /* DWMWA_BORDER_COLOR */, &bar, sizeof bar);
+    char how[8] = "";
+    if (GetEnvironmentVariableA("BLOOD_IPTV_SHOW", how, sizeof how)) way = how[0] - '0';
+    if (way == 2) timeBeginPeriod(1);
     broken = !make_player_parts();
     return 1;
 }
@@ -284,7 +513,7 @@ void tv_open(const uint8_t *url, size_t n) {
     if (!ok(comp->CreateVisual(&screen), "layer") || !ok(MFCreateAttributes(&a, 4), "player settings")) return;
     a->SetUnknown(MF_MEDIA_ENGINE_CALLBACK, ears);
     a->SetUnknown(MF_MEDIA_ENGINE_DXGI_MANAGER, manager);
-    a->SetUnknown(MF_MEDIA_ENGINE_PLAYBACK_VISUAL, screen);
+    if (way) a->SetUnknown(MF_MEDIA_ENGINE_PLAYBACK_VISUAL, screen);
     a->SetUINT32(MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM);
     HRESULT hr = factory->CreateInstance(0, a, &engine);
     a->Release();
@@ -294,6 +523,7 @@ void tv_open(const uint8_t *url, size_t n) {
     BSTR address = SysAllocStringLen(nullptr, (UINT)wide);
     if (!address) return;
     MultiByteToWideChar(CP_UTF8, 0, (const char *)url, (int)n, address, wide);
+    if (!start_show()) return;
     panel->AddVisual(screen, TRUE, back);
     root->AddVisual(panel, TRUE, base);
     engine->SetMuted(muted);
@@ -343,7 +573,7 @@ void tv_state(TvState *out) {
     }
     if (!isfinite(out->end)) out->end = out->pos;
     out->ready = engine->GetReadyState() >= MF_MEDIA_ENGINE_READY_HAVE_CURRENT_DATA;
-    out->visible = ears->first != 0;
+    out->visible = ears->first != 0 && (way || (show && show->shown > 0));
     DWORD nx = 0, ny = 0;
     if (SUCCEEDED(engine->GetNativeVideoSize(&nx, &ny))) { out->wide = (int32_t)nx; out->high = (int32_t)ny; }
     if (engine_ex) {
@@ -360,6 +590,11 @@ void tv_state(TvState *out) {
             if (SUCCEEDED(engine_ex->GetStreamAttribute(i, MF_MT_INTERLACE_MODE, &n)) && n.vt == VT_UI4) out->laced = n.ulVal > MFVideoInterlace_Progressive;
             PropVariantClear(&n);
         }
+    }
+    if (show) {
+        if (way == 0) { out->shown = show->shown; out->missed += show->lost; }
+        out->early = show->early;
+        out->late = show->late;
     }
     if (SUCCEEDED(engine->GetBuffered(&r)) && r) {
         for (DWORD i = 0; i < r->GetLength(); i++) {
