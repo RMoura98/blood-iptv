@@ -121,7 +121,7 @@ priv fn connect_all(hub: Shared<Mutex<blood_iptv.State>>, post: Shared<Mutex<Des
 priv fn guide_all(hub: Shared<Mutex<blood_iptv.State>>, post: Shared<Mutex<Desktop>>, asks: std.sync.Channel<u64>) needs { blood_iptv.Outside } {
     loop {
         let id = asks.recv() catch { _ => return }
-        let list = blood_iptv.programmes(hub, id)
+        let list = blood_iptv.schedule(hub, id)
         Shared.with_mutex(post, { mut p => p.on_air_for = id; p.on_air = list.clone() })
     }
 }

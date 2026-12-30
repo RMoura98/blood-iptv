@@ -48,18 +48,19 @@ pub fn resolve_url(base: str, target: str) -> str {
     "${base[0..cut]}/$target"
 }
 
-priv fn pull_http(first: str, via: Via, on_bytes: [u8] -> bool) -> Ending
+priv fn pull_http(first: str, via: Via, from: Option<u64>, on_size: |u64, u64| -> (), on_bytes: [u8] -> bool) -> Ending
     needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process }
 {
     let url = first.clone()
     for _hop in 0..MAX_REDIRECTS + 1 {
-        if url.starts_with("https://") { return pull_curl(url, via, on_bytes) }
+        if url.starts_with("https://") { return pull_curl(url, via, from, on_size, on_bytes) }
         let next = ""
         let ending = try {
             let req = http.ClientRequest.get(url)
                 .with_header("User-Agent", via.agent_or_default())?
                 .with_timeout(http.ClientTimeout { connect_ms: 5_000, headers_ms: 8_000, total_ms: 0, idle_ms: IDLE_MS })
             if via.referer.len() > 0 { req = req.with_header("Referer", via.referer)? }
+            if from is .Some(n) { req = req.with_header("Range", "bytes=$n-")? }
             let s = http.HttpStream.open(req, http.StreamConfig { allow_http: true, allow_private_ips: true, read_chunk_bytes: 65_536 })?
             defer http.HttpStream.close(move s)
             if s.is_redirect() {
@@ -68,6 +69,10 @@ priv fn pull_http(first: str, via: Via, on_bytes: [u8] -> bool) -> Ending
             } else if !s.is_ok() {
                 Ending.Failed("the server answered ${s.status()}")
             } else {
+                if from is .Some(_) {
+                    let z = file_size(s.status().to_u64(), s.header("content-range") ?? "", s.header("content-length") ?? "")
+                    on_size(z.0, z.1)
+                }
                 let ended = Ending.Done
                 while s.next_chunk()? is .Some(chunk) {
                     if !on_bytes(chunk) { ended = .Stopped; break }
@@ -96,7 +101,7 @@ priv fn plain_reason(e: http.RequestError) -> str {
     }
 }
 
-priv fn pull_curl(url: str, via: Via, on_bytes: [u8] -> bool) -> Ending needs { std.sys.Process } {
+priv fn pull_curl(url: str, via: Via, from: Option<u64>, on_size: |u64, u64| -> (), on_bytes: [u8] -> bool) -> Ending needs { std.sys.Process } {
     let words: Vec<str> = [
         "curl", "--silent", "--location", "--fail", "--globoff", "--max-redirs", "5",
         "--proto", "=http,https", "--proto-redir", "=http,https",
@@ -104,6 +109,8 @@ priv fn pull_curl(url: str, via: Via, on_bytes: [u8] -> bool) -> Ending needs { 
         "--no-buffer", "--user-agent", via.agent_or_default(),
     ]
     if via.referer.len() > 0 { words.push("--referer"); words.push(via.referer.clone()) }
+    // With `--include` the reply's headers come first, which is how the size is learned.
+    if from is .Some(n) { words.push("--include"); words.push("--range"); words.push("$n-") }
     words.push("--")
     words.push(url.clone())
     let argv: Vec<std.bytes.Bytes> = []
@@ -113,10 +120,21 @@ priv fn pull_curl(url: str, via: Via, on_bytes: [u8] -> bool) -> Ending needs { 
         let child = std.sys.spawn_stdout_raw(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Null, own_group: false, reset_sigpipe: true })?
         let buf = std.bytes.Bytes.new()
         let stopped = false
+        let head = std.bytes.Bytes.new()
+        let in_head = from is .Some(_)
         loop {
             buf.clear()
             let n = try child.read_some(mut buf)
             if !(n is .Ok(_)) || buf.len() == 0 { break }
+            if in_head {
+                head.push_bytes(buf.view_of())
+                let body = after_heads(head.view_of(), on_size)
+                if body is .Some(at) {
+                    in_head = false
+                    if at < head.len() && !on_bytes(head.view_range(at, head.len())) { stopped = true; break }
+                } else if head.len() > 65_536 { break }
+                continue
+            }
             if !on_bytes(buf.view_of()) { stopped = true; break }
         }
         if stopped {
@@ -130,12 +148,56 @@ priv fn pull_curl(url: str, via: Via, on_bytes: [u8] -> bool) -> Ending needs { 
     }
 }
 
+/// `(first byte, whole size)` of a file reply. A server that ignores ranges starts at zero.
+/// The size is zero when unknown.
+pub fn file_size(status: u64, range: str, length: str) -> (u64, u64) {
+    if status == 206 && range.starts_with("bytes ") {
+        let dash = range.find("-") ?? return (0, 0)
+        let slash = range.find("/") ?? return (0, 0)
+        return (std.num.parse_u64(range[6..dash]) ?? 0, std.num.parse_u64(range[slash + 1..range.len()]) ?? 0)
+    }
+    (0, std.num.parse_u64(length.trim()) ?? 0)
+}
+
+/// Where the body starts, once every header block (redirects have their own) has arrived.
+priv fn after_heads(b: [u8], on_size: |u64, u64| -> ()) -> Option<u64> {
+    let at: u64 = 0
+    loop {
+        let end = std.bytes.find(b, at, b.len(), std.bytes.of_str("\r\n\r\n"))
+        if end == b.len() { return .None }
+        let lines = std.text.from_utf8_lossy(b[at..end]).lines()
+        at = end + 4
+        let first = lines[0].split(" ")
+        let status = if first.len() > 1 { std.num.parse_u64(first[1]) ?? 0 } else { 0 }
+        if status < 200 || (status >= 300 && status < 400) { continue }
+        let range = ""
+        let length = ""
+        for l in lines {
+            let colon = l.find(":") ?? continue
+            let name = std.text.ascii_lower_str(l[0..colon])
+            if name == "content-range" { range = l[colon + 1..l.len()].trim().clone() }
+            if name == "content-length" { length = l[colon + 1..l.len()].trim().clone() }
+        }
+        let z = file_size(status, range, length)
+        on_size(z.0, z.1)
+        return .Some(at)
+    }
+}
+
+/// Downloads a file from byte `from` on. `on_size` hears first where the reply really starts and
+/// how large the whole file is.
+pub fn pull_from(url: str, via: Via, from: u64, on_size: |u64, u64| -> (), on_bytes: [u8] -> bool) -> Ending needs { Outside } {
+    if url.starts_with("http://") { provide { http.TlsNone, http.DnsLookup } { pull_http(url, via, .Some(from), on_size, on_bytes) } }
+    else if url.starts_with("https://") { pull_curl(url, via, .Some(from), on_size, on_bytes) }
+    else { .Failed("only http and https addresses work") }
+}
+
 /// Downloads `url`, handing over each chunk until it ends or `on_bytes` answers `false`.
 pub fn pull(url: str, via: Via, on_bytes: [u8] -> bool) -> Ending
     needs { Outside }
 {
-    if url.starts_with("http://") { provide { http.TlsNone, http.DnsLookup } { pull_http(url, via, on_bytes) } }
-    else if url.starts_with("https://") { pull_curl(url, via, on_bytes) }
+    if url.starts_with("http://") { provide { http.TlsNone, http.DnsLookup } { pull_http(url, via, .None, { _, _ => () }, on_bytes) } }
+    else if url.starts_with("https://") { pull_curl(url, via, .None, { _, _ => () }, on_bytes) }
     else { .Failed("only http and https addresses work") }
 }
 

@@ -1,0 +1,174 @@
+/// The programme guide: reads a provider's XMLTV file as it downloads, keeping only the channels
+/// you have and the days that matter. These files can be hundreds of megabytes.
+namespace blood_iptv
+
+pub struct Programme {
+    pub title: str
+    /// Unix seconds.
+    pub start: i64
+    pub stop: i64
+}
+
+pub struct Guide {
+    ids: Map<str, u64>
+    lists: Vec<Vec<Programme>>
+    pub loaded: bool
+}
+
+pub fn Guide.empty() -> Guide { Guide { ids: Map.new(), lists: [], loaded: false } }
+
+/// Everything known about a channel, earliest first.
+pub fn Guide.of(g: Guide, epg_id: str) -> Vec<Programme> {
+    if epg_id.len() == 0 { return [] }
+    if g.ids.get_cloned(std.text.ascii_lower_str(epg_id)) is .Some(i) { g.lists[i].clone() } else { [] }
+}
+
+/// What a channel shows at `at`.
+pub fn Guide.on_air(g: Guide, epg_id: str, at: i64) -> str {
+    if epg_id.len() == 0 { return "" }
+    let i = g.ids.get_cloned(std.text.ascii_lower_str(epg_id)) ?? return ""
+    // The last one that has started.
+    let lo: u64 = 0
+    let hi = g.lists[i].len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if g.lists[i][mid].start <= at { lo = mid + 1 } else { hi = mid }
+    }
+    if lo > 0 && at < g.lists[i][lo - 1].stop { g.lists[i][lo - 1].title.clone() } else { "" }
+}
+
+pub struct GuideReader {
+    rest: std.bytes.Bytes
+    from: i64
+    to: i64
+    pub guide: Guide
+}
+
+/// Keeps programmes of `epg_ids` that end after `from` and start before `to`.
+pub fn GuideReader.new(epg_ids: Vec<str>, from: i64, to: i64) -> GuideReader {
+    let g = Guide.empty()
+    for id in epg_ids {
+        let low = std.text.ascii_lower_str(id)
+        if low.len() == 0 || g.ids.contains(low) { continue }
+        g.ids.insert(low, g.lists.len())
+        g.lists.push([])
+    }
+    GuideReader { rest: std.bytes.Bytes.new(), from, to, guide: move g }
+}
+
+pub fn GuideReader.feed(mut r: GuideReader, bytes: [u8]) {
+    r.rest.push_bytes(bytes)
+    if r.rest.len() >= 512 * 1024 { r.drain() }
+}
+
+pub fn GuideReader.finish(mut r: GuideReader) {
+    r.drain()
+    for i in 0..r.guide.lists.len() { r.guide.lists[i].sort_by { a, b => a.start.cmp(b.start) } }
+    r.guide.loaded = true
+}
+
+priv fn GuideReader.drain(mut r: GuideReader) {
+    let open = std.bytes.of_str("<programme")
+    let shut = std.bytes.of_str("</programme>")
+    let at: u64 = 0
+    let len = r.rest.len()
+    let found: Vec<(u64, Programme)> = []
+    loop {
+        let s = std.bytes.find(r.rest.view_of(), at, len, open)
+        if s == len {
+            // The tag itself may be cut in half.
+            at = std.num.max(at, if len > 10 { len - 10 } else { 0 })
+            break
+        }
+        let e = std.bytes.find(r.rest.view_of(), s, len, shut)
+        if e == len { at = s; break }
+        at = e + shut.len()
+        let text = std.text.from_utf8_lossy(r.rest.view_range(s, e))
+        let i = r.guide.ids.get_cloned(std.text.ascii_lower_str(plain_xml(tag_value(text, "channel")))) ?? continue
+        let start = xmltv_seconds(tag_value(text, "start")) ?? continue
+        let stop = xmltv_seconds(tag_value(text, "stop")) ?? continue
+        if stop <= r.from || start >= r.to || stop <= start { continue }
+        let title = plain_xml(element(text, "title"))
+        if title.len() > 0 { found.push((i, Programme { title, start, stop })) }
+    }
+    for f in found { r.guide.lists[f.0].push(f.1.clone()) }
+    let tail = std.bytes.Bytes.new()
+    tail.push_bytes(r.rest.view_range(at, len))
+    r.rest = move tail
+}
+
+priv fn tag_value(tag: str, name: str) -> str {
+    let end = tag.find(">") ?? tag.len()
+    for quote in ["\"", "'"] {
+        let key = " $name=$quote"
+        let from = tag.find(key) ?? continue
+        if from > end { continue }
+        let to = tag.find_from(quote, from + key.len()) ?? continue
+        return tag[from + key.len()..to].clone()
+    }
+    ""
+}
+
+priv fn element(text: str, name: str) -> str {
+    let open = text.find("<$name") ?? return ""
+    let from = (text.find_from(">", open) ?? return "") + 1
+    let to = text.find_from("</$name>", from) ?? return ""
+    let body = text[from..to].trim().clone()
+    if body.starts_with("<![CDATA[") && body.ends_with("]]>") { return body[9..body.len() - 3].trim().clone() }
+    body
+}
+
+priv fn plain_xml(s: str) -> str {
+    if !s.contains("&") { return s.clone() }
+    s.replace("&quot;", "\"").replace("&apos;", "'").replace("&#39;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+}
+
+/// `20261230200000 +0100` as Unix seconds. Without a zone it is UTC.
+pub fn xmltv_seconds(s: str) -> Option<i64> {
+    if s.len() < 12 { return .None }
+    for i in 0..12u64 { if s.byte(i) < '0' || s.byte(i) > '9' { return .None } }
+    let secs = if s.len() >= 14 && s.byte(12) >= '0' && s.byte(12) <= '9' { s[12..14].clone() } else { "00" }
+    let at = clock_text_seconds("${s[0..4]}-${s[4..6]}-${s[6..8]} ${s[8..10]}:${s[10..12]}:$secs") ?? return .None
+    for i in 12..s.len() {
+        let b = s.byte(i)
+        if (b == '+' || b == '-') && i + 5 <= s.len() {
+            let h = std.num.parse_i64(s[i + 1..i + 3]) ?? return .None
+            let m = std.num.parse_i64(s[i + 3..i + 5]) ?? return .None
+            let shift = h * 3600 + m * 60
+            return .Some(if b == '+' { at - shift } else { at + shift })
+        }
+    }
+    .Some(at)
+}
+
+/// Downloads the guide of every Xtream provider in one pass each.
+pub fn load_guide(hub: Shared<Mutex<State>>) needs { Outside } {
+    let got: (Config, Vec<str>, u64) = Shared.with_mutex(hub, { mut s =>
+        let ids: Vec<str> = []
+        for x in s.catalog.stations { if x.epg_id.len() > 0 { ids.push(x.epg_id.clone()) } }
+        (s.cfg.clone(), ids, s.edition)
+    })
+    if got.1.len() == 0 { return }
+    let now = std.sys.Clock.wall().ns / 1_000_000_000
+    let r = GuideReader.new(got.1, now - 8 * 86_400, now + 3 * 86_400)
+    let any = false
+    for p in got.0.providers {
+        if p.kind != "xtream" { continue }
+        let ending = pull(api_url(p, tidy_url(p.url), "").replace("/player_api.php?", "/xmltv.php?"), Via {}) { bytes => r.feed(bytes); true }
+        if !(ending is .Failed(_)) { any = true }
+    }
+    if !any { return }
+    r.finish()
+    Shared.with_mutex(hub, { mut s => if s.edition == got.2 { s.guide = r.guide.clone() } })
+}
+
+/// A channel's programmes, from the guide file or else by asking about just this channel.
+pub fn schedule(hub: Shared<Mutex<State>>, id: u64) -> Vec<Programme> needs { Outside } {
+    let known = Shared.with_mutex(hub, { mut s =>
+        let at = s.catalog.by_id.get_cloned(id) ?? return []
+        s.guide.of(s.catalog.stations[at].epg_id)
+    })
+    if known.len() > 0 { return known }
+    let long = programmes(hub, id, "get_simple_data_table")
+    if long.len() > 0 { long } else { programmes(hub, id, "get_short_epg") }
+}

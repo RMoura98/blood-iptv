@@ -29,6 +29,7 @@ pub fn serve_on(hub: Shared<Mutex<State>>, listener: std.os.Fd) needs { Outside,
         // Fixed crews: each member waits for work, does it, and waits again.
         let front = fork { std.tasks.for_n_unordered(VIEWERS, VIEWERS) { _ => answer_all(hub, starts, conns) } }
         let back = fork { std.tasks.for_n_unordered(RECORDERS, RECORDERS) { _ => record_all(hub, starts) } }
+        let films = fork { std.tasks.for_n_unordered(2, 2) { _ => fetch_films(hub) } }
         let lists = fork { refresh(hub) }
         loop {
             let fd = std.sys.Net.accept(listener) catch { _ => { std.sys.Clock.sleep(std.time.millis(50)); continue } }
@@ -40,6 +41,7 @@ pub fn serve_on(hub: Shared<Mutex<State>>, listener: std.os.Fd) needs { Outside,
         }
         front.join_ok()
         back.join_ok()
+        films.join_ok()
         lists.join_ok()
     }
 }
