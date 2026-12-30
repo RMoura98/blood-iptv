@@ -24,6 +24,8 @@ pub extern service Tv {
     fn play(on: i32) = "tv_play"
     fn mute(on: i32) = "tv_mute"
     fn seek(at: f64) = "tv_seek"
+    /// Keeps the computer from falling asleep while recordings are planned.
+    fn awake(on: i32) = "tv_awake"
     fn zone(at: f64) -> i32 = "tv_zone"
     fn state(mut out: TvState) = "tv_state"
 }

@@ -1,0 +1,225 @@
+/// Recordings kept as files: started by hand or picked from the guide. A recording listens to the
+/// same buffer as a viewer, so it needs no provider connection of its own when you watch along,
+/// and it can start with what was already in the buffer.
+namespace blood_iptv
+
+/// How much earlier and later than the guide says to record, in seconds.
+pub const EARLY: i64 = 60
+pub const LATER: i64 = 300
+/// Without a programme to go by, a recording ends by itself after this long.
+pub const LONGEST: i64 = 6 * 3600
+/// Stands for the recorder where the engine expects a viewer's address.
+priv const NOBODY: u32 = 0xffff_fffe
+priv const INDEX: str = ".blood-iptv.json"
+
+/// One piece of the file.
+@derive(std.Json)
+pub struct TakePart { pub at: u64, pub len: u64, pub ms: u64, pub jump: bool }
+
+@derive(std.Json)
+pub struct Take {
+    pub id: u64
+    pub station: u64
+    pub channel: str
+    pub title: str
+    /// Unix seconds, already widened by `EARLY` and `LATER`.
+    pub start: i64
+    pub stop: i64
+    /// The programme's own beginning in the guide, or 0.
+    pub shown: i64 = 0
+    /// The file's name inside the recordings folder.
+    pub file: str
+    pub parts: Vec<TakePart> = []
+    /// Nothing more will be added.
+    pub over: bool = false
+}
+
+pub fn Take.ms(t: Take) -> u64 { let n: u64 = 0; for p in t.parts { n += p.ms }; n }
+pub fn Take.size(t: Take) -> u64 { if t.parts.len() == 0 { 0 } else { let p = t.parts[t.parts.len() - 1].clone(); p.at + p.len } }
+pub fn Take.running(t: Take, now: i64) -> bool { !t.over && t.start <= now }
+
+pub fn State.take(s: State, id: u64) -> Option<u64> { s.takes.find_index({ t => t.id == id }) }
+
+/// Whether a channel is being recorded to a file right now.
+pub fn State.taping(s: State, station: u64, now: i64) -> bool { s.takes.find_index({ t => t.station == station && t.running(now) && t.stop > now }) is .Some(_) }
+
+/// Letters, digits and a few signs, so the name works on every system.
+pub fn file_name(s: str) -> str {
+    let out = ""
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < 32 || b == '/' || b == '\\' || b == ':' || b == '*' || b == '?' || b == '"' || b == '<' || b == '>' || b == '|' {
+            if !out.ends_with(" ") { out.push(" ") }
+        }
+        else if b < 128 { if b != ' ' || !out.ends_with(" ") { out.push(s[i..i + 1]) } }
+        else if b >= 0xc0 {
+            let n: u64 = if b >= 0xf0 { 4 } else if b >= 0xe0 { 3 } else { 2 }
+            if i + n <= s.len() && out.len() < 90 { out.push(s[i..i + n]) }
+        }
+        if out.len() >= 90 { break }
+    }
+    out = out.trim().clone()
+    while out.ends_with(".") { out = out[0..out.len() - 1].clone() }
+    if out.len() == 0 { "Recording" } else { out }
+}
+
+/// Plans a recording. `stamp` is the local date and time for the file's name.
+pub fn State.plan(mut s: State, station: u64, title: str, start: i64, stop: i64, shown: i64, stamp: str) -> Option<u64> {
+    let at = s.catalog.by_id.get_cloned(station) ?? return .None
+    let channel = s.catalog.stations[at].title.clone()
+    let id: u64 = 1
+    for t in s.takes { id = std.num.max(id, t.id + 1) }
+    s.takes.push(Take {
+        id, station, channel: channel.clone(), title: if title.len() > 0 { title.clone() } else { channel.clone() }, start, stop, shown
+        file: "${file_name("${if title.len() > 0 { title } else { channel }} $stamp")} $id.ts"
+    })
+    s.takes_due = true
+    .Some(id)
+}
+
+/// Ends a recording and keeps what there is. One that hasn't begun is forgotten.
+pub fn State.end_take(mut s: State, id: u64, now: i64) {
+    let i = s.take(id) ?? return
+    if s.takes[i].start > now || s.takes[i].parts.len() == 0 { let _ = try s.takes.remove(i) } else { s.takes[i].over = true; s.takes[i].stop = std.num.min(s.takes[i].stop, now) }
+    s.takes_due = true
+}
+
+/// The playlist for watching a recording, also while it is still being made.
+pub fn take_playlist(t: Take, root: str) -> str {
+    let longest: u64 = 1
+    for p in t.parts { longest = std.num.max(longest, (p.ms + 999) / 1000) }
+    let out = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:$longest\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:${if t.over { "VOD" } else { "EVENT" }}\n#EXT-X-START:TIME-OFFSET=0,PRECISE=YES\n"
+    for i in 0..t.parts.len() {
+        let p = t.parts[i].clone()
+        if p.jump { out.push("#EXT-X-DISCONTINUITY\n") }
+        let part = "${1000 + p.ms % 1000}"
+        out.push("#EXTINF:${p.ms / 1000}.${part[1..4]},\n$root$i.ts\n")
+    }
+    if t.over { out.push("#EXT-X-ENDLIST\n") }
+    out
+}
+
+/// Loads the list of recordings, leaving out those whose files are gone.
+pub fn load_takes(dir: str) -> Vec<Take> needs { Outside } {
+    let all = std.json.decode<Vec<Take>>(std.sys.Fs.read_text(std.path.join(dir, INDEX)) ?? "[]") ?? []
+    let out: Vec<Take> = []
+    let now = std.sys.Clock.wall().ns / SECOND_NS.to_i64()
+    for t in all {
+        if t.parts.len() > 0 {
+            if !(std.sys.Fs.exists(std.path.join(dir, t.file)) ?? false) { continue }
+            let x = t.clone()
+            if x.stop <= now { x.over = true }
+            out.push(move x)
+        } else if t.stop > now { out.push(t.clone()) }
+    }
+    out
+}
+
+/// Deletes a finished recording and its file.
+pub fn drop_take(hub: Shared<Mutex<State>>, id: u64) needs { Outside } {
+    let gone: Option<(str, str)> = Shared.with_mutex(hub, { mut s =>
+        let i = s.take(id) ?? return .None
+        let file = s.takes[i].file.clone()
+        let _ = try s.takes.remove(i)
+        s.takes_due = true
+        .Some((s.cfg.recordings_dir.clone(), file))
+    })
+    if gone is .Some(g) && g.0.len() > 0 { std.sys.Fs.remove(std.path.join(g.0, g.1)) ?? () }
+}
+
+/// What the recorder has copied so far of each recording: its id, the buffer's run, the next piece.
+priv struct Reading { id: u64, run: u64, next: u64, began: bool }
+
+/// Makes the recordings that are due. Runs for as long as the program does.
+priv fn make_takes(hub: Shared<Mutex<State>>, starts: std.sync.Channel<(u64, u64)>) needs { Outside } {
+    let readings: Vec<Reading> = []
+    let saved: u64 = 0
+    loop {
+        std.sys.Clock.sleep(std.time.millis(500))
+        let now_ns = std.sys.Clock.now()
+        let now = std.sys.Clock.wall().ns / SECOND_NS.to_i64()
+        let due: Vec<Take> = Shared.with_mutex(hub, { mut s =>
+            s.wall_s = now
+            if s.cfg.recordings_dir.len() == 0 { return [] }
+            let out: Vec<Take> = []
+            for t in s.takes { if t.running(now) { out.push(Take { parts: [], ..t.clone() }) } }
+            out
+        })
+        for t in due {
+            let k = readings.find_index({ r => r.id == t.id }) ?? { readings.push(Reading { id: t.id, run: 0, next: 0, began: false }); readings.len() - 1 }
+            copy_take(hub, starts, t, mut readings[k], now, now_ns)
+            if t.stop <= now { Shared.with_mutex(hub, { mut s => s.end_take(t.id, t.stop) }) }
+        }
+        let list: Option<(str, str)> = Shared.with_mutex(hub, { mut s =>
+            if s.cfg.recordings_dir.len() == 0 || !(s.takes_due || (due.len() > 0 && now_ns - saved > 10 * SECOND_NS)) { return .None }
+            s.takes_due = false
+            .Some((s.cfg.recordings_dir.clone(), std.json.encode<Vec<Take>>(s.takes)))
+        })
+        if list is .Some(l) {
+            saved = now_ns
+            let path = std.path.join(l.0, INDEX)
+            std.sys.Fs.make_dir_all(l.0) ?? ()
+            // Swapped in whole, so a crash never leaves half a list.
+            if (try std.sys.Fs.write("$path.new", std.bytes.of_str(l.1))) is .Ok(_) { std.sys.Fs.rename("$path.new", path) ?? () }
+        }
+        if false { break }
+    }
+}
+
+/// Copies whatever is new in the buffer to the recording's file, opening the channel if needed.
+priv fn copy_take(hub: Shared<Mutex<State>>, starts: std.sync.Channel<(u64, u64)>, t: Take, mut r: Reading, now: i64, now_ns: u64) needs { Outside } {
+    let found: (Config, u64, bool, Vec<Segment>) = Shared.with_mutex(hub, { mut s =>
+        let cfg = s.cfg.clone()
+        if !s.catalog.by_id.contains(t.station) { return (cfg, 0, false, []) }
+        let watched: Option<u32> = if s.live(t.station) is .Some(i) { .Some(s.lives[i].peer) } else { .None }
+        let j = s.join(t.station, watched ?? NOBODY, now_ns)
+        let i = s.running(t.station, j.0) ?? return (cfg, 0, false, [])
+        (cfg, j.0, j.1, s.lives[i].segments.clone())
+    })
+    if found.1 == 0 { return }
+    if found.2 { let _ = starts.try_send((t.station, found.1)) }
+    if found.1 != r.run { r.run = found.1; r.next = 0 }
+    let path = std.path.join(found.0.recordings_dir, t.file)
+    for x in found.3 {
+        if x.seq < r.next || x.at_ms + x.duration_ms.to_i64() <= t.start * 1000 { continue }
+        if x.at_ms >= t.stop * 1000 { break }
+        let bytes = std.sys.Fs.read(std.path.join(buffer_path(found.0), piece_name(t.station, r.run, x.seq))) catch { _ => { r.next = x.seq + 1; continue } }
+        let size: Option<u64> = Shared.with_mutex(hub, { mut s => let i = s.take(t.id) ?? return .None; .Some(s.takes[i].size()) })
+        let .Some(at) = size else { return }
+        let good = try {
+            std.sys.Fs.make_dir_all(found.0.recordings_dir)?
+            let fd = std.sys.Fs.open(path, .ReadWriteCreate)?
+            defer std.sys.Fs.close(move fd) ?? ()
+            let done: u64 = 0
+            while done < bytes.len() { done += std.sys.Fs.write_at(fd, at + done, bytes[done..bytes.len()])? }
+            true
+        } catch { std.sys.IoError { .. } => false }
+        if !good {
+            std.sys.Stdio.eprintln("${t.title}: could not write the recording")
+            Shared.with_mutex(hub, { mut s => s.end_take(t.id, now) })
+            return
+        }
+        // A gap in the numbers, another copy or another run doesn't follow on from what is there.
+        let jump = at > 0 && (x.jump || !r.began || x.seq != r.next)
+        r.next = x.seq + 1
+        r.began = true
+        Shared.with_mutex(hub, { mut s => if s.take(t.id) is .Some(i) { s.takes[i].parts.push(TakePart { at, len: bytes.len(), ms: x.duration_ms, jump }) } })
+    }
+}
+
+/// `/tape/USER/PASS/ID/NAME`: the playlist `index.m3u8`, or piece `K.ts`.
+priv fn serve_take(cfg: Config, hub: Shared<Mutex<State>>, fd: std.os.Fd, id: u64, name: str) needs { Outside } {
+    let found: Option<Take> = Shared.with_mutex(hub, { mut s => let i = s.take(id) ?? return .None; .Some(s.takes[i].clone()) })
+    let .Some(t) = found else { not_found(fd); return }
+    if name == "index.m3u8" { reply(fd, "200 OK", "application/vnd.apple.mpegurl", take_playlist(t, "/tape/${cfg.username}/${cfg.password}/$id/")); return }
+    let k = digits(stem(name)) ?? { not_found(fd); return }
+    if k >= t.parts.len() { not_found(fd); return }
+    let p = t.parts[k].clone()
+    let out = std.bytes.Bytes.new()
+    try {
+        let f = std.sys.Fs.open(std.path.join(cfg.recordings_dir, t.file), .Read)?
+        defer std.sys.Fs.close(move f) ?? ()
+        while out.len() < p.len { if std.sys.Fs.read_at(f, p.at + out.len(), p.len - out.len(), mut out)? == 0 { break } }
+    } catch { std.sys.IoError { .. } => { not_found(fd); return } }
+    if send_head(fd, "200 OK", "video/mp2t", .Some(out.len())) { std.sys.Net.send(fd, out) ?? () }
+}

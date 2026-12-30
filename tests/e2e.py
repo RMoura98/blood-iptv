@@ -120,6 +120,18 @@ try:
     with urllib.request.urlopen(q) as r:ok("and in parts",r.status==206 and r.read()==b[1000:2000] and r.headers["Content-Range"].startswith("bytes 1000-1999/"))
     c=Client(f"/live/home/tv/{sic}.ts");time.sleep(9);c.close();ok("a channel takes over from a film",len(c.data)>300000,f"{len(c.data)} bytes")
     ok("never more than one connection",ctl("stats")["peak"]<=1)
+    # A recording, starting two minutes in the past and ending in twelve seconds, with a zap to another channel half-way.
+    R=f"{W}/rec";os.mkdir(R);os.mkdir(W+"/three");n=int(time.time());C3=PB+2
+    json.dump([{"id":1,"station":rtp,"channel":"RTP 1","title":"Show","start":n-120,"stop":n+18,"file":"show.ts"}],open(R+"/.blood-iptv.json","w"))
+    json.dump({"port":C3,"username":"home","password":"tv","country":"PT","buffer_dir":W+"/three","recordings_dir":R,"providers":[{"url":f"http://127.0.0.1:{P1}","username":"bob","password":"pw"}]},open(f"{W}/e.json","w"))
+    by.terminate();by.wait();by=subprocess.Popen([BIN,f"{W}/e.json"],stderr=open(f"{W}/log3","w"));T=f"http://127.0.0.1:{C3}"
+    until(lambda:not socket.socket().connect_ex(("127.0.0.1",C3)));time.sleep(8)
+    ok("a recording can be watched while it is made",(lambda r:r[0]==200 and b"EVENT" in r[1] and r[1].count(b"EXTINF")>1)(get(f"{T}/tape/home/tv/1/index.m3u8")))
+    ok("and keeps the only connection",get(f"{T}/live/home/tv/{sic}.m3u8",40)[0]==503)
+    ok("it ends by itself",until(lambda:b"ENDLIST" in get(f"{T}/tape/home/tv/1/index.m3u8")[1],20))
+    d,hi,lo=probe(R+"/show.ts");ok("the file has every picture",d and d[-1]-d[0]>14 and hi<.05 and lo>=0,f"{d and d[-1]-d[0]:.0f}s, longest gap {hi:.2f}s")
+    x=frames(f"{T}/tape/home/tv/1/index.m3u8","0:v");y=frames(R+"/show.ts","0:v");ok("the playlist shows the same",x[0]==y[0] and len(y[0])>350 and not x[1]+y[1],f"{len(x[0])}/{len(y[0])} {(x[1]+y[1])[:200]}")
+    ok("the list is saved",json.load(open(R+"/.blood-iptv.json"))[0]["over"])
 finally:
     for p in procs+[by]:p.kill()
 print("log:",f"{W}/log");sys.exit(bool(fails))

@@ -164,9 +164,10 @@ priv fn sidebar(s: Desk, mut v: ui.View<Msg>) {
                 section(mut v, "tv", "TV", s.section is .Tv, .Go(.Tv))
                 section(mut v, "movies", "Movies", s.section is .Movies, .Go(.Movies))
                 section(mut v, "series", "Series", s.section is .Series, .Go(.Series))
+                section(mut v, "tapes", "Recordings", s.section is .Tapes, .Go(.Tapes))
             }
-            v.field("find", match s.section { .Tv => "Search channels and programmes", .Movies => "Search movies", .Series => if s.series.len() > 0 { "Search episodes" } else { "Search series" } }, s.query, ui.FieldSpec { font: .Some(ui.Font.sized(13.5, ui.FACE_REGULAR)), style: find }) { move t => Msg.Search(move t) }
-            if s.series.len() == 0 {
+            v.field("find", match s.section { .Tv => "Search channels and programmes", .Movies => "Search movies", .Series => if s.series.len() > 0 { "Search episodes" } else { "Search series" }, .Tapes => "Search recordings" }, s.query, ui.FieldSpec { font: .Some(ui.Font.sized(13.5, ui.FACE_REGULAR)), style: find }) { move t => Msg.Search(move t) }
+            if s.series.len() == 0 && !(s.section is .Tapes) {
                 v.row("tabs", ui.Box { gap: 4.0 }) { mut v =>
                     tab(mut v, "all", "All", s.tab is .All, .Show(.All))
                     tab(mut v, "groups", "Groups", s.tab is .Groups, .Show(.Groups))
@@ -197,7 +198,7 @@ priv fn sidebar(s: Desk, mut v: ui.View<Msg>) {
             }
         }
         v.row("foot", ui.Box { align: .Center, pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
-            v.text("count", "${s.rows.len()} ${match s.section { .Tv => "channels", .Movies => "movies", .Series => if s.series.len() > 0 { "episodes" } else { "series" } }}", note)
+            v.text("count", "${s.rows.len()} ${match s.section { .Tv => "channels", .Movies => "movies", .Series => if s.series.len() > 0 { "episodes" } else { "series" }, .Tapes => if s.rows.len() == 1 { "recording" } else { "recordings" } }}", note)
             v.space()
             quiet(mut v, "change", "Change provider", .ChangeProvider)
         }
@@ -256,11 +257,14 @@ priv fn guide(s: Desk, r: Row, mut v: ui.View<Msg>) {
             n += 1
             let airing = x.start <= now && now < x.stop
             let can = r.archive && x.start <= now
-            v.row_ix(i, ui.Box { h: .Fixed(38.0), align: .Center, gap: 10.0, pad: ui.Insets.xy(10.0, 0.0), style: if airing { lit } else if can { lively } else { still } }) { mut v =>
-                if can { v.on_click(.Watch(x.start)) }
+            v.row_ix(i, ui.Box { h: .Fixed(38.0), align: .Center, gap: 10.0, pad: ui.Insets.xy(10.0, 0.0), style: if airing { lit } else if can || x.start > now { lively } else { still } }) { mut v =>
+                let later = x.start > now
+                let set = s.tape_of(r.id, x.start) is .Some(_)
+                if can { v.on_click(.Watch(x.start)) } else if later { v.on_click(.Tape(x.start)) }
                 v.text("time", x.clock, time)
                 v.text_box("name", x.title, .Fill, .Hug, if airing { strong } else if over && !can { dull } else { plain })
                 if can { v.text("go", if airing { "from start" } else { "▶" }, play) }
+                else if later { v.text("rec", if set { "● will record" } else { "record" }, if set { play } else { time }) }
             }
         }
         let text = if s.shows.len() == 0 { "Your provider has no guide for this channel." }
@@ -322,13 +326,18 @@ priv fn channels(s: Desk, mut v: ui.View<Msg>) {
                 v.text_box("name", r.title, .Fill, .Hug, if on { name_on } else { name })
                 if line.len() > 0 { v.text_box("line", line, .Fill, .Hug, note) }
             }
+            if s.section is .Tapes {
+                let sure = s.deleting == r.id
+                v.button_box("drop", if sure { "Delete" } else { "✕" }, .Fixed(if sure { 52.0 } else { 26.0 }), .Fixed(26.0), if sure { star_on } else { star_off }, .Delete(r.id))
+                return ()
+            }
             let kept = s.favourites.contains(r.id)
             v.button_box("star", if kept { "★" } else { "☆" }, .Fixed(26.0), .Fixed(26.0), if kept { star_on } else { star_off }, .Star(r.id))
         }
     }
     if s.shown.len() == 0 {
         v.col("none", ui.Box { pad: ui.Insets.all(14.0) }) { mut v =>
-            v.text_box("t", if s.tab is .Favourites && s.query.len() == 0 { "Click a star to keep something here." } else if s.shelf_problem.len() > 0 { s.shelf_problem } else if s.rows.len() == 0 { "Your provider has none of these." } else { "Nothing matches that." }, .Fill, .Hug, note)
+            v.text_box("t", if s.tab is .Favourites && s.query.len() == 0 { "Click a star to keep something here." } else if s.shelf_problem.len() > 0 { s.shelf_problem } else if s.rows.len() == 0 && s.section is .Tapes { "Nothing recorded yet. Press Record while watching a channel, or click a coming programme in its guide." } else if s.rows.len() == 0 { "Your provider has none of these." } else { "Nothing matches that." }, .Fill, .Hug, note)
         }
     }
     if s.shown.len() > LIST_MAX {
@@ -406,6 +415,7 @@ priv fn bar(s: Desk, mut v: ui.View<Msg>) {
             let on_now = s.show_at(s.clock)
             v.text_box("now", if s.choosing { "" } else { s.now_on }, .Fill, .Hug, small)
             if s.kind is .Live && !s.choosing && on_now is .Some(x) && s.channel() is .Some(r) && r.archive { quiet(mut v, "over", "Watch from the start", .Watch(x.start)) }
+            if s.kind is .Live && !s.choosing && s.channel() is .Some(r) { quiet(mut v, "tape", if s.tape_of(r.id, 0) is .Some(_) { "● Stop recording" } else { "Record" }, .Tape(0)) }
             if !(s.kind is .Film) && !s.choosing { quiet(mut v, "guide", if s.guide { "Hide guide" } else { "Guide" }, .Guide) }
             if s.choosing {
                 chip(mut v, "auto", "Auto", s.quality.len() == 0, .Prefer(""))

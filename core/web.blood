@@ -149,6 +149,12 @@ pub fn serve_client(cfg: Config, hub: Shared<Mutex<State>>, starts: std.sync.Cha
         serve_film(cfg, hub, fd, a, id, p[4])
         return
     }
+    if p.len() == 5 && p[0] == "tape" {
+        if !allowed(cfg, p[1], p[2]) { reply(fd, "403 Forbidden", "text/plain", ""); return }
+        let id = digits(p[3]) ?? { not_found(fd); return }
+        serve_take(cfg, hub, fd, id, p[4])
+        return
+    }
     // /live/USER/PASS/RUN/SEQ.ts under a channel: /live/USER/PASS/ID/RUN/SEQ.ts
     if p.len() == 6 && p[0] == "live" {
         if !allowed(cfg, p[1], p[2]) { reply(fd, "403 Forbidden", "text/plain", ""); return }

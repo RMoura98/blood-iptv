@@ -92,6 +92,13 @@ void tv_breathe(void) {
 void tv_play(int32_t on) { wanted = on != 0; if (on) [player play]; else [player pause]; }
 void tv_mute(int32_t on) { player.muted = on != 0; }
 
+// Keeps the computer from falling asleep, and this app from being slowed down, while recordings are planned.
+void tv_awake(int32_t on) {
+    static id<NSObject> busy;
+    if (on && !busy) busy = [NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiated reason:@"Recording"];
+    if (!on && busy) { [NSProcessInfo.processInfo endActivity:busy]; busy = nil; }
+}
+
 void tv_seek(double at) {
     [player seekToTime:CMTimeMakeWithSeconds(at, 600)
        toleranceBefore:CMTimeMakeWithSeconds(1, 1)

@@ -43,7 +43,9 @@ priv fn run(cfg: blood_iptv.Config) -> u8 needs { blood_iptv.Outside, std.tasks.
     say("${catalog.stations.len()} channels ready.")
     say("Xtream server: http://localhost:${cfg.port}  username: ${cfg.username}")
     say("From another device, use this computer's address instead of localhost.")
-    let hub = Shared.new_mutex(blood_iptv.State.new(cfg, move catalog))
+    let state = blood_iptv.State.new(cfg, move catalog)
+    if cfg.recordings_dir.len() > 0 { state.takes = blood_iptv.load_takes(cfg.recordings_dir) }
+    let hub = Shared.new_mutex(move state)
     defer Shared.release_mutex(move hub)
     blood_iptv.serve_on(hub, listener)
     0

@@ -28,6 +28,8 @@ pub struct Config {
     /// `4K`, `Full HD`, `HD` or `SD` to prefer that, or empty to pick the best that plays well.
     pub quality: str = ""
     pub buffer_dir: str = "."
+    /// Where recordings go. The app plans them; the server only makes those already planned.
+    pub recordings_dir: str = ""
     /// How far back you can rewind.
     pub buffer_minutes: u64 = 60
     /// Most disk space the buffers may use together.

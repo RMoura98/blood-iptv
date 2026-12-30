@@ -234,3 +234,39 @@ test "a playlist says where its guide is" {
     assert guide_links("#EXTM3U x-tvg-url=\"https://a/g\"") == ["https://a/g"] && guide_links("#EXTM3U\n").len() == 0
     assert guide_beside("http://h/get.php?username=a&password=b&type=m3u_plus") == "http://h/xmltv.php?username=a&password=b&type=m3u_plus"
 }
+
+priv fn some_take(id: u64, start: i64, stop: i64) -> Take { Take { id, station: 5, channel: "A", title: "T", start, stop, file: "t.ts" } }
+
+test "recordings make safe file names" {
+    assert file_name("Alien: Covenant / Part?") == "Alien Covenant Part" && file_name("Não é") == "Não é" && file_name("..") == "Recording"
+}
+
+test "a recording's playlist grows, then ends" {
+    let t = some_take(1, 0, 10)
+    t.parts = [TakePart { at: 0, len: 9, ms: 2000, jump: false }, TakePart { at: 9, len: 9, ms: 1500, jump: true }]
+    let a = take_playlist(t, "/x/")
+    assert a.contains("EVENT") && !a.contains("ENDLIST") && a.contains("#EXT-X-DISCONTINUITY\n#EXTINF:1.500,\n/x/1.ts")
+    t.over = true
+    assert take_playlist(t, "/x/").contains("ENDLIST") && t.size() == 18 && t.ms() == 3500
+}
+
+test "a recording takes the only connection, and keeps it" {
+    let c = Catalog.empty()
+    c.accounts.push(Account { limit: 1, offset_s: 0, loaded: true, root: "" })
+    let s = State.new(Config { username: "a", password: "b", providers: [Provider { url: "http://h" }] }, move c)
+    s.wall_s = 100
+    let _ = s.join(9, 1, 0)
+    s.lives[0].provider = .Some(0)
+    s.lives[0].clients = 1
+    assert s.claim(0, 1, 9, 0) == .Granted
+    // Someone else can't have it, but a recording can.
+    assert s.claim(0, 2, 5, 0) == .Refused
+    s.takes = [some_take(1, 50, 200)]
+    assert s.claim(0, 2, 5, 0) == .Wait && s.lives[0].stop
+    let _ = try s.lives.remove(0)
+    let _ = s.join(5, 1, 0)
+    s.lives[0].provider = .Some(0)
+    assert s.claim(0, 1, 9, 60_000_000_000) == .Refused && !s.lives[0].stop
+    s.end_take(1, 100)
+    assert s.takes.len() == 0 && s.claim(0, 1, 9, 60_000_000_000) == .Wait
+}

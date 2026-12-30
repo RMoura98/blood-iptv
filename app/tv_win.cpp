@@ -67,7 +67,7 @@ static IMFMediaEngineEx *engine_ex;
 static Ears *ears;
 static double in_l, in_t, in_r, in_b;
 static RECT placed;
-static bool muted, told, broken;
+static bool muted, told, broken, awake;
 static POINT mouse;
 static ULONGLONG moved;
 
@@ -77,6 +77,9 @@ static bool ok(HRESULT hr, const char *what) {
     fflush(stderr);
     return false;
 }
+
+// What the computer may do while nothing plays: sleep, unless something is to be recorded.
+static EXECUTION_STATE rest(void) { return awake ? ES_CONTINUOUS | ES_SYSTEM_REQUIRED : ES_CONTINUOUS; }
 
 static double scale(void) { UINT d = GetDpiForWindow(window); return d ? d / 96.0 : 1.0; }
 
@@ -201,7 +204,7 @@ static void stop(void) {
     drop(ears);
     drop(screen);
     if (comp) comp->Commit();
-    SetThreadExecutionState(ES_CONTINUOUS);
+    SetThreadExecutionState(rest());
 }
 
 extern "C" {
@@ -257,6 +260,12 @@ void tv_breathe(void) {} // Blood's own loop already delivers the window's messa
 void tv_play(int32_t on) { if (engine) { if (on) engine->Play(); else engine->Pause(); } }
 void tv_mute(int32_t on) { muted = on != 0; if (engine) engine->SetMuted(muted); }
 
+void tv_awake(int32_t on) {
+    if (awake == (on != 0)) return;
+    awake = on != 0;
+    if (!engine) SetThreadExecutionState(rest());
+}
+
 void tv_seek(double at) {
     if (engine_ex) engine_ex->SetCurrentTimeEx(at, MF_MEDIA_ENGINE_SEEK_MODE_APPROXIMATE);
 }
@@ -292,7 +301,7 @@ void tv_state(TvState *out) {
         e->Release();
     }
     // Keep the screen awake while something is on it.
-    SetThreadExecutionState(out->playing ? ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED : ES_CONTINUOUS);
+    SetThreadExecutionState(out->playing ? ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED : rest());
 }
 
 // This computer's time zone at a moment, in seconds ahead of UTC.

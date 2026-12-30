@@ -8,7 +8,7 @@ pub const LIVE_SLACK: f64 = 8.0
 
 @derive(Copy, Eq) pub enum Phase { Setup, Loading, Ready }
 @derive(Copy, Eq) pub enum Tab { All, Groups, Favourites }
-@derive(Copy, Eq) pub enum Section { Tv, Movies, Series }
+@derive(Copy, Eq) pub enum Section { Tv, Movies, Series, Tapes }
 /// What is on screen: a channel as it airs, one of its past programmes, or a film or episode.
 @derive(Copy, Eq) pub enum Kind { Live, Past, Film }
 @derive(Copy, Eq) pub enum Entry { Address, Username, Password, Guide }
@@ -75,6 +75,9 @@ pub enum Msg {
     /// Watch the programme that started then.
     Watch(i64)
     Star(u64)
+    /// Record the programme that starts then, or with 0 what is on now. Again to call it off.
+    Tape(i64)
+    Delete(u64)
     Zap(i64)
     Toggle
     Skip(i64)
@@ -97,8 +100,11 @@ pub struct Desk {
     pub problem: str = ""
 
     pub section: Section = .Tv
-    /// Channels, films and series, in that order.
-    pub books: Vec<Book> = [Book {}, Book {}, Book {}]
+    /// Channels, films, series and recordings, in that order.
+    pub books: Vec<Book> = [Book {}, Book {}, Book {}, Book {}]
+    pub tapes: Vec<Tape> = []
+    /// The recording that a second click deletes.
+    pub deleting: u64 = 0
     pub fetching: bool = false
     pub shelf_problem: str = ""
     /// The series whose episodes are listed.
@@ -205,7 +211,7 @@ pub fn Desk.waiting(d: Desk) -> bool {
     d.phase is .Loading || (d.phase is .Ready && d.fetching && !d.wide) || (d.phase is .Ready && d.current is .Some(_) && (!d.picture || d.lost))
 }
 
-pub fn Section.index(s: Section) -> u64 { match s { .Tv => 0, .Movies => 1, .Series => 2 } }
+pub fn Section.index(s: Section) -> u64 { match s { .Tv => 0, .Movies => 1, .Series => 2, .Tapes => 3 } }
 
 /// Shows a list: a section's own, or a series' episodes.
 pub fn Desk.show_list(mut d: Desk, b: Book) {
@@ -274,6 +280,7 @@ pub fn Desk.day_of(d: Desk, i: u64) -> str {
 /// The small print under a title: what is on, or how much of a film is left.
 pub fn Desk.second_line(d: Desk, r: Row) -> str {
     if d.section is .Tv { return if d.on_air.get_cloned(r.id) is .Some(x) { x.0.clone() } else { "" } }
+    if d.section is .Tapes { for t in d.tapes { if TAPES + t.id == r.id { return t.line.clone() } } }
     if d.memory.place(r.id) is .Some(p) { return "${std.num.max((p.of - p.at) / 60.0, 1.0).to_u64()} min left" }
     ""
 }
