@@ -61,3 +61,51 @@ test "every screen draws, and clicking a channel asks for it" {
     })
     assert d.current == Option<u64>.Some(13)
 }
+
+priv const NOON: i64 = 1_798_632_000
+
+test "the guide shows local times under day headings" {
+    let list: Vec<blood_iptv.Programme> = []
+    for i in 0..4i64 { list.push(blood_iptv.Programme { title: "P$i", start: NOON + (i - 1) * 43_200, stop: NOON + i * 43_200 }) }
+    let shows = lay_out(list, NOON, { _ => 3600 })
+    assert shows[1].clock == "13:00" && shows[0].clock == "01:00"
+    assert shows[0].day == "Today" && shows[1].day == "" && shows[2].day == "Tomorrow"
+}
+
+test "films resume, unless they were nearly over" {
+    let m = Memory {}
+    m.keep(7, 600.0, 6000.0)
+    m.keep(8, 20.0, 6000.0)
+    m.keep(9, 5900.0, 6000.0)
+    assert m.place(7) is .Some(p) && p.at == 600.0
+    assert m.place(8) is .None && m.place(9) is .None
+    m.keep(7, 5990.0, 6000.0)
+    assert m.place(7) is .None
+}
+
+test "searching finds what is on now" {
+    let d = sample()
+    d.on_air.insert(d.rows[1].id, ("Telejornal", "TELEJORNAL"))
+    d.query = "telej"
+    d.sift()
+    assert d.shown == [1]
+}
+
+test "the new screens draw" {
+    let d = sample()
+    d.phase = .Ready
+    d.books[0] = Book { rows: d.rows.clone(), groups: d.groups.clone() }
+    d.current = .Some(d.rows[0].id)
+    d.clock = NOON
+    d.shows = lay_out([blood_iptv.Programme { title: "Now", start: NOON - 60, stop: NOON + 60 }], NOON, { _ => 0 })
+    let sh = ui.FakeShell {}
+    for n in 0..5u64 {
+        d.guide = n == 0
+        d.section = if n < 2 { .Tv } else if n == 2 { .Movies } else { .Series }
+        d.fetching = n == 3
+        d.series = if n == 4 { "A Series" } else { "" }
+        d.kind = if n == 2 { .Film } else if n == 1 { .Past } else { .Live }
+        let w = ui.Scene.open<Msg>(1024, 1180.0, 720.0)
+        let _ = w.step_with(d, mut sh, ui.OutlineText {}, draw)
+    }
+}

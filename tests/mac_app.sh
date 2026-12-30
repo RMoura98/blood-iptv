@@ -6,6 +6,8 @@ mkdir -p "$shots"
 ffmpeg -v error -y -f lavfi -i "testsrc2=s=1280x720:r=25,format=yuv420p" -f lavfi -i sine=440 -t 300 -c:v libx264 -preset ultrafast -g 50 -c:a aac -f mpegts "$w/a.ts"
 ffmpeg -v error -y -f lavfi -i "smptebars=s=1280x720:r=25,format=yuv420p" -f lavfi -i sine=880 -t 300 -c:v libx264 -preset ultrafast -g 50 -c:a aac -output_ts_offset 5000 -f mpegts "$w/b.ts"
 cp "$here/fake_provider.py" "$w/"
+film() { ffmpeg -v error -y -f lavfi -i "testsrc2=s=1280x720:r=24,format=yuv420p" -f lavfi -i sine=440:r=48000 -t 600 -c:v libx264 -preset ultrafast -g 48 -bf 3 "$@"; }
+film -c:a aac "$w/f1.mkv"; film -c:a ac3 "$w/f3.mkv"; ffmpeg -v error -y -i "$w/f1.mkv" -c copy "$w/f2.mp4"
 python3 "$w/fake_provider.py" 19001 & fake=$!
 sleep 2
 export BLOOD_IPTV_HOME="$w/home"; mkdir -p "$BLOOD_IPTV_HOME"
@@ -49,12 +51,24 @@ S
 }
 click 930 626; sleep 2; shot 10-choosing
 click 960 626; sleep 5; shot 11-chosen; sleep 4; shot 12-chosen; sleep 6; shot 13-chosen
+key 'keystroke "g"'; sleep 2; shot 20-guide
+click 150 186; sleep 9; shot 21-from-start
+key 'keystroke "g"'; sleep 1
+click 75 79; sleep 3; shot 22-movies
+click 120 203; sleep 7; shot 23-film
+click 650 667; sleep 5; shot 24-film-skipped
+click 145 79; sleep 3; click 120 203; sleep 3; shot 25-episodes
+click 120 243; sleep 6; shot 26-episode-mp4
+click 75 79; sleep 1; click 120 283; sleep 7; shot 27-dolby
+click 25 79; sleep 1; click 120 255; sleep 6; shot 28-tv-again
+cat "$BLOOD_IPTV_HOME/memory.json"; echo
 grep -o '"quality": *"[^"]*"' "$BLOOD_IPTV_HOME/settings.json"
 ps -o rss=,pcpu= -p $pid
 ls "$BLOOD_IPTV_HOME" "$BLOOD_IPTV_HOME/blood-iptv-buffer"
 cat "$shots/play.log"
 alive=0; kill -0 $pid && alive=1
 kill $pid $fake
-# Every channel opened has to show a picture: at the start, after a zap, back again, and after a quality change.
+# Every channel opened has to show a picture: at the start, after a zap, back again, after a quality change,
+# from the archive, and for films.
 pictures="$(grep -c "picture after" "$shots/play.log")"; echo "pictures: $pictures"
-grep -q "playing PT: RTP1 HD" "$shots/play.log" && [ $alive = 1 ] && [ "$pictures" -ge 4 ]
+grep -q "playing PT: RTP1 HD" "$shots/play.log" && [ $alive = 1 ] && [ "$pictures" -ge 9 ]

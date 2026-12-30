@@ -11,6 +11,7 @@
 typedef struct TvState {
     double pos, start, end; // seconds, on the stream's own clock
     double idle;            // seconds since the mouse last moved
+    double date;            // the clock reading the engine stamped on this picture, Unix seconds
     int32_t playing, waiting, failed, ready, visible;
 } TvState;
 
@@ -106,6 +107,7 @@ void tv_state(TvState *out) {
     if (!item) return;
     place();
     out->pos = seconds(item.currentTime);
+    out->date = item.currentDate.timeIntervalSince1970;
     NSValue *range = item.seekableTimeRanges.lastObject;
     if (range) {
         CMTimeRange r = range.CMTimeRangeValue;
@@ -129,3 +131,6 @@ void tv_state(TvState *out) {
     out->playing = player.rate > 0;
     out->waiting = player.timeControlStatus == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate;
 }
+
+// This Mac's time zone at a moment, in seconds ahead of UTC.
+int32_t tv_zone(double at) { return (int32_t)[NSTimeZone.localTimeZone secondsFromGMTForDate:[NSDate dateWithTimeIntervalSince1970:at]]; }

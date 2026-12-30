@@ -1,7 +1,7 @@
 /// The command-line server: the engine without a window, for a home server or a TV.
 Package {
     name: "blood-iptv-server"
-    version: "0.2.0"
+    version: "0.3.0"
     entry: "blood_iptv.server.main"
     deps: [
         Dep { name: "blood-iptv", source: .Path { path: "../core" }, allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Tty] }

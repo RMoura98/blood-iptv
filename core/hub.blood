@@ -32,6 +32,19 @@ pub struct Live {
     pub switches: u64
     pub stop: bool
     pub trouble: str
+    /// A programme from the provider's archive, which has a beginning and an end.
+    pub replay: bool
+    /// Everything has been downloaded.
+    pub ended: bool
+    /// When the newest piece arrived, in Unix milliseconds.
+    pub fresh_ms: i64
+}
+
+/// A past programme being played from the provider's archive.
+pub struct Replay {
+    pub id: u64
+    pub title: str
+    pub sources: Vec<Source>
 }
 
 pub struct State {
@@ -44,12 +57,17 @@ pub struct State {
     pub freed: Vec<u64>
     pub next_run: u64
     pub bytes: u64
+    pub guide: Guide
+    /// Goes up when the provider changes, so late answers about the old one are ignored.
+    pub edition: u64
+    pub replays: Vec<Replay>
+    pub films: Vec<Film>
 }
 
 
 pub fn State.new(cfg: Config, move catalog: Catalog) -> State {
     let providers = cfg.providers.len()
-    State { cfg: cfg.clone(), catalog, lives: [], busy: Vec.filled(providers, 0), freed: Vec.filled(providers, 0), next_run: 1, bytes: 0 }
+    State { cfg: cfg.clone(), catalog, lives: [], busy: Vec.filled(providers, 0), freed: Vec.filled(providers, 0), next_run: 1, bytes: 0, guide: Guide.empty(), edition: 1, replays: [], films: [] }
 }
 
 /// Moves to other providers. Whatever was playing stops.
@@ -58,6 +76,10 @@ pub fn State.replace(mut s: State, cfg: Config, move catalog: Catalog) {
     s.catalog = move catalog
     s.busy = Vec.filled(cfg.providers.len(), 0)
     s.freed = Vec.filled(cfg.providers.len(), 0)
+    s.guide = Guide.empty()
+    s.edition += 1
+    s.replays = []
+    for i in 0..s.films.len() { s.films[i].stop = true }
     for i in 0..s.lives.len() { s.lives[i].stop = true }
 }
 
@@ -65,6 +87,41 @@ pub fn State.replace(mut s: State, cfg: Config, move catalog: Catalog) {
 pub fn State.prefer(mut s: State, quality: str) {
     s.cfg.quality = quality.clone()
     for i in 0..s.lives.len() { s.lives[i].stop = true }
+}
+
+/// Whether `id` is something that can be opened.
+pub fn State.knows(s: State, id: u64) -> bool {
+    s.catalog.by_id.contains(id) || s.live(id) is .Some(_) || s.replays.find_index({ r => r.id == id }) is .Some(_)
+}
+
+/// Keeps a recording alive while the app shows it, even paused.
+pub fn State.touch(mut s: State, id: u64, now: u64) { if s.live(id) is .Some(i) { s.lives[i].seen_ns = now } }
+
+/// How far behind the provider a viewer is, in milliseconds, when their picture carries the
+/// clock reading `seen_ms`.
+pub fn State.delay(s: State, id: u64, seen_ms: i64, now_ms: i64) -> Option<i64> {
+    let i = s.live(id) ?? return .None
+    let n = s.lives[i].segments.len()
+    if n == 0 { return .None }
+    let newest = s.lives[i].segments[n - 1].at_ms + s.lives[i].segments[n - 1].duration_ms.to_i64()
+    .Some(std.num.max(newest - seen_ms + (now_ms - s.lives[i].fresh_ms), 0))
+}
+
+/// Gets a programme from the provider's archive ready to open, and returns its id.
+pub fn State.replay(mut s: State, station: u64, title: str, start: i64, stop: i64, now: i64) -> Option<u64> {
+    let at = s.catalog.by_id.get_cloned(station) ?? return .None
+    let src = s.catalog.stations[at].archive() ?? return .None
+    let minutes = (std.num.max(stop - start, 60) + 59).to_u64() / 60
+    let sources: Vec<Source> = []
+    for way in replay_ways(s.cfg, s.catalog, src, start, minutes, now) {
+        sources.push(Source { url: way.clone(), name: "$title (archive)", ..src.clone() })
+    }
+    let id = 0x1_0000_0000 + s.next_run
+    s.next_run += 1
+    // Only the newest few can still be on a screen.
+    if s.replays.len() >= 8 { s.replays = s.replays.slice(1, s.replays.len()) }
+    s.replays.push(Replay { id, title: title.clone(), sources: move sources })
+    .Some(id)
 }
 
 pub fn State.live(s: State, id: u64) -> Option<u64> { s.lives.find_index({ l => l.id == id }) }
@@ -90,6 +147,7 @@ pub fn State.join(mut s: State, id: u64, peer: u32, now: u64) -> (u64, bool) {
     s.lives.push(Live {
         id, run, segments: [], next_seq: 0, jumps_gone: 0, bytes: 0, clients: 0, seen_ns: now, peer,
         provider: .None, source: "", quality: "", switches: 0, stop: false, trouble: "",
+        replay: s.replays.find_index({ r => r.id == id }) is .Some(_), ended: false, fresh_ms: 0,
     })
     (run, true)
 }
@@ -100,6 +158,10 @@ pub fn State.append(mut s: State, i: u64, move seg: Segment, keep_ms: u64, max_b
     s.bytes += seg.bytes
     s.lives[i].bytes += seg.bytes
     s.lives[i].next_seq = seg.seq + 1
+    // One continuous clock, even though providers send the first seconds in a burst.
+    s.lives[i].fresh_ms = seg.at_ms + seg.duration_ms.to_i64()
+    let n = s.lives[i].segments.len()
+    if n > 0 && !seg.jump { seg.at_ms = s.lives[i].segments[n - 1].at_ms + s.lives[i].segments[n - 1].duration_ms.to_i64() }
     s.lives[i].segments.push(move seg)
     let total: u64 = 0
     for x in s.lives[i].segments { total += x.duration_ms }
@@ -130,6 +192,13 @@ pub fn State.claim(mut s: State, provider: u64, peer: u32, self_id: u64, now: u6
     if s.busy[provider] < limit {
         s.busy[provider] += 1
         return .Granted
+    }
+    // A film that was just left lets go of its connection in a moment.
+    for i in 0..s.films.len() {
+        if s.films[i].provider != provider || s.films[i].id == self_id { continue }
+        let quiet = now - std.num.min(s.films[i].seen_ns, now) > 15_000_000_000
+        if quiet || s.films[i].peer == peer { s.films[i].stop = true }
+        if s.films[i].stop { return .Wait }
     }
     let victim: Option<u64> = .None
     let oldest = std.u64.MAX
@@ -163,6 +232,8 @@ pub fn playlist(l: Live, prefix: str) -> str {
     for x in l.segments { longest = std.num.max(longest, (x.duration_ms + 999) / 1000) }
     let first: u64 = if l.segments.len() > 0 { l.segments[0].seq } else { l.next_seq }
     let out = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:$longest\n#EXT-X-MEDIA-SEQUENCE:$first\n#EXT-X-DISCONTINUITY-SEQUENCE:${l.jumps_gone}\n"
+    // A past programme starts at its beginning, not at its newest piece.
+    if l.replay { out.push("#EXT-X-PLAYLIST-TYPE:EVENT\n#EXT-X-START:TIME-OFFSET=0,PRECISE=YES\n") }
     for i in 0..l.segments.len() {
         let x = l.segments[i].clone()
         if x.jump { out.push("#EXT-X-DISCONTINUITY\n") }
@@ -170,6 +241,7 @@ pub fn playlist(l: Live, prefix: str) -> str {
         let part = "${1000 + x.duration_ms % 1000}"
         out.push("#EXTINF:${x.duration_ms / 1000}.${part[1..4]},\n$prefix/${l.run}/${x.seq}.ts\n")
     }
+    if l.ended { out.push("#EXT-X-ENDLIST\n") }
     out
 }
 

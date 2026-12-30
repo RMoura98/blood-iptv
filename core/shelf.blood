@@ -1,0 +1,124 @@
+/// Films and series: what a provider has besides live channels.
+namespace blood_iptv
+
+pub struct Title {
+    /// The provider's own number.
+    pub id: str
+    pub name: str
+    pub group: u64
+    pub provider: u64
+    /// Such as `mkv`. Empty for a series.
+    pub ext: str
+}
+
+pub struct Shelf {
+    pub titles: Vec<Title>
+    pub groups: Vec<str>
+    pub problem: str
+}
+
+pub struct Episode {
+    pub id: str
+    pub ext: str
+    pub name: str
+    pub season: u64
+    pub number: u64
+}
+
+/// Lists every provider's films, or series.
+pub fn load_shelf(hub: Shared<Mutex<State>>, series: bool) -> Shelf needs { Outside } {
+    let cfg = Shared.with_mutex(hub, { mut s => s.cfg.clone() })
+    let out = Shelf { titles: [], groups: [], problem: "" }
+    let by_name: Map<str, u64> = Map.new()
+    for at in 0..cfg.providers.len() {
+        let p = cfg.providers[at].clone()
+        if p.kind != "xtream" { continue }
+        let root = Shared.with_mutex(hub, { mut s => s.catalog.root(at, p) })
+        let cats: Map<str, str> = Map.new()
+        let got = try {
+            let c = read_json(api_url(p, root, if series { "get_series_categories" } else { "get_vod_categories" }))?
+            for i in 0..c.len() { if c.at_view(i) is .Some(v) { cats.insert(loose_text(v, "category_id"), loose_text(v, "category_name")) } }
+            read_json(api_url(p, root, if series { "get_series" } else { "get_vod_streams" }))?
+        }
+        let .Ok(list) = got else { out.problem = "Your provider didn't answer. Try again in a moment."; continue }
+        for i in 0..list.len() {
+            let .Some(v) = list.at_view(i) else { continue }
+            let id = loose_text(v, if series { "series_id" } else { "stream_id" })
+            let name = loose_text(v, "name").trim().clone()
+            if !is_plain(id) || id.len() == 0 || name.len() == 0 { continue }
+            let ext = std.text.ascii_lower_str(loose_text(v, "container_extension"))
+            if !is_plain(ext) { continue }
+            let group = cats.get_cloned(loose_text(v, "category_id")) ?? "Other"
+            let g = by_name.get_cloned(group) ?? {
+                let n = out.groups.len()
+                out.groups.push(group.clone())
+                by_name.insert(group.clone(), n)
+                n
+            }
+            out.titles.push(Title { id, name, group: g, provider: at, ext })
+        }
+    }
+    if out.titles.len() > 0 { out.problem = "" }
+    out
+}
+
+/// A series' episodes in order.
+pub fn load_episodes(hub: Shared<Mutex<State>>, provider: u64, id: str) -> Vec<Episode> needs { Outside } {
+    let cfg = Shared.with_mutex(hub, { mut s => s.cfg.clone() })
+    if provider >= cfg.providers.len() || !is_plain(id) { return [] }
+    let p = cfg.providers[provider].clone()
+    let root = Shared.with_mutex(hub, { mut s => s.catalog.root(provider, p) })
+    let v = read_json("${api_url(p, root, "get_series_info")}&series_id=$id") catch { _ => return [] }
+    read_episodes(v)
+}
+
+pub fn read_episodes(v: std.json.Value) -> Vec<Episode> {
+    let out: Vec<Episode> = []
+    let .Some(seasons) = v.get_view("episodes") else { return out }
+    // Seasons come as `{"1": [...]}` or as a plain list of lists.
+    for i in 0..(if seasons.is_object() { 400 } else { seasons.len() }) {
+        let .Some(list) = (if seasons.is_object() { seasons.get_view("$i") } else { seasons.at_view(i) }) else { continue }
+        for k in 0..list.len() {
+            let .Some(e) = list.at_view(k) else { continue }
+            let eid = loose_text(e, "id")
+            let ext = std.text.ascii_lower_str(loose_text(e, "container_extension"))
+            if eid.len() == 0 || !is_plain(eid) || !is_plain(ext) { continue }
+            out.push(Episode {
+                id: eid, ext, name: loose_text(e, "title"),
+                season: std.num.max(loose_number(e, "season"), 0).to_u64(), number: std.num.max(loose_number(e, "episode_num"), 0).to_u64()
+            })
+        }
+    }
+    out.sort_by { a, b => (a.season * 100_000 + a.number).cmp(b.season * 100_000 + b.number) }
+    out
+}
+
+/// Opens a film or episode, or returns the one already open at that address.
+pub fn State.open_film(mut s: State, url: str, provider: u64, peer: u32, now: u64) -> u64 {
+    for i in 0..s.films.len() {
+        if s.films[i].url == url && !s.films[i].stop && s.films[i].trouble.len() == 0 { s.films[i].seen_ns = now; return s.films[i].id }
+    }
+    // Moving on from one film to the next.
+    for i in 0..s.films.len() { if s.films[i].peer == peer { s.films[i].stop = true } }
+    let id = s.next_run
+    s.next_run += 1
+    let f = Film.new(id, url, provider)
+    f.peer = peer
+    f.seen_ns = now
+    s.films.push(move f)
+    id
+}
+
+/// `/movie/USER/PASS/ID.EXT` and `/series/...`. Add `.m3u8` to have an MKV repackaged.
+priv fn open_title(cfg: Config, hub: Shared<Mutex<State>>, fd: std.os.Fd, peer: u32, a: Ask, kind: str, file: str) needs { Outside } {
+    let parts = file.split(".")
+    let at = digits(param(a, "p")) ?? (cfg.providers.find_index({ p => p.kind == "xtream" }) ?? 0)
+    if parts.len() < 2 || !is_plain(parts[0]) || !is_plain(parts[1]) || at >= cfg.providers.len() || cfg.providers[at].kind != "xtream" { not_found(fd); return }
+    let p = cfg.providers[at].clone()
+    let root = Shared.with_mutex(hub, { mut s => s.catalog.root(at, p) })
+    let url = "$root/$kind/${login_path(p)}/${parts[0]}.${parts[1]}"
+    let id = Shared.with_mutex(hub, { mut s => s.open_film(url, at, peer, std.sys.Clock.now()) })
+    let name = if parts.len() > 2 && parts[2] == "m3u8" { "index.m3u8" } else { "file.${parts[1]}" }
+    let head = "HTTP/1.1 302 Found\r\nLocation: /film/${cfg.username}/${cfg.password}/$id/$name\r\nContent-Length: 0\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n"
+    std.sys.Net.send(fd, std.bytes.of_str(head)) ?? ()
+}

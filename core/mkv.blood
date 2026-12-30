@@ -1,0 +1,504 @@
+/// Repackages MKV films for players that only take MP4. The picture and sound are copied as they
+/// are; only the wrapping changes, one piece at a time.
+namespace blood_iptv
+
+pub struct Track {
+    pub number: u64
+    /// Such as `V_MPEG4/ISO/AVC`.
+    pub codec: str
+    pub language: str
+    pub name: str
+    pub main: bool
+    setup: Vec<u8>
+    pub width: u64
+    pub height: u64
+    pub rate: u64
+    pub channels: u64
+    frame_ns: u64
+    /// Bytes the file left out of the start of every frame.
+    prefix: Vec<u8>
+    trouble: str
+}
+
+pub struct Part { pub at: u64, pub len: u64, pub start_ns: u64, pub long_ns: u64 }
+
+pub struct Reel {
+    pub parts: Vec<Part>
+    pub video: Track
+    pub sounds: Vec<Track>
+    scale: u64
+    pub trouble: str
+}
+
+priv fn blank_track() -> Track {
+    Track { number: 0, codec: "", language: "", name: "", main: true, setup: [], width: 0, height: 0, rate: 48_000, channels: 2, frame_ns: 0, prefix: [], trouble: "" }
+}
+
+priv fn no_reel(why: str) -> Reel { Reel { parts: [], video: blank_track(), sounds: [], scale: 1_000_000, trouble: why.clone() } }
+
+/// One element's id, its body and its end. An end of `u64.MAX` means "not said".
+@derive(Copy)
+priv struct Elem { id: u64, body: u64, end: u64 }
+
+/// A variable-length number: `(value, bytes used)`. Ids keep their length marker.
+priv fn vint(b: [u8], at: u64, keep: bool) -> Option<(u64, u64)> {
+    if at >= b.len() || b[at] == 0 { return .None }
+    let first = b[at].to_u64()
+    let n: u64 = 1
+    let mark: u64 = 0x80
+    while first & mark == 0 { mark = mark >> 1; n += 1 }
+    if at + n > b.len() { return .None }
+    let v = if keep { first } else { first & (mark - 1) }
+    let ones = first & (mark - 1) == mark - 1
+    for i in 1..n { v = v << 8 | b[at + i].to_u64(); if b[at + i] != 0xff { ones = false } }
+    .Some((if ones && !keep { std.u64.MAX } else { v }, n))
+}
+
+priv fn elem(b: [u8], at: u64) -> Option<Elem> {
+    let id = vint(b, at, true) ?? return .None
+    let size = vint(b, at + id.1, false) ?? return .None
+    let body = at + id.1 + size.1
+    .Some(Elem { id: id.0, body, end: if size.0 == std.u64.MAX { std.u64.MAX } else { body + size.0 } })
+}
+
+/// The elements directly inside `from..to`.
+priv fn inside(b: [u8], from: u64, to: u64) -> Vec<Elem> {
+    let out: Vec<Elem> = []
+    let at = from
+    let stop = std.num.min(to, b.len())
+    while at < stop {
+        let e = elem(b, at) ?? break
+        if e.end > stop { break }
+        out.push(e)
+        at = e.end
+    }
+    out
+}
+
+priv fn number(b: [u8], e: Elem) -> u64 {
+    let v: u64 = 0
+    for i in e.body..std.num.min(e.end, e.body + 8) { v = v << 8 | b[i].to_u64() }
+    v
+}
+
+priv fn decimal(b: [u8], e: Elem) -> f64 {
+    let raw = number(b, e)
+    if e.end - e.body == 4 { std.f32.from_bits(raw.to_u32()).to_f64() } else { std.f64.from_bits(raw) }
+}
+
+priv fn letters(b: [u8], e: Elem) -> str { std.text.from_utf8_lossy(b[e.body..e.end]).replace("\0", "") }
+
+/// Reads the film's index: its tracks, and where each stretch of a few seconds lies.
+pub fn open_reel(read: |u64, u64| -> Option<std.bytes.Bytes>) -> Reel {
+    let gone = "The film could not be read."
+    let top = read(0, 64) ?? return no_reel(gone)
+    let ebml = elem(top.view_of(), 0) ?? return no_reel("This isn't a film that can be played.")
+    if ebml.id != 0x1a45dfa3 || ebml.end + 12 > top.len() { return no_reel("This isn't a film that can be played.") }
+    let seg = elem(top.view_of(), ebml.end) ?? return no_reel(gone)
+    if seg.id != 0x18538067 { return no_reel(gone) }
+    let base = seg.body
+    let scale: u64 = 1_000_000
+    let long = 0.0
+    let tracks: Vec<Track> = []
+    let cues: Vec<(u64, u64)> = []
+    let cue_at: u64 = 0
+    let at = base
+    // The parts before the first picture data. Large attachments are stepped over.
+    for _i in 0..64u64 {
+        if at >= seg.end { break }
+        let h = read(at, 12) ?? return no_reel(gone)
+        let e = elem(h.view_of(), 0) ?? break
+        if e.id == 0x1f43b675 { break }
+        if e.end == std.u64.MAX { break }
+        if e.id == 0x114d9b74 || e.id == 0x1549a966 || e.id == 0x1654ae6b || e.id == 0x1c53bb6b {
+            if e.end > 64 * 1024 * 1024 { return no_reel(gone) }
+            let b = read(at + e.body, e.end - e.body) ?? return no_reel(gone)
+            let v = b.view_of()
+            for x in inside(v, 0, v.len()) {
+                if e.id == 0x114d9b74 && x.id == 0x4dbb {
+                    let what: u64 = 0
+                    let spot: u64 = 0
+                    for y in inside(v, x.body, x.end) {
+                        if y.id == 0x53ab { what = number(v, y) }
+                        if y.id == 0x53ac { spot = number(v, y) }
+                    }
+                    if what == 0x1c53bb6b { cue_at = base + spot }
+                }
+                if e.id == 0x1549a966 && x.id == 0x2ad7b1 { scale = std.num.max(number(v, x), 1) }
+                if e.id == 0x1549a966 && x.id == 0x4489 { long = decimal(v, x) }
+                if e.id == 0x1654ae6b && x.id == 0xae { tracks.push(read_track(v, x)) }
+            }
+            if e.id == 0x1c53bb6b { cues = read_cues(v, 0) }
+        }
+        at += e.end
+    }
+    let video = tracks.find_index({ t => t.codec == "V_MPEG4/ISO/AVC" || t.codec == "V_MPEGH/ISO/HEVC" }) ?? {
+        let v = tracks.find_index({ t => t.codec.starts_with("V_") }) ?? return no_reel("This film has no picture.")
+        return no_reel("This film uses a video format the Mac player doesn't have (${tracks[v].codec}).")
+    }
+    if tracks[video].trouble.len() > 0 { return no_reel(tracks[video].trouble) }
+    if cues.len() == 0 && cue_at > 0 {
+        let h = read(cue_at, 12) ?? return no_reel(gone)
+        if elem(h.view_of(), 0) is .Some(e) && e.id == 0x1c53bb6b && e.end < 64 * 1024 * 1024 {
+            let b = read(cue_at + e.body, e.end - e.body) ?? return no_reel(gone)
+            cues = read_cues(b.view_of(), 0)
+        }
+    }
+    if cues.len() == 0 { return no_reel("This film has no index, so it can't be played yet.") }
+
+    // Cut at least every six seconds, always where a picture can start.
+    let marks: Vec<(u64, u64)> = []
+    for c in cues {
+        let ns = c.0 * scale
+        let n = marks.len()
+        if n > 0 && (c.1 <= marks[n - 1].1 || ns < marks[n - 1].0 + 6 * SECOND_NS) { continue }
+        marks.push((ns, c.1))
+    }
+    let end_ns = std.num.max((long * scale.to_f64()).to_u64(), marks[marks.len() - 1].0 + SECOND_NS)
+    // Where the picture data stops: the index, when it comes last, or the end of the file.
+    let last = if cue_at > base + marks[marks.len() - 1].1 { cue_at } else { std.num.min(seg.end, base + marks[marks.len() - 1].1 + 64 * 1024 * 1024) }
+    let parts: Vec<Part> = []
+    for i in 0..marks.len() {
+        let more = i + 1 < marks.len()
+        let from = base + marks[i].1
+        parts.push(Part { at: from, len: (if more { base + marks[i + 1].1 } else { last }) - from, start_ns: marks[i].0, long_ns: (if more { marks[i + 1].0 } else { end_ns }) - marks[i].0 })
+    }
+
+    // Dolby sound describes itself only in its frames, so look at the first few seconds.
+    let first = read(parts[0].at, parts[0].len) ?? return no_reel(gone)
+    let sounds: Vec<Track> = []
+    for t in tracks {
+        if !t.codec.starts_with("A_") || t.trouble.len() > 0 { continue }
+        let ok = t.codec == "A_AAC" || t.codec == "A_MPEG/L3" || t.codec == "A_AC3" || t.codec == "A_EAC3"
+        if !ok || (t.codec == "A_AAC" && t.setup.len() < 2) { continue }
+        let one = t.clone()
+        if t.codec == "A_AC3" || t.codec == "A_EAC3" {
+            let f = frames(first.view_of(), t.number, scale)
+            if f.len() == 0 { continue }
+            let start = f[0].at
+            one.setup = dolby_setup(first.view_of()[start..start + f[0].len], t.codec == "A_EAC3")
+            if one.setup.len() == 0 { continue }
+        }
+        sounds.push(move one)
+    }
+    // The one the film marks as its main sound comes first.
+    sounds.sort_by { a, b => a.order().cmp(b.order()) }
+    Reel { parts, video: tracks[video].clone(), sounds, scale, trouble: "" }
+}
+
+priv fn read_track(b: [u8], t: Elem) -> Track {
+    let out = blank_track()
+    for x in inside(b, t.body, t.end) {
+        match x.id {
+            0xd7 => out.number = number(b, x)
+            0x86 => { out.codec = letters(b, x); if out.codec.starts_with("A_AAC") { out.codec = "A_AAC" } }
+            0x63a2 => out.setup = b[x.body..x.end].to_vec()
+            0x23e383 => out.frame_ns = number(b, x)
+            0x88 => out.main = number(b, x) != 0
+            0x22b59c => out.language = letters(b, x)
+            0x536e => out.name = letters(b, x)
+            0xe0 => for y in inside(b, x.body, x.end) {
+                if y.id == 0xb0 { out.width = number(b, y) }
+                if y.id == 0xba { out.height = number(b, y) }
+            }
+            0xe1 => for y in inside(b, x.body, x.end) {
+                if y.id == 0xb5 { out.rate = std.num.max(decimal(b, y).to_u64(), 1) }
+                if y.id == 0x9f { out.channels = number(b, y) }
+            }
+            0x6d80 => for y in inside(b, x.body, x.end) {
+                for z in inside(b, y.body, y.end) {
+                    if z.id == 0x5035 { out.trouble = "This film is encrypted." }
+                    if z.id != 0x5034 { continue }
+                    let way: u64 = 0
+                    for w in inside(b, z.body, z.end) {
+                        if w.id == 0x4254 { way = number(b, w) }
+                        if w.id == 0x4255 { out.prefix = b[w.body..w.end].to_vec() }
+                    }
+                    if way != 3 { out.trouble = "This film is packed in a way that can't be played yet." }
+                }
+            }
+            _ => ()
+        }
+    }
+    out
+}
+
+/// `(time, place)` of every index entry.
+priv fn read_cues(b: [u8], from: u64) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for p in inside(b, from, b.len()) {
+        if p.id != 0xbb { continue }
+        let time: u64 = 0
+        let place: Option<u64> = .None
+        for x in inside(b, p.body, p.end) {
+            if x.id == 0xb3 { time = number(b, x) }
+            if x.id == 0xb7 && place is .None { for y in inside(b, x.body, x.end) { if y.id == 0xf1 { place = .Some(number(b, y)) } } }
+        }
+        if place is .Some(at) { out.push((time, at)) }
+    }
+    out.sort_by { a, b => a.0.cmp(b.0) }
+    out
+}
+
+@derive(Copy)
+priv struct Frame { at: u64, len: u64, ns: u64 }
+
+/// The frames of one track in a stretch of clusters, in file order. Frames packed together share
+/// the time of the first.
+priv fn frames(b: [u8], track: u64, scale: u64) -> Vec<Frame> {
+    let out: Vec<Frame> = []
+    let cluster: i64 = 0
+    let at: u64 = 0
+    while at < b.len() {
+        let e = elem(b, at) ?? break
+        // Step into clusters and groups, over everything else.
+        if e.id == 0x1f43b675 || e.id == 0xa0 { at = e.body; continue }
+        if e.end > b.len() { break }
+        if e.id == 0xe7 { cluster = number(b, e).to_i64() }
+        if e.id == 0xa3 || e.id == 0xa1 {
+            if vint(b, e.body, false) is .Some(n) && n.0 == track && e.body + n.1 + 3 <= e.end {
+                let p = e.body + n.1
+                let off = (b[p].to_i64() << 8 | b[p + 1].to_i64())
+                if off >= 32_768 { off -= 65_536 }
+                let ns = std.num.max(cluster + off, 0).to_u64() * scale
+                unlace(b, p + 3, e.end, (b[p + 2] >> 1 & 3).to_u64(), ns, mut out)
+            }
+        }
+        at = e.end
+    }
+    out
+}
+
+/// Splits a block that holds several frames.
+priv fn unlace(b: [u8], from: u64, end: u64, how: u64, ns: u64, mut out: Vec<Frame>) {
+    if how == 0 { out.push(Frame { at: from, len: end - from, ns }); return }
+    if from >= end { return }
+    let count = b[from].to_u64() + 1
+    let at = from + 1
+    let sizes: Vec<u64> = []
+    if how == 1 {
+        for _i in 1..count {
+            let n: u64 = 0
+            while at < end { let x = b[at].to_u64(); at += 1; n += x; if x != 255 { break } }
+            sizes.push(n)
+        }
+    } else if how == 3 {
+        let n: i64 = 0
+        for i in 1..count {
+            let v = vint(b, at, false) ?? return
+            at += v.1
+            // After the first, each size is a signed difference from the one before.
+            n = if i == 1 { v.0.to_i64() } else { n + v.0.to_i64() - ((1i64 << (7 * v.1 - 1).to_i64()) - 1) }
+            if n < 0 { return }
+            sizes.push(n.to_u64())
+        }
+    } else {
+        if at > end { return }
+        for _i in 1..count { sizes.push((end - at) / count) }
+    }
+    let used: u64 = 0
+    for n in sizes { used += n }
+    if at + used > end { return }
+    sizes.push(end - at - used)
+    for n in sizes { out.push(Frame { at, len: n, ns }); at += n }
+}
+
+/// The description MP4 wants for Dolby sound, read from a frame of it.
+priv fn dolby_setup(f: [u8], plus: bool) -> Vec<u8> {
+    if f.len() < 8 || f[0] != 0x0b || f[1] != 0x77 { return [] }
+    let bits: u64 = 0
+    for i in 2..8u64 { bits = bits << 8 | f[i].to_u64() }
+    if plus {
+        let size = (take(bits, 5, 11) + 1) * 2
+        let fscod = take(bits, 16, 2)
+        let blocks: u64 = if fscod == 3 { 6 } else { match take(bits, 18, 2) { 0 => 1, 1 => 2, 2 => 3, _ => 6 } }
+        let rate: u64 = match fscod { 0 => 48_000, 1 => 44_100, _ => 32_000 }
+        let kbps = size * 8 * rate / (blocks * 256) / 1000
+        let acmod = take(bits, 20, 3)
+        let lfe = take(bits, 23, 1)
+        let bsid = take(bits, 24, 5)
+        let x = (kbps & 0x1fff) << 27 | fscod << 22 | bsid << 17 | acmod << 9 | lfe << 8
+        return [(x >> 32 & 255).to_u8(), (x >> 24 & 255).to_u8(), (x >> 16 & 255).to_u8(), (x >> 8 & 255).to_u8(), (x & 255).to_u8(), blocks.to_u8()]
+    }
+    let fscod = take(bits, 16, 2)
+    let size_code = take(bits, 18, 6)
+    let bsid = take(bits, 24, 5)
+    let bsmod = take(bits, 29, 3)
+    let acmod = take(bits, 32, 3)
+    let skip: u64 = (if acmod & 1 != 0 && acmod != 1 { 2 } else { 0 }) + (if acmod & 4 != 0 { 2 } else { 0 }) + (if acmod == 2 { 2 } else { 0 })
+    let lfe = take(bits, 35 + skip, 1)
+    let x = fscod << 22 | bsid << 17 | bsmod << 14 | acmod << 11 | lfe << 10 | (size_code >> 1) << 5
+    [(x >> 16 & 255).to_u8(), (x >> 8 & 255).to_u8(), (x & 255).to_u8()]
+}
+
+/// `n` bits of a 48-bit number, counted from its top.
+priv fn take(bits: u64, from: u64, n: u64) -> u64 { bits >> (48 - from - n) & ((1u64 << n) - 1) }
+
+priv fn Track.order(t: Track) -> u64 { if t.main { 0 } else { 1 } }
+
+/// Samples in one frame of sound.
+priv fn Track.samples(t: Track) -> u64 {
+    match t.codec {
+        "A_AC3" => 1536
+        "A_EAC3" => (if t.setup.len() == 6 { t.setup[5].to_u64() } else { 6 }) * 256
+        "A_MPEG/L3" => if t.rate < 32_000 { 576 } else { 1152 }
+        _ => 1024
+    }
+}
+
+pub fn Reel.playlist(m: Reel, track: u64) -> str {
+    let longest: u64 = 1
+    for p in m.parts { longest = std.num.max(longest, (p.long_ns + SECOND_NS - 1) / SECOND_NS) }
+    let out = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:$longest\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-MAP:URI=\"init.mp4?a=$track\"\n"
+    for i in 0..m.parts.len() {
+        let ms = m.parts[i].long_ns / 1_000_000
+        let part = "${1000 + ms % 1000}"
+        out.push("#EXTINF:${ms / 1000}.${part[1..4]},\n$i.m4s?a=$track\n")
+    }
+    out.push("#EXT-X-ENDLIST\n")
+    out
+}
+
+/// Starts a box; `shut` fills in its size.
+priv fn open_box(mut b: std.bytes.Bytes, kind: str) -> u64 { let at = b.len(); b.push_u32_be(0); b.push_str(kind); at }
+priv fn full_box(mut b: std.bytes.Bytes, kind: str, version: u32, flags: u32) -> u64 { let at = open_box(mut b, kind); b.push_u32_be(version << 24 | flags); at }
+priv fn shut_box(mut b: std.bytes.Bytes, at: u64) { b.put_u32_be(at, (b.len() - at).to_u32()) }
+priv fn zeros(mut b: std.bytes.Bytes, n: u64) { for _i in 0..n { b.push_byte(0) } }
+priv fn matrix(mut b: std.bytes.Bytes) { for x in [0x10000u32, 0u32, 0u32, 0u32, 0x10000u32, 0u32, 0u32, 0u32, 0x4000_0000u32] { b.push_u32_be(x) } }
+
+/// What a player needs before the first piece.
+pub fn Reel.init(m: Reel, track: u64) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    let ftyp = open_box(mut b, "ftyp")
+    b.push_str("iso6"); b.push_u32_be(1); b.push_str("iso6mp41dash")
+    shut_box(mut b, ftyp)
+    let moov = open_box(mut b, "moov")
+    let mvhd = full_box(mut b, "mvhd", 0, 0)
+    zeros(mut b, 8); b.push_u32_be(1000); b.push_u32_be(0); b.push_u32_be(0x10000); b.push_u16_be(0x100); zeros(mut b, 10)
+    matrix(mut b); zeros(mut b, 24); b.push_u32_be(3)
+    shut_box(mut b, mvhd)
+    put_track(mut b, m.video, 1, true)
+    let sound = track < m.sounds.len()
+    if sound { put_track(mut b, m.sounds[track], 2, false) }
+    let mvex = open_box(mut b, "mvex")
+    for id in 1..(if sound { 3u32 } else { 2u32 }) {
+        let trex = full_box(mut b, "trex", 0, 0)
+        b.push_u32_be(id); b.push_u32_be(1); zeros(mut b, 12)
+        shut_box(mut b, trex)
+    }
+    shut_box(mut b, mvex)
+    shut_box(mut b, moov)
+    b
+}
+
+priv fn put_track(mut b: std.bytes.Bytes, t: Track, id: u32, video: bool) {
+    let trak = open_box(mut b, "trak")
+    let tkhd = full_box(mut b, "tkhd", 0, 7)
+    zeros(mut b, 8); b.push_u32_be(id); zeros(mut b, 8 + 8 + 4); b.push_u16_be(if video { 0 } else { 0x100 }); zeros(mut b, 2)
+    matrix(mut b); b.push_u32_be((t.width << 16).to_u32()); b.push_u32_be((t.height << 16).to_u32())
+    shut_box(mut b, tkhd)
+    let mdia = open_box(mut b, "mdia")
+    let mdhd = full_box(mut b, "mdhd", 0, 0)
+    zeros(mut b, 8); b.push_u32_be(if video { 90_000 } else { t.rate.to_u32() }); b.push_u32_be(0); b.push_u16_be(0x55c4); zeros(mut b, 2)
+    shut_box(mut b, mdhd)
+    let hdlr = full_box(mut b, "hdlr", 0, 0)
+    zeros(mut b, 4); b.push_str(if video { "vide" } else { "soun" }); zeros(mut b, 13)
+    shut_box(mut b, hdlr)
+    let minf = open_box(mut b, "minf")
+    if video { let x = full_box(mut b, "vmhd", 0, 1); zeros(mut b, 8); shut_box(mut b, x) } else { let x = full_box(mut b, "smhd", 0, 0); zeros(mut b, 4); shut_box(mut b, x) }
+    let dinf = open_box(mut b, "dinf")
+    let dref = full_box(mut b, "dref", 0, 0)
+    b.push_u32_be(1); let url = full_box(mut b, "url ", 0, 1); shut_box(mut b, url)
+    shut_box(mut b, dref); shut_box(mut b, dinf)
+    let stbl = open_box(mut b, "stbl")
+    let stsd = full_box(mut b, "stsd", 0, 0)
+    b.push_u32_be(1)
+    if video {
+        let hevc = t.codec == "V_MPEGH/ISO/HEVC"
+        let e = open_box(mut b, if hevc { "hvc1" } else { "avc1" })
+        zeros(mut b, 6); b.push_u16_be(1); zeros(mut b, 16); b.push_u16_be(t.width.to_u16()); b.push_u16_be(t.height.to_u16())
+        b.push_u32_be(0x480000); b.push_u32_be(0x480000); zeros(mut b, 4); b.push_u16_be(1); zeros(mut b, 32); b.push_u16_be(24); b.push_u16_be(0xffff)
+        let c = open_box(mut b, if hevc { "hvcC" } else { "avcC" }); b.push_bytes(t.setup); shut_box(mut b, c)
+        shut_box(mut b, e)
+    } else {
+        let kind = match t.codec { "A_AC3" => "ac-3", "A_EAC3" => "ec-3", _ => "mp4a" }
+        let e = open_box(mut b, kind)
+        zeros(mut b, 6); b.push_u16_be(1); zeros(mut b, 8); b.push_u16_be(t.channels.to_u16()); b.push_u16_be(16); zeros(mut b, 4)
+        b.push_u32_be((std.num.min(t.rate, 65_535) << 16).to_u32())
+        if kind == "ac-3" { let c = open_box(mut b, "dac3"); b.push_bytes(t.setup); shut_box(mut b, c) }
+        else if kind == "ec-3" { let c = open_box(mut b, "dec3"); b.push_bytes(t.setup[0..5]); shut_box(mut b, c) }
+        else {
+            let c = full_box(mut b, "esds", 0, 0)
+            let aac = t.codec == "A_AAC"
+            let extra: u64 = if aac { 2 + t.setup.len() } else { 0 }
+            b.push_byte(3); b.push_byte((3 + 2 + 13 + extra + 3).to_u8()); b.push_u16_be(2); b.push_byte(0)
+            b.push_byte(4); b.push_byte((13 + extra).to_u8()); b.push_byte(if aac { 0x40 } else { 0x6b }); b.push_byte(0x15); zeros(mut b, 11)
+            if aac { b.push_byte(5); b.push_byte(t.setup.len().to_u8()); b.push_bytes(t.setup) }
+            b.push_byte(6); b.push_byte(1); b.push_byte(2)
+            shut_box(mut b, c)
+        }
+        shut_box(mut b, e)
+    }
+    shut_box(mut b, stsd)
+    for name in ["stts", "stsc", "stco"] { let x = full_box(mut b, name, 0, 0); b.push_u32_be(0); shut_box(mut b, x) }
+    let stsz = full_box(mut b, "stsz", 0, 0); zeros(mut b, 8); shut_box(mut b, stsz)
+    shut_box(mut b, stbl); shut_box(mut b, minf); shut_box(mut b, mdia); shut_box(mut b, trak)
+}
+
+/// Rewraps part `k`, whose raw bytes are `raw`.
+pub fn Reel.piece(m: Reel, raw: [u8], k: u64, track: u64) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    let pictures = frames(raw, m.video.number, m.scale)
+    let has = track < m.sounds.len()
+    let sound = if has { frames(raw, m.sounds[track].number, m.scale) } else { [] }
+    let moof = open_box(mut b, "moof")
+    let mfhd = full_box(mut b, "mfhd", 0, 0); b.push_u32_be((k + 1).to_u32()); shut_box(mut b, mfhd)
+    let data_marks: Vec<u64> = []
+
+    // MKV keeps only the time each picture is shown. They are decoded in file order, so the
+    // sorted times serve as decoding times.
+    if pictures.len() > 0 {
+        let shown: Vec<u64> = []
+        for f in pictures { shown.push(f.ns / 1000 * 9 / 100) }
+        let order = shown.clone()
+        order.sort_by { a, b => a.cmp(b) }
+        let usual: u64 = if m.video.frame_ns > 0 { m.video.frame_ns / 1000 * 9 / 100 } else { 3600 }
+        let traf = open_box(mut b, "traf")
+        let tfhd = full_box(mut b, "tfhd", 0, 0x20000); b.push_u32_be(1); shut_box(mut b, tfhd)
+        let tfdt = full_box(mut b, "tfdt", 1, 0); b.push_u64_be(order[0]); shut_box(mut b, tfdt)
+        let trun = full_box(mut b, "trun", 1, 0xf01)
+        b.push_u32_be(pictures.len().to_u32()); data_marks.push(b.len()); b.push_u32_be(0)
+        for i in 0..pictures.len() {
+            let long = if i + 1 < order.len() { order[i + 1] - order[i] } else { usual }
+            b.push_u32_be(long.to_u32())
+            b.push_u32_be((pictures[i].len + m.video.prefix.len()).to_u32())
+            b.push_u32_be(if i == 0 { 0x0200_0000 } else { 0x0101_0000 })
+            b.push_u32_be(((shown[i].to_i64() - order[i].to_i64()) & 0xffff_ffff).to_u32())
+        }
+        shut_box(mut b, trun); shut_box(mut b, traf)
+    }
+    if sound.len() > 0 {
+        let t = m.sounds[track].clone()
+        let traf = open_box(mut b, "traf")
+        let tfhd = full_box(mut b, "tfhd", 0, 0x20000); b.push_u32_be(2); shut_box(mut b, tfhd)
+        let tfdt = full_box(mut b, "tfdt", 1, 0); b.push_u64_be((sound[0].ns / 1000 * t.rate + 500_000) / 1_000_000); shut_box(mut b, tfdt)
+        let trun = full_box(mut b, "trun", 0, 0x301)
+        b.push_u32_be(sound.len().to_u32()); data_marks.push(b.len()); b.push_u32_be(0)
+        for f in sound { b.push_u32_be(t.samples().to_u32()); b.push_u32_be((f.len + t.prefix.len()).to_u32()) }
+        shut_box(mut b, trun); shut_box(mut b, traf)
+    }
+    shut_box(mut b, moof)
+    let mdat = open_box(mut b, "mdat")
+    let nth: u64 = 0
+    if pictures.len() > 0 {
+        b.put_u32_be(data_marks[nth], (b.len() - moof).to_u32())
+        nth += 1
+        for f in pictures { b.push_bytes(m.video.prefix); b.push_bytes(raw[f.at..f.at + f.len]) }
+    }
+    if sound.len() > 0 {
+        b.put_u32_be(data_marks[nth], (b.len() - moof).to_u32())
+        for f in sound { b.push_bytes(m.sounds[track].prefix); b.push_bytes(raw[f.at..f.at + f.len]) }
+    }
+    shut_box(mut b, mdat)
+    b
+}

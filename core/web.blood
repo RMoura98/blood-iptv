@@ -8,6 +8,8 @@ pub struct Ask {
     pub path: str
     pub query: str
     pub host: str
+    /// The `Range` header, for films.
+    pub range: str
 }
 
 /// Reads the first line and `Host` of a request head.
@@ -19,7 +21,9 @@ pub fn parse_ask(head: str) -> Option<Ask> {
     let target = parts[1].clone()
     let cut = target.find("?") ?? target.len()
     let host = ""
+    let range = ""
     for l in lines {
+        if l.len() > 6 && std.text.eq_ignore_ascii_case(l[0..6], "range:") { range = l[6..l.len()].trim().clone() }
         if l.len() > 5 && std.text.eq_ignore_ascii_case(l[0..5], "host:") { host = l[5..l.len()].trim().clone() }
     }
     for i in 0..host.len() {
@@ -32,7 +36,7 @@ pub fn parse_ask(head: str) -> Option<Ask> {
         method: parts[0].clone(),
         path: target[0..cut].clone(),
         query: if cut < target.len() { target[cut + 1..target.len()].clone() } else { "" },
-        host: if host.len() > 0 { host } else { "localhost" },
+        host: if host.len() > 0 { host } else { "localhost" }, range,
     })
 }
 
@@ -133,6 +137,18 @@ pub fn serve_client(cfg: Config, hub: Shared<Mutex<State>>, starts: std.sync.Cha
         catch_up(cfg, hub, fd, peer, id, minutes, p[4])
         return
     }
+    if p.len() == 4 && (p[0] == "movie" || p[0] == "series") {
+        if !allowed(cfg, p[1], p[2]) { reply(fd, "403 Forbidden", "text/plain", ""); return }
+        open_title(cfg, hub, fd, peer, a, p[0], p[3])
+        return
+    }
+    // /film/USER/PASS/ID/NAME
+    if p.len() == 5 && p[0] == "film" {
+        if !allowed(cfg, p[1], p[2]) { reply(fd, "403 Forbidden", "text/plain", ""); return }
+        let id = digits(p[3]) ?? { not_found(fd); return }
+        serve_film(cfg, hub, fd, a, id, p[4])
+        return
+    }
     // /live/USER/PASS/RUN/SEQ.ts under a channel: /live/USER/PASS/ID/RUN/SEQ.ts
     if p.len() == 6 && p[0] == "live" {
         if !allowed(cfg, p[1], p[2]) { reply(fd, "403 Forbidden", "text/plain", ""); return }
@@ -164,7 +180,7 @@ priv fn open_channel(hub: Shared<Mutex<State>>, starts: std.sync.Channel<(u64, u
     while std.sys.Clock.now() - began < 25 * SECOND_NS {
         let now = std.sys.Clock.now()
         let got: Option<(u64, bool, bool)> = Shared.with_mutex(hub, { mut s =>
-            if !s.catalog.by_id.contains(id) && s.live(id) is .None { return .None }
+            if !s.knows(id) { return .None }
             let j = s.join(id, peer, now)
             let ready = if s.running(id, j.0) is .Some(i) { s.lives[i].segments.len() > 0 } else { false }
             .Some((j.0, j.1, ready))
@@ -246,6 +262,20 @@ priv fn looks_like_ts(b: [u8]) -> bool {
     false
 }
 
+/// The addresses to try for a past programme that starts at `at` (Unix seconds).
+pub fn replay_ways(cfg: Config, c: Catalog, src: Source, at: i64, minutes: u64, now: i64) -> Vec<str> {
+    if src.replay.len() > 0 { return [fill_replay(src.replay, at, minutes, now)] }
+    let p = cfg.providers[src.provider].clone()
+    // Archive times are written in the provider's own time zone.
+    let text = std.time.format_rfc3339(std.time.Timestamp { ns: (at + c.accounts[src.provider].offset_s) * 1_000_000_000 })
+    let when = "${text[0..10]}:${text[11..13]}-${text[14..16]}"
+    // Two ways to ask an Xtream panel; which one works depends on its age.
+    [
+        "${src.base}/timeshift/${login_path(p)}/$minutes/$when/${src.stream}.ts",
+        "${api_url(p, src.base, "").replace("/player_api.php?", "/streaming/timeshift.php?")}&stream=${src.stream}&start=$when&duration=$minutes",
+    ]
+}
+
 /// Plays the provider's own archive.
 priv fn catch_up(cfg: Config, hub: Shared<Mutex<State>>, fd: std.os.Fd, peer: u32, id: u64, minutes: u64, start: str) needs { Outside } {
     let found: Option<(Source, i64)> = Shared.with_mutex(hub, { mut s =>
@@ -255,18 +285,9 @@ priv fn catch_up(cfg: Config, hub: Shared<Mutex<State>>, fd: std.os.Fd, peer: u3
     })
     let .Some(f) = found else { not_found(fd); return }
     let src = f.0.clone()
-    let p = cfg.providers[src.provider].clone()
-    // Two ways to ask an Xtream panel; which one works depends on its age.
-    let ways: Vec<str> = []
-    if src.replay.len() > 0 {
-        if start.len() != 16 { not_found(fd); return }
-        let at = clock_text_seconds("${start[0..10]} ${start[11..13]}:${start[14..16]}:00") ?? { not_found(fd); return }
-        ways.push(fill_replay(src.replay, at, minutes, std.sys.Clock.wall().ns / 1_000_000_000))
-    } else {
-        let when = shift_start(start, f.1) ?? { not_found(fd); return }
-        ways.push("${src.base}/timeshift/${login_path(p)}/$minutes/$when/${src.stream}.ts")
-        ways.push("${api_url(p, src.base, "").replace("/player_api.php?", "/streaming/timeshift.php?")}&stream=${src.stream}&start=$when&duration=$minutes")
-    }
+    if start.len() != 16 { not_found(fd); return }
+    let at = clock_text_seconds("${start[0..10]} ${start[11..13]}:${start[14..16]}:00") ?? { not_found(fd); return }
+    let ways = Shared.with_mutex(hub, { mut s => replay_ways(cfg, s.catalog, src, at, minutes, std.sys.Clock.wall().ns / 1_000_000_000) })
     let granted = false
     for _i in 0..80u64 {
         let now = std.sys.Clock.now()
@@ -308,10 +329,12 @@ priv fn catch_up(cfg: Config, hub: Shared<Mutex<State>>, fd: std.os.Fd, peer: u3
 
 /// The programme guide, passed through from the first provider that has one.
 priv fn guide(cfg: Config, hub: Shared<Mutex<State>>, fd: std.os.Fd) needs { Outside } {
-    for p in cfg.providers {
+    for at in 0..cfg.providers.len() {
+        let p = cfg.providers[at].clone()
         if p.kind != "xtream" { continue }
         let begun = false
-        let _ = pull(api_url(p, tidy_url(p.url), "").replace("/player_api.php?", "/xmltv.php?"), Via {}) { bytes =>
+        let root = Shared.with_mutex(hub, { mut s => s.catalog.root(at, p) })
+        let _ = pull(api_url(p, root, "").replace("/player_api.php?", "/xmltv.php?"), Via {}) { bytes =>
             if !begun {
                 begun = true
                 if !send_head(fd, "200 OK", "application/xml; charset=utf-8", .None) { return false }
@@ -355,9 +378,28 @@ priv fn api(cfg: Config, hub: Shared<Mutex<State>>, fd: std.os.Fd, a: Ask) needs
             })
         }
         "get_short_epg" | "get_simple_data_table" => epg(cfg, hub, a, action)
+        "get_vod_categories" | "get_vod_streams" | "get_series_categories" | "get_series" | "get_vod_info" | "get_series_info" => { pass_on(cfg, hub, fd, a, action); return }
         _ => "[]"
     }
     reply(fd, "200 OK", "application/json", body)
+}
+
+/// Films and series go through as the first Xtream provider lists them.
+priv fn pass_on(cfg: Config, hub: Shared<Mutex<State>>, fd: std.os.Fd, a: Ask, action: str) needs { Outside } {
+    let at = cfg.providers.find_index({ p => p.kind == "xtream" }) ?? { reply(fd, "200 OK", "application/json", "[]"); return }
+    let p = cfg.providers[at].clone()
+    let root = Shared.with_mutex(hub, { mut s => s.catalog.root(at, p) })
+    let url = api_url(p, root, action)
+    for key in ["category_id", "vod_id", "series_id"] {
+        let v = param(a, key)
+        if v.len() > 0 && is_plain(v) { url.push("&$key=$v") }
+    }
+    let begun = false
+    let _ = pull(url, Via {}) { bytes =>
+        if !begun { begun = true; if !send_head(fd, "200 OK", "application/json", .None) { return false } }
+        (try std.sys.Net.send(fd, bytes)) is .Ok(_)
+    }
+    if !begun { reply(fd, "200 OK", "application/json", "[]") }
 }
 
 /// Splits `host:port`; the port defaults to 80.
@@ -394,16 +436,10 @@ priv fn epg(cfg: Config, hub: Shared<Mutex<State>>, a: Ask, action: str) -> str 
     if text.trim().starts_with("{") { text } else { nothing }
 }
 
-pub struct Programme {
-    pub title: str
-    pub start: i64
-    pub stop: i64
-}
-
-/// What is on now and next, when the provider says.
-pub fn programmes(hub: Shared<Mutex<State>>, id: u64) -> Vec<Programme> needs { Outside } {
+/// What the provider says about one channel.
+priv fn programmes(hub: Shared<Mutex<State>>, id: u64, action: str) -> Vec<Programme> needs { Outside } {
     let cfg = Shared.with_mutex(hub, { mut s => s.cfg.clone() })
-    let text = epg(cfg, hub, Ask { method: "GET", path: "", query: "stream_id=$id&limit=4", host: "" }, "get_short_epg")
+    let text = epg(cfg, hub, Ask { method: "GET", path: "", query: "stream_id=$id", host: "", range: "" }, action)
     let out: Vec<Programme> = []
     let v = std.json.Value.parse(text) catch { _ => return out }
     let .Some(list) = v.get_view("epg_listings") else { return out }

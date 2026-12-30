@@ -8,6 +8,9 @@ pub const LIVE_SLACK: f64 = 8.0
 
 @derive(Copy, Eq) pub enum Phase { Setup, Loading, Ready }
 @derive(Copy, Eq) pub enum Tab { All, Groups, Favourites }
+@derive(Copy, Eq) pub enum Section { Tv, Movies, Series }
+/// What is on screen: a channel as it airs, one of its past programmes, or a film or episode.
+@derive(Copy, Eq) pub enum Kind { Live, Past, Film }
 @derive(Copy, Eq) pub enum Entry { Address, Username, Password }
 
 pub struct Row {
@@ -16,7 +19,40 @@ pub struct Row {
     /// The title in capitals, for searching.
     pub folded: str
     pub group: u64
-    pub qualities: Vec<str>
+    pub qualities: Vec<str> = []
+    /// Whether the provider keeps this channel's past programmes.
+    pub archive: bool = false
+    /// A film's file, such as `501.mkv`, or a series' number.
+    pub file: str = ""
+    pub provider: u64 = 0
+}
+
+/// One section's list.
+pub struct Book {
+    pub rows: Vec<Row> = []
+    pub groups: Vec<str> = []
+}
+
+/// A programme as the guide shows it.
+pub struct Show {
+    pub title: str
+    pub start: i64
+    pub stop: i64
+    /// Local time, such as `20:00`.
+    pub clock: str
+    /// Set on the first programme of each day.
+    pub day: str
+}
+
+/// Where you stopped watching a film.
+@derive(std.Json)
+pub struct Place { pub id: u64, pub at: f64, pub of: f64 }
+
+/// What the app remembers between runs, besides the login.
+@derive(std.Json)
+pub struct Memory {
+    pub channel: u64 = 0
+    pub places: Vec<Place> = []
 }
 
 pub enum Msg {
@@ -31,6 +67,12 @@ pub enum Msg {
     Enter(u64)
     LeaveGroup
     Play(u64)
+    Go(Section)
+    LeaveSeries
+    Guide
+    Earlier(bool)
+    /// Watch the programme that started then.
+    Watch(i64)
     Star(u64)
     Zap(i64)
     Toggle
@@ -52,6 +94,13 @@ pub struct Desk {
     pub password: str = ""
     pub problem: str = ""
 
+    pub section: Section = .Tv
+    /// Channels, films and series, in that order.
+    pub books: Vec<Book> = [Book {}, Book {}, Book {}]
+    pub fetching: bool = false
+    pub shelf_problem: str = ""
+    /// The series whose episodes are listed.
+    pub series: str = ""
     pub rows: Vec<Row> = []
     pub groups: Vec<str> = []
     pub sizes: Vec<u64> = []
@@ -63,6 +112,21 @@ pub struct Desk {
     pub group: Option<u64> = .None
 
     pub current: Option<u64> = .None
+    pub kind: Kind = .Live
+    /// The engine's number for what is playing, and its address.
+    pub playing: u64 = 0
+    pub url: str = ""
+    /// What is on each channel: as written, and in capitals for searching.
+    pub on_air: Map<u64, (str, str)> = Map.new()
+    pub guide: bool = false
+    pub earlier: bool = false
+    /// The time now, in Unix seconds.
+    pub clock: i64 = 0
+    pub shows: Vec<Show> = []
+    /// How far behind the provider the picture is, in seconds.
+    pub delay: Option<f64> = .None
+    pub resume: f64 = 0.0
+    pub memory: Memory = Memory {}
     pub title: str = ""
     pub now_on: str = ""
     /// The quality asked for, or empty for automatic.
@@ -100,7 +164,11 @@ pub fn Desk.sift(mut d: Desk) {
     let want = fold(d.query.trim())
     let out: Vec<u64> = []
     for i in 0..d.rows.len() {
-        if want.len() > 0 && !d.rows[i].folded.contains(want) { continue }
+        if want.len() > 0 && !d.rows[i].folded.contains(want) {
+            // The programme on now counts too.
+            let now = d.on_air.get_cloned(d.rows[i].id)
+            if !(d.section is .Tv && now is .Some(x) && x.1.contains(want)) { continue }
+        }
         let fits = match d.tab {
             .All => true
             .Groups => if d.group is .Some(g) { d.rows[i].group == g } else { true }
@@ -130,5 +198,81 @@ pub fn Desk.star(mut d: Desk, id: u64) {
 
 /// Whether the waiting drop is on screen, which needs a new frame each time.
 pub fn Desk.waiting(d: Desk) -> bool {
-    d.phase is .Loading || (d.phase is .Ready && d.current is .Some(_) && (!d.picture || d.lost))
+    d.phase is .Loading || (d.phase is .Ready && d.fetching && !d.wide) || (d.phase is .Ready && d.current is .Some(_) && (!d.picture || d.lost))
 }
+
+pub fn Section.index(s: Section) -> u64 { match s { .Tv => 0, .Movies => 1, .Series => 2 } }
+
+/// Shows a list: a section's own, or a series' episodes.
+pub fn Desk.show_list(mut d: Desk, b: Book) {
+    d.rows = b.rows.clone()
+    d.groups = b.groups.clone()
+    d.sizes = Vec.filled(b.groups.len(), 0)
+    for r in b.rows { if r.group < d.sizes.len() { d.sizes[r.group] += 1 } }
+    d.group = .None
+    d.query = ""
+    if d.tab is .Favourites { d.tab = .All }
+    d.sift()
+}
+
+/// The row of the channel being watched, live or from the archive.
+pub fn Desk.channel(d: Desk) -> Option<Row> {
+    if d.kind is .Film { return .None }
+    let id = d.current ?? return .None
+    for r in d.books[0].rows { if r.id == id { return .Some(r.clone()) } }
+    .None
+}
+
+/// The programme on at `at`.
+pub fn Desk.show_at(d: Desk, at: i64) -> Option<Show> {
+    for x in d.shows { if x.start <= at && at < x.stop { return .Some(x.clone()) } }
+    .None
+}
+
+/// Notes where a film was left. One that is nearly over, or barely begun, starts afresh.
+pub fn Memory.keep(mut m: Memory, id: u64, at: f64, of: f64) {
+    m.places.retain({ p => p.id != id })
+    if at > 60.0 && of > 0.0 && at < of * 0.95 { m.places.push(Place { id, at, of }) }
+    if m.places.len() > 500 { m.places = m.places.slice(m.places.len() - 500, m.places.len()) }
+}
+
+pub fn Memory.place(m: Memory, id: u64) -> Option<Place> {
+    for p in m.places { if p.id == id { return .Some(p.clone()) } }
+    .None
+}
+
+/// Programmes with local times and a heading for each day. `zone` is seconds ahead of UTC.
+pub fn lay_out(list: Vec<blood_iptv.Programme>, now: i64, zone: |i64| -> i64) -> Vec<Show> {
+    let out: Vec<Show> = []
+    let today = (now + zone(now)) / 86_400
+    let last: i64 = -1
+    for p in list {
+        let local = p.start + zone(p.start)
+        let day = local / 86_400
+        let text = std.time.format_rfc3339(std.time.Timestamp { ns: local * 1_000_000_000 })
+        let name = if day == last { "" } else if day == today { "Today" } else if day == today - 1 { "Yesterday" } else if day == today + 1 { "Tomorrow" } else {
+            let week = ["Thursday", "Friday", "Saturday", "Sunday", "Monday", "Tuesday", "Wednesday"]
+            "${week[(day % 7).to_u64()]} ${std.num.parse_u64(text[8..10]) ?? 0}"
+        }
+        last = day
+        out.push(Show { title: p.title.clone(), start: p.start, stop: p.stop, clock: text[11..16].clone(), day: name })
+    }
+    out
+}
+
+/// The day heading that programme `i` falls under.
+pub fn Desk.day_of(d: Desk, i: u64) -> str {
+    let k = i
+    while k > 0 && d.shows[k].day.len() == 0 { k -= 1 }
+    d.shows[k].day.clone()
+}
+
+/// The small print under a title: what is on, or how much of a film is left.
+pub fn Desk.second_line(d: Desk, r: Row) -> str {
+    if d.section is .Tv { return if d.on_air.get_cloned(r.id) is .Some(x) { x.0.clone() } else { "" } }
+    if d.memory.place(r.id) is .Some(p) { return "${std.num.max((p.of - p.at) / 60.0, 1.0).to_u64()} min left" }
+    ""
+}
+
+/// Whether the picture is as fresh as the player can keep it.
+pub fn Desk.is_live(d: Desk) -> bool { d.tv.end - d.tv.pos < LIVE_SLACK }

@@ -44,6 +44,14 @@ class Client(threading.Thread):
 for n,src,snd in(("a","testsrc2",440),("b","smptebars",880)):
     sh("ffmpeg","-v","error","-y","-f","lavfi","-i",f"{src}=s=640x360:r=25,format=yuv420p","-f","lavfi","-i",f"sine={snd}","-t","300","-c:v","libx264","-preset","ultrafast","-g","50","-bf","2","-c:a","aac",*(["-output_ts_offset","5000"] if n=="b" else []),"-f","mpegts",f"{W}/{n}.ts")
 sh("ffmpeg","-v","error","-y","-i",f"{W}/a.ts","-t","240","-c","copy","-f","segment","-segment_time","4","-segment_format","mpegts",f"{W}/hls%03d.ts")
+L="-v error -y -f lavfi -i testsrc2=s=640x360:r=24 -f lavfi -i sine=440:r=48000 -f lavfi -i sine=880:r=48000 -map 0 -map 1".split()
+sh("ffmpeg",*L,"-c:v","libx264","-preset","ultrafast","-g","48","-bf","3","-pix_fmt","yuv420p","-c:a","aac","-t","40",f"{W}/f1.mkv")
+sh("ffmpeg","-v","error","-y","-i",f"{W}/f1.mkv","-c","copy",f"{W}/f2.mp4")
+sh("ffmpeg",*L,"-map","2","-c:v","libx264","-preset","ultrafast","-g","48","-pix_fmt","yuv420p","-c:a:0","ac3","-c:a:1","eac3","-t","40",f"{W}/f3.mkv")
+def frames(f,*sel):
+    """A fingerprint of every decoded frame and sample."""
+    r=subprocess.run(["ffmpeg","-v","error","-i",f,"-map",*sel,"-f","framehash","-hash","md5","-"],capture_output=True,text=True)
+    return [x.split(",")[-1].strip() for x in r.stdout.splitlines() if x and x[0]!="#"],r.stderr.strip()
 open(f"{W}/fake.py","w").write(open(f"{HERE}/fake_provider.py").read())
 procs=[subprocess.Popen([sys.executable,f"{W}/fake.py",str(p),"old"]) for p in(P1,P2)]
 json.dump({"port":PB,"username":"home","password":"tv","country":"PT","buffer_dir":W,"buffer_minutes":1,"providers":[
@@ -82,7 +90,7 @@ try:
     c=Client(f"/timeshift/home/tv/60/2026-12-29:20-00/{rtp}.ts");time.sleep(7);c.close();l=[x for x in ctl("stats")["log"] if "timeshift" in x]
     ok("catch-up reaches the provider in its own time zone",len(c.data)>50000 and l and "/60/2026-12-29:21-00/101.ts" in l[-2] and "timeshift.php" in l[-1] and "start=2026-12-29:21-00" in l[-1],"and falls back to the older address")
     ok("catch-up is refused where there is none",get(f"{B}/timeshift/home/tv/60/2026-12-29:20-00/{sic}.ts")[0]==404)
-    ok("programme listings pass through",json.loads(get(f"{B}/player_api.php?{A}&action=get_short_epg&stream_id={rtp}")[1])["epg_listings"][0]["stream"]=="101" and get(f"{B}/xmltv.php?{A}")[1]==b"<tv></tv>")
+    ok("programme listings pass through",json.loads(get(f"{B}/player_api.php?{A}&action=get_short_epg&stream_id={rtp}")[1])["epg_listings"][0]["stream"]=="101" and b"Telejornal" in get(f"{B}/xmltv.php?{A}")[1])
     time.sleep(1);ok("connections are handed back",sum(ctl("stats")["open"].values())<=1,str(ctl("stats")["open"]))
     ctl("kill","101");ctl("kill","102");t=time.time();ok("says so when nothing works",get(f"{B}/live/home/tv/{rtp}.ts",60)[0]==503,f"{time.time()-t:.0f}s");ctl("revive","101");ctl("revive","102")
     ok("recovers afterwards",until(lambda:get(f"{B}/live/home/tv/{rtp}.m3u8",60)[0]==200,70))
@@ -90,6 +98,23 @@ try:
     ok("still running",by.poll() is None)
     if os.path.exists(f"/proc/{by.pid}/status"):print("memory",re.search(r"VmRSS:\s+(.*)",open(f"/proc/{by.pid}/status").read())[1])
     ok("passwords stay out of the log","pw" not in open(f"{W}/log").read())
+    # Films
+    api=lambda a:json.loads(get(f"{B}/player_api.php?{A}&action={a}")[1])
+    ok("films and series are listed",[x["name"] for x in api("get_vod_streams")][:2]==["The MKV","The MP4"] and api("get_series")[0]["name"]=="A Series")
+    F=f"{B}/movie/home/tv"
+    t0=time.time();x=frames(f"{F}/501.mkv.m3u8","0:v");y=frames(f"{W}/f1.mkv","0:v")
+    ok("an MKV plays with every frame intact",x[0]==y[0] and len(x[0])>900 and not x[1],f"{len(x[0])}/{len(y[0])} frames in {time.time()-t0:.0f}s {x[1][:200]}")
+    x=frames(f"{F}/501.mkv.m3u8","0:a");y=frames(f"{W}/f1.mkv","0:a");n=min(len(x[0]),len(y[0]))
+    ok("and its sound",n>1800 and abs(len(x[0])-len(y[0]))<=2 and len(set(x[0])&set(y[0]))>len(set(y[0]))*.95 and not x[1],f"{len(x[0])}/{len(y[0])} {x[1][:200]}")
+    x=frames(f"{F}/503.mkv.m3u8","0:a");y=frames(f"{W}/f3.mkv","0:a:0")
+    ok("Dolby sound too",len(y[0])>1000 and abs(len(x[0])-len(y[0]))<=2 and not x[1],f"{len(x[0])}/{len(y[0])} {x[1][:200]}")
+    u=urllib.request.urlopen(f"{F}/501.mkv.m3u8").url.rsplit("/",1)[0];open(f"{W}/late.mp4","wb").write(get(f"{u}/init.mp4?a=0")[1]+get(f"{u}/4.m4s?a=0")[1])
+    x=frames(f"{W}/late.mp4","0:v");y=frames(f"{W}/f1.mkv","0:v")[0];ok("skipping ahead lands on the right frames",len(x[0])>90 and x[0]==y[4*144:4*144+len(x[0])] and not x[1],f"{len(x[0])} frames {x[1][:200]}")
+    b=get(f"{F}/502.mp4")[1];ok("an MP4 arrives byte for byte",b==open(f"{W}/f2.mp4","rb").read(),f"{len(b)} bytes")
+    q=urllib.request.Request(f"{F}/502.mp4",headers={"Range":"bytes=1000-1999"})
+    with urllib.request.urlopen(q) as r:ok("and in parts",r.status==206 and r.read()==b[1000:2000] and r.headers["Content-Range"].startswith("bytes 1000-1999/"))
+    c=Client(f"/live/home/tv/{sic}.ts");time.sleep(9);c.close();ok("a channel takes over from a film",len(c.data)>300000,f"{len(c.data)} bytes")
+    ok("never more than one connection",ctl("stats")["peak"]<=1)
 finally:
     for p in procs+[by]:p.kill()
 print("log:",f"{W}/log");sys.exit(bool(fails))
