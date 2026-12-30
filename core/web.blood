@@ -201,7 +201,10 @@ priv fn hls(cfg: Config, hub: Shared<Mutex<State>>, starts: std.sync.Channel<(u6
     let run = open_channel(hub, starts, id, peer) ?? { unavailable(fd); return }
     let prefix = "/live/${cfg.username}/${cfg.password}/$id"
     let text = Shared.with_mutex(hub, { mut s =>
-        if s.running(id, run) is .Some(i) { playlist(s.lives[i], prefix) } else { "" }
+        let i = s.running(id, run) ?? return ""
+        let n = s.lives[i].segments.len()
+        if n > 0 { s.lives[i].told_ms = s.lives[i].segments[n - 1].at_ms + s.lives[i].segments[n - 1].duration_ms.to_i64() }
+        playlist(s.lives[i], prefix)
     })
     if text.len() == 0 { unavailable(fd); return }
     reply(fd, "200 OK", "application/vnd.apple.mpegurl", text)
@@ -330,11 +333,10 @@ priv fn catch_up(cfg: Config, hub: Shared<Mutex<State>>, fd: std.os.Fd, peer: u3
 /// The programme guide, passed through from the first provider that has one.
 priv fn guide(cfg: Config, hub: Shared<Mutex<State>>, fd: std.os.Fd) needs { Outside } {
     for at in 0..cfg.providers.len() {
-        let p = cfg.providers[at].clone()
-        if p.kind != "xtream" { continue }
         let begun = false
-        let root = Shared.with_mutex(hub, { mut s => s.catalog.root(at, p) })
-        let _ = pull(api_url(p, root, "").replace("/player_api.php?", "/xmltv.php?"), Via {}) { bytes =>
+        let links = Shared.with_mutex(hub, { mut s => guide_addresses(cfg, s.catalog, at) })
+        if links.len() == 0 { continue }
+        let _ = pull_unpacked(links[0]) { bytes =>
             if !begun {
                 begun = true
                 if !send_head(fd, "200 OK", "application/xml; charset=utf-8", .None) { return false }

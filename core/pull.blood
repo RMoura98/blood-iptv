@@ -219,5 +219,41 @@ pub fn pull_text(url: str, via: Via, limit: u64) -> str
     }
 }
 
+/// Like `pull`, for a file that may be gzipped, as guides often are.
+pub fn pull_unpacked(url: str, on_bytes: [u8] -> bool) -> Ending needs { Outside } {
+    let unzip = std.compress.gzip.Decoder.with_options(std.compress.gzip.Options { max_out: 8 * 1024 * 1024 * 1024 })
+    let first = std.bytes.Bytes.new()
+    let known = false
+    let zipped = false
+    let bad = false
+    let out: Vec<u8> = []
+    let ending = pull(url, Via {}) { part =>
+        if !known {
+            first.push_bytes(part)
+            if first.len() < 2 { return true }
+            known = true
+            zipped = first.byte(0) == 0x1f && first.byte(1) == 0x8b
+            if !zipped { return on_bytes(first.view_of()) }
+        } else if !zipped { return on_bytes(part) }
+        // What was read to recognise the file is part of it.
+        let input = std.bytes.Bytes.new()
+        if first.len() > 0 { input.push_bytes(first.view_of()); first.clear() } else { input.push_bytes(part) }
+        loop {
+            out.clear()
+            let step = unzip.push_bounded(input.view_of(), 1024 * 1024, mut out) catch { _ => { bad = true; return false } }
+            input.clear()
+            if step.1 == 0 { return true }
+            if !on_bytes(out) { return false }
+        }
+    }
+    if bad { return .Failed("the file is damaged") }
+    if ending is .Done && zipped {
+        let rest: Vec<u8> = []
+        let _ = try unzip.finish(mut rest)
+        if rest.len() > 0 { let _ = on_bytes(rest) }
+    }
+    ending
+}
+
 @derive(Show)
 pub struct PullError { pub reason: str }

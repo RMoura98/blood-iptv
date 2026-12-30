@@ -232,7 +232,7 @@ priv fn serve_film(cfg: Config, hub: Shared<Mutex<State>>, fd: std.os.Fd, a: Ask
         reel = .Some(opened.clone())
     }
     let .Some(m) = reel else { return }
-    if name == "index.m3u8" { reply(fd, "200 OK", "application/vnd.apple.mpegurl", m.playlist(track)); return }
+    if name == "index.m3u8" { reply(fd, "200 OK", "application/vnd.apple.mpegurl", m.playlist(track, "/film/${cfg.username}/${cfg.password}/$id/")); return }
     if name == "init.mp4" {
         let b = m.init(track)
         if send_head(fd, "200 OK", "video/mp4", .Some(b.len())) { std.sys.Net.send(fd, b) ?? () }

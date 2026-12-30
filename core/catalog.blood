@@ -36,6 +36,8 @@ pub struct Account {
     pub loaded: bool
     /// The address that answered, which may be a backup.
     pub root: str
+    /// Where its programme guide is.
+    pub guides: Vec<str> = []
 }
 
 pub struct Catalog {
@@ -286,7 +288,9 @@ priv fn load_m3u(mut c: Catalog, at: u64, p: Provider, home: str) -> Account nee
             },
         }, home)
     }
-    Account { limit: p.max_connections, offset_s: 0, loaded: true, root: "" }
+    let guides = guide_links(text)
+    if guides.len() == 0 && guide_beside(p.url).len() > 0 { guides.push(guide_beside(p.url)) }
+    Account { limit: p.max_connections, offset_s: 0, loaded: true, root: "", guides }
 }
 
 /// Whether `new` may replace `old`: a provider that worked before must have worked again.

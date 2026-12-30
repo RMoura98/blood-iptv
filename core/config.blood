@@ -9,6 +9,8 @@ pub struct Provider {
     pub url: str
     pub username: str = ""
     pub password: str = ""
+    /// Where to find the programme guide, when the provider doesn't say: an XMLTV address.
+    pub guide_url: str = ""
     /// Other addresses for the same account. They stand in when the main one is down.
     pub backup_urls: Vec<str> = []
     /// How many streams the provider allows at once. Xtream accounts report their own limit.

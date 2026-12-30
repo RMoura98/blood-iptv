@@ -1,0 +1,71 @@
+/// Channel logos: fetched a few at a time for the channels on screen, and kept on disk.
+namespace blood_iptv.app
+
+/// Logos are drawn this large, in points, and stored at twice that.
+pub const LOGO_W: f32 = 40.0
+pub const LOGO_H: f32 = 28.0
+priv const PX_W: u32 = 80
+priv const PX_H: u32 = 56
+/// The window can hold about a thousand pictures.
+pub const LOGOS_MAX: u64 = 700
+/// Fetched at the same time; `main` starts this many.
+pub const LOGO_WORKERS: u64 = 4
+
+pub struct Logo { pub url: str, pub pixels: Vec<u8> }
+
+/// Fits a picture into a logo's space, centred, keeping its shape. Empty when it can't be read.
+pub fn fit_logo(file: [u8]) -> Vec<u8> {
+    let caps = image.Caps { max_pixels: 16_000_000 }
+    let src = image.decode(file, caps) catch { _ => return [] }
+    if src.w == 0 || src.h == 0 { return [] }
+    let wide = src.w.to_u64() * PX_H.to_u64() > src.h.to_u64() * PX_W.to_u64()
+    let w = if wide { PX_W } else { std.num.max((src.w.to_u64() * PX_H.to_u64() / src.h.to_u64()).to_u32(), 1) }
+    let h = if wide { std.num.max((src.h.to_u64() * PX_W.to_u64() / src.w.to_u64()).to_u32(), 1) } else { PX_H }
+    let small = image.resize(src, w, h) catch { _ => return [] }
+    let out: Vec<u8> = Vec.filled((PX_W * PX_H * 4).to_u64(), 0)
+    let left = ((PX_W - w) / 2).to_u64()
+    let top = ((PX_H - h) / 2).to_u64()
+    for y in 0..h.to_u64() {
+        for i in 0..w.to_u64() * 4 { out[((top + y) * PX_W.to_u64() + left) * 4 + i] = small.pixels[y * w.to_u64() * 4 + i] }
+    }
+    out
+}
+
+/// Answers each address with its logo, or with nothing when there is none.
+priv fn fetch_logos(post: Shared<Mutex<Desktop>>, asks: std.sync.Channel<str>, dir: str) needs { blood_iptv.Outside } {
+    loop {
+        let url = asks.recv() catch { _ => return }
+        let path = std.path.join(dir, "${blood_iptv.stable_id(url)}-${url.len()}.rgba")
+        let pixels: Vec<u8> = std.sys.Fs.read(path) ?? []
+        if pixels.len() != (PX_W * PX_H * 4).to_u64() {
+            let file = std.bytes.Bytes.new()
+            let ending = blood_iptv.pull(url, blood_iptv.Via {}) { part => file.push_bytes(part); file.len() < 4 * 1024 * 1024 }
+            pixels = if ending is .Done { fit_logo(file.view_of()) } else { [] }
+            if pixels.len() > 0 { std.sys.Fs.write(path, pixels) ?? () }
+        }
+        Shared.with_mutex(post, { mut p => p.logos.push(Logo { url: url.clone(), pixels: pixels.clone() }) })
+    }
+}
+
+/// The next logos to fetch: those of the first channels listed that haven't been asked for.
+pub fn Desk.missing_logos(d: Desk, room: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    if !(d.section is .Tv) || d.wide { return out }
+    for n in 0..std.num.min(d.shown.len(), LIST_MAX) {
+        if out.len() >= room { break }
+        let url = d.rows[d.shown[n]].logo.clone()
+        if url.starts_with("http") && !d.logos.contains(url) && !out.contains(url) { out.push(url) }
+    }
+    out
+}
+
+/// Up to two letters to stand in for a logo.
+pub fn initials(title: str) -> str {
+    let out = ""
+    for w in title.split(" ") {
+        if out.len() >= 2 || w.len() == 0 { continue }
+        let b = w.byte(0)
+        if (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') { out.push(w[0..1]) } else if b >= 'a' && b <= 'z' { out.push(fold(w[0..1])) }
+    }
+    out
+}

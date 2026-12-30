@@ -32,6 +32,12 @@
 2. The app isn't signed by Apple, so macOS blocks it the first time. Run this once: `xattr -dr com.apple.quarantine "Blood IPTV.app"`
 3. Open it, and type in the login your provider gave you.
 
+**Windows app** (Windows 10 or newer, 64-bit)
+
+1. Download `Blood-IPTV-windows.zip` from the [latest release](https://github.com/RMoura98/blood-iptv/releases/latest) and unzip it.
+2. Open `Blood IPTV.exe`. The app isn't signed, so Windows warns the first time: choose **More info**, then **Run anyway**.
+3. Fill in your provider's login, or a playlist link.
+
 **Server**, for a home server, TV or another player (Linux, macOS, Windows)
 
 ```sh
@@ -118,9 +124,9 @@ A provider's `kind` is `xtream` or `m3u` (a web address or a file). `backup_urls
 
 It's early. Not there yet:
 
-- **The app is Mac only.** Windows and Linux have the server.
+- **There is no Linux app yet.** Linux has the server.
 - **Some films.** AVI and other old formats don't play in the app, and neither does an MKV without an index.
-- **HEVC and MPEG-2 channels** may not play in the app, because macOS doesn't accept them this way. Auto tries 4K last for that reason.
+- **HEVC and MPEG-2 channels** may not play in the app, because macOS and Windows don't accept them this way. Auto tries 4K last for that reason.
 - **Encrypted or fragmented-MP4 HLS** channels don't play.
 - **Switching needs a second copy.** With only one, there's nothing to switch to.
 - **The programme guide** comes from the first Xtream provider.

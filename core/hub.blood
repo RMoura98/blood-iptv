@@ -38,6 +38,8 @@ pub struct Live {
     pub ended: bool
     /// When the newest piece arrived, in Unix milliseconds.
     pub fresh_ms: i64
+    /// Where the last playlist handed out ended, in Unix milliseconds.
+    pub told_ms: i64
 }
 
 /// A past programme being played from the provider's archive.
@@ -147,7 +149,7 @@ pub fn State.join(mut s: State, id: u64, peer: u32, now: u64) -> (u64, bool) {
     s.lives.push(Live {
         id, run, segments: [], next_seq: 0, jumps_gone: 0, bytes: 0, clients: 0, seen_ns: now, peer,
         provider: .None, source: "", quality: "", switches: 0, stop: false, trouble: "",
-        replay: s.replays.find_index({ r => r.id == id }) is .Some(_), ended: false, fresh_ms: 0,
+        replay: s.replays.find_index({ r => r.id == id }) is .Some(_), ended: false, fresh_ms: 0, told_ms: 0,
     })
     (run, true)
 }

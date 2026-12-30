@@ -11,6 +11,7 @@ pub struct Desktop {
     /// Goes up when the whole guide has been read again.
     pub guided: u64 = 0
     pub shelved: Vec<Shelved> = []
+    pub logos: Vec<Logo> = []
 }
 
 /// A list the window asked for: movies, series, or a series' episodes.
@@ -26,10 +27,13 @@ priv fn number_of(id: str, provider: u64, from: u64) -> u64 {
     from + provider * 0x10_0000_0000 + (std.num.parse_u64(id) ?? blood_iptv.stable_id(id)) % 0x10_0000_0000
 }
 
+pub fn on_windows() -> bool { std.os.target() is .Windows }
+
 priv const TICK_NS: u64 = 250_000_000
 
 priv fn home() -> str needs { std.sys.Env } {
     if std.sys.Env.var("BLOOD_IPTV_HOME") is .Some(p) { return p.clone() }
+    if on_windows() { return std.path.join(std.sys.Env.var("LOCALAPPDATA") ?? ".", "Blood IPTV") }
     let base = std.sys.Env.var("HOME") ?? "."
     std.path.join(base, ".blood-iptv")
 }
@@ -72,6 +76,10 @@ pub fn main() -> u8 {
 
         let wishes: std.sync.Channel<Wish> = std.sync.Channel.new(0)
         defer std.sync.Channel.release(move wishes)
+        let pictures: std.sync.Channel<str> = std.sync.Channel.new(0)
+        defer std.sync.Channel.release(move pictures)
+        let logo_dir = std.path.join(dir, "logos")
+        std.sys.Fs.make_dir_all(logo_dir) ?? ()
 
         let d = Desk {}
         d.memory = std.json.decode<Memory>(std.sys.Fs.read_text(std.path.join(dir, "memory.json")) ?? "{}") ?? Memory {}
@@ -93,7 +101,11 @@ pub fn main() -> u8 {
             let guide = fork { guide_all(hub, post, asks) }
             let whole = fork { keep_guide(hub, post) }
             let shelves = fork { shelve_all(hub, post, wishes) }
-            window(mut d, hub, post, logins, asks, wishes, blank, base, dir)
+            let art1 = fork { fetch_logos(post, pictures, logo_dir) }
+            let art2 = fork { fetch_logos(post, pictures, logo_dir) }
+            let art3 = fork { fetch_logos(post, pictures, logo_dir) }
+            let art4 = fork { fetch_logos(post, pictures, logo_dir) }
+            window(mut d, hub, post, logins, asks, wishes, pictures, blank, base, dir)
             // Recordings and downloads would otherwise keep the scope open.
             Tv.close()
             let _ = blood_iptv.clear_buffer(blood_iptv.buffer_path(blank))
@@ -103,6 +115,10 @@ pub fn main() -> u8 {
             guide.join_ok()
             whole.join_ok()
             shelves.join_ok()
+            art1.join_ok()
+            art2.join_ok()
+            art3.join_ok()
+            art4.join_ok()
         }
         0
     }
@@ -122,6 +138,7 @@ priv fn fill_form(mut d: Desk, c: blood_iptv.Config) {
     d.address = c.providers[0].url.clone()
     d.username = c.providers[0].username.clone()
     d.password = c.providers[0].password.clone()
+    d.guide_link = c.providers[0].guide_url.clone()
     d.quality = c.quality.clone()
 }
 
@@ -196,7 +213,7 @@ priv fn shelve_all(hub: Shared<Mutex<blood_iptv.State>>, post: Shared<Mutex<Desk
 
 priv fn window(
     mut d: Desk, hub: Shared<Mutex<blood_iptv.State>>, post: Shared<Mutex<Desktop>>,
-    logins: std.sync.Channel<blood_iptv.Config>, asks: std.sync.Channel<u64>, wishes: std.sync.Channel<Wish>,
+    logins: std.sync.Channel<blood_iptv.Config>, asks: std.sync.Channel<u64>, wishes: std.sync.Channel<Wish>, pictures: std.sync.Channel<str>,
     blank: blood_iptv.Config, base: str, dir: str,
 ) needs { blood_iptv.Outside, std.sys.Env, ui.WindowHost, Tv } {
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
@@ -210,6 +227,7 @@ priv fn window(
     let names_due: u64 = 0
     let saved = std.json.encode<Memory>(d.memory)
     let save_due: u64 = 0
+    let fetching_logos: u64 = 0
     // Lets the automatic Mac test start a channel without anyone clicking.
     let autoplay = std.sys.Env.var("BLOOD_IPTV_AUTOPLAY") is .Some(_)
     while r.next(mut d,
@@ -250,6 +268,22 @@ priv fn window(
             }
         }
         take_shelves(mut d, hub, post)
+        let came: Vec<Logo> = Shared.with_mutex(post, { mut p => let all = p.logos.clone(); p.logos = []; all })
+        fetching_logos -= std.num.min(came.len(), fetching_logos)
+        for x in came {
+            if x.pixels.len() == 0 { continue }
+            let _ = r.with_window(ui.app.MAIN, { mut w => d.logos.insert(x.url.clone(), w.upload_image(x.pixels, (LOGO_W * 2.0).to_u64(), (LOGO_H * 2.0).to_u64())) })
+        }
+        if d.logos.len() > LOGOS_MAX && fetching_logos == 0 {
+            // Start again with what is listed now; the disk still has the rest.
+            for url in d.logos.keys() { if d.logos.get_cloned(url) is .Some(id) && !id.is_none() { let _ = r.with_window(ui.app.MAIN, { mut w => w.release_image(id) }) } }
+            d.logos = Map.new()
+        }
+        for url in d.missing_logos(LOGO_WORKERS * 4 - std.num.min(fetching_logos, LOGO_WORKERS * 4)) {
+            d.logos.insert(url.clone(), ui.ImageId.none())
+            fetching_logos += 1
+            let _ = pictures.try_send(url.clone())
+        }
 
         // What is on every channel, twice a minute and as soon as the guide arrives.
         let fresh = Shared.with_mutex(post, { mut p => p.guided })
@@ -291,7 +325,7 @@ priv fn channels_of(hub: Shared<Mutex<blood_iptv.State>>) -> Book {
         let rows: Vec<Row> = []
         for i in 0..s.catalog.stations.len() {
             let x = s.catalog.stations[i].clone()
-            rows.push(Row { id: x.id, title: x.title.clone(), folded: fold(x.title), group: x.group, qualities: x.qualities(), archive: x.archive() is .Some(_) })
+            rows.push(Row { id: x.id, title: x.title.clone(), folded: fold(x.title), group: x.group, qualities: x.qualities(), archive: x.archive() is .Some(_), logo: x.logo.clone() })
         }
         Book { rows: move rows, groups: s.catalog.groups.clone() }
     })
@@ -359,7 +393,7 @@ priv fn play(mut d: Desk, id: u64, asks: std.sync.Channel<u64>, blank: blood_ipt
         Tv.close()
         open(mut d, .Film, id, title, "")
         d.playing = 0
-        d.trouble = "It's ${if ext.len() > 1 { "a ${ext[1..ext.len()]} file" } else { "in an unknown format" }}, which macOS can't play."
+        d.trouble = "It's ${if ext.len() > 1 { "a ${ext[1..ext.len()]} file" } else { "in an unknown format" }}, which can't be played here."
         d.lost = true
         return
     }
@@ -381,6 +415,8 @@ priv fn watch(mut d: Desk, start: i64, hub: Shared<Mutex<blood_iptv.State>>, bla
     open(mut d, .Past, r.id, r.title, "$base/live/${blank.username}/${blank.password}/$id.m3u8")
     d.playing = id
     d.now_on = x.title.clone()
+    // Windows would begin at the newest piece.
+    if on_windows() { d.resume = 0.1 }
 }
 
 /// Brings the window up to date, four times a second.
@@ -402,6 +438,8 @@ priv fn tick(mut d: Desk, hub: Shared<Mutex<blood_iptv.State>>, post: Shared<Mut
         }
         s.touch(d.playing, now)
         let i = s.live(d.playing) ?? return .None
+        // Windows doesn't pass on the stream's clock, but its last playlist ended at a known time.
+        if d.tv.date == 0.0 && d.tv.end > 0.0 && s.lives[i].told_ms > 0 { d.tv.date = s.lives[i].told_ms.to_f64() / 1000.0 - (d.tv.end - d.tv.pos) }
         let late: Option<i64> = if d.kind is .Live && d.tv.date > 0.0 { s.delay(d.playing, (d.tv.date * 1000.0).to_i64(), wall_ms) } else { .None }
         .Some((s.lives[i].quality.clone(), s.lives[i].switches, s.lives[i].trouble.clone(), late))
     })
@@ -452,6 +490,7 @@ priv fn act(
             .Address => d.address = text.clone()
             .Username => d.username = text.clone()
             .Password => d.password = text.clone()
+            .Guide => d.guide_link = text.clone()
         }
         .SwapKind => { d.by_link = !d.by_link; d.problem = "" }
         .Connect => {
@@ -460,6 +499,7 @@ priv fn act(
             c.providers = [blood_iptv.Provider {
                 name: "My provider", kind: if d.by_link { "m3u" } else { "xtream" }, url: d.address.trim().clone()
                 username: if d.by_link { "" } else { d.username.trim().clone() }, password: if d.by_link { "" } else { d.password.trim().clone() }
+                guide_url: if d.by_link { d.guide_link.trim().clone() } else { "" }
             }]
             if d.address.trim().len() == 0 { d.problem = if d.by_link { "Paste the playlist link first." } else { "Fill in the server address first." } }
             else if c.problem() is .Some(why) { d.problem = "Check this: $why." }

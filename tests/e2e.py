@@ -97,6 +97,10 @@ try:
     x=[socket.create_connection(("127.0.0.1",PB)) for _ in range(20)];ok("idle connections don't block others",get(f"{B}/")[0]==200);[y.close() for y in x]
     ok("still running",by.poll() is None)
     if os.path.exists(f"/proc/{by.pid}/status"):print("memory",re.search(r"VmRSS:\s+(.*)",open(f"/proc/{by.pid}/status").read())[1])
+    # A playlist on its own, with a gzipped guide.
+    json.dump({"port":PB+1,"username":"home","password":"tv","buffer_dir":W+"/two","providers":[{"kind":"m3u","url":f"http://127.0.0.1:{P2}/list.m3u"}]},open(f"{W}/d.json","w"));os.mkdir(W+"/two")
+    two=subprocess.Popen([BIN,f"{W}/d.json"],stderr=subprocess.DEVNULL);procs.append(two)
+    ok("a playlist's zipped guide is unpacked",until(lambda:not socket.socket().connect_ex(("127.0.0.1",PB+1))) and get(f"http://127.0.0.1:{PB+1}/xmltv.php?{A}")[1].count(b"From the guide")==80);two.kill()
     ok("passwords stay out of the log","pw" not in open(f"{W}/log").read())
     # Films
     api=lambda a:json.loads(get(f"{B}/player_api.php?{A}&action={a}")[1])
@@ -108,6 +112,7 @@ try:
     ok("and its sound",n>1800 and abs(len(x[0])-len(y[0]))<=2 and len(set(x[0])&set(y[0]))>len(set(y[0]))*.95 and not x[1],f"{len(x[0])}/{len(y[0])} {x[1][:200]}")
     x=frames(f"{F}/503.mkv.m3u8","0:a");y=frames(f"{W}/f3.mkv","0:a:0")
     ok("Dolby sound too",len(y[0])>1000 and abs(len(x[0])-len(y[0]))<=2 and not x[1],f"{len(x[0])}/{len(y[0])} {x[1][:200]}")
+    ok("a film's pieces are spelled out in full, for Windows",b"\n/film/home/tv/" in get(f"{F}/501.mkv.m3u8")[1])
     u=urllib.request.urlopen(f"{F}/501.mkv.m3u8").url.rsplit("/",1)[0];open(f"{W}/late.mp4","wb").write(get(f"{u}/init.mp4?a=0")[1]+get(f"{u}/4.m4s?a=0")[1])
     x=frames(f"{W}/late.mp4","0:v");y=frames(f"{W}/f1.mkv","0:v")[0];ok("skipping ahead lands on the right frames",len(x[0])>90 and x[0]==y[4*144:4*144+len(x[0])] and not x[1],f"{len(x[0])} frames {x[1][:200]}")
     b=get(f"{F}/502.mp4")[1];ok("an MP4 arrives byte for byte",b==open(f"{W}/f2.mp4","rb").read(),f"{len(b)} bytes")

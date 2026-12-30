@@ -1,0 +1,308 @@
+// The video half of the Windows app. Windows' own player draws into a layer of the window that
+// sits under Blood's transparent interface layer, so controls can float over the picture.
+// Every function here is called on the main thread; only Ears is called from the player's own.
+#ifndef UNICODE
+#define UNICODE
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <commctrl.h>
+#include <d3d11.h>
+#include <d3d10.h>
+#include <dcomp.h>
+#include <dxgi1_3.h>
+#include <mfapi.h>
+#include <mfmediaengine.h>
+#include <oleauto.h>
+#include <math.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+
+struct TvState {
+    double pos, start, end; // seconds, on the stream's own clock
+    double idle;            // seconds since the mouse last moved
+    double date;            // the player doesn't say, so the app works it out
+    int32_t playing, waiting, failed, ready, visible;
+};
+
+// Listens to one player. The player may still be talking after it has been replaced.
+class Ears final : public IMFMediaEngineNotify {
+    volatile LONG refs = 1;
+public:
+    volatile LONG first = 0, waiting = 0;
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void **out) override {
+        if (id == __uuidof(IUnknown) || id == __uuidof(IMFMediaEngineNotify)) { *out = this; AddRef(); return S_OK; }
+        *out = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return (ULONG)InterlockedIncrement(&refs); }
+    ULONG STDMETHODCALLTYPE Release() override {
+        LONG n = InterlockedDecrement(&refs);
+        if (n == 0) delete this;
+        return (ULONG)n;
+    }
+    HRESULT STDMETHODCALLTYPE EventNotify(DWORD event, DWORD_PTR, DWORD) override {
+        if (event == MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY) InterlockedExchange(&first, 1);
+        if (event == MF_MEDIA_ENGINE_EVENT_WAITING) InterlockedExchange(&waiting, 1);
+        if (event == MF_MEDIA_ENGINE_EVENT_PLAYING) InterlockedExchange(&waiting, 0);
+        return S_OK;
+    }
+};
+
+template <class T> static void drop(T *&p) { if (p) { p->Release(); p = nullptr; } }
+
+static HWND window;
+static ID3D11Device *gpu;
+static IMFDXGIDeviceManager *manager;
+static IMFMediaEngineClassFactory *factory;
+static IDCompositionDevice *comp;
+static IDCompositionTarget *target;
+static IDCompositionVisual *root, *back, *screen;
+static IDXGISwapChain1 *black;
+static IMFMediaEngine *engine;
+static IMFMediaEngineEx *engine_ex;
+static Ears *ears;
+static double in_l, in_t, in_r, in_b;
+static RECT placed;
+static bool muted, told, broken;
+static POINT mouse;
+static ULONGLONG moved;
+
+static bool ok(HRESULT hr, const char *what) {
+    if (SUCCEEDED(hr)) return true;
+    fprintf(stderr, "video: %s failed, %08lx\n", what, (unsigned long)hr);
+    fflush(stderr);
+    return false;
+}
+
+static double scale(void) { UINT d = GetDpiForWindow(window); return d ? d / 96.0 : 1.0; }
+
+static LRESULT CALLBACK smallest(HWND h, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR) {
+    LRESULT r = DefSubclassProc(h, msg, w, l);
+    if (msg == WM_GETMINMAXINFO && l) {
+        MINMAXINFO *m = (MINMAXINFO *)l;
+        LONG x = (LONG)(860 * scale()), y = (LONG)(540 * scale());
+        if (m->ptMinTrackSize.x < x) m->ptMinTrackSize.x = x;
+        if (m->ptMinTrackSize.y < y) m->ptMinTrackSize.y = y;
+    }
+    return r;
+}
+
+static BOOL CALLBACK pick(HWND h, LPARAM out) {
+    RECT r;
+    if (!IsWindowVisible(h) || GetWindow(h, GW_OWNER) || !GetClientRect(h, &r) || r.right < 200 || r.bottom < 200) return TRUE;
+    *(HWND *)out = h;
+    return FALSE;
+}
+
+// A black sheet behind the picture, for the bars beside it.
+static bool make_black(void) {
+    IDXGIDevice *dx = nullptr;
+    IDXGIAdapter *card = nullptr;
+    IDXGIFactory2 *maker = nullptr;
+    DXGI_SWAP_CHAIN_DESC1 d = {};
+    d.Width = d.Height = 16;
+    d.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    d.SampleDesc.Count = 1;
+    d.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    d.BufferCount = 2;
+    d.Scaling = DXGI_SCALING_STRETCH;
+    d.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+    d.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+    bool good = ok(gpu->QueryInterface(__uuidof(IDXGIDevice), (void **)&dx), "graphics device") && ok(dx->GetAdapter(&card), "graphics card") &&
+                ok(card->GetParent(__uuidof(IDXGIFactory2), (void **)&maker), "graphics factory") && ok(maker->CreateSwapChainForComposition(gpu, &d, nullptr, &black), "backdrop");
+    if (good) {
+        ID3D11Texture2D *t = nullptr;
+        ID3D11RenderTargetView *v = nullptr;
+        ID3D11DeviceContext *c = nullptr;
+        gpu->GetImmediateContext(&c);
+        if (SUCCEEDED(black->GetBuffer(0, __uuidof(ID3D11Texture2D), (void **)&t)) && SUCCEEDED(gpu->CreateRenderTargetView(t, nullptr, &v))) {
+            const float none[4] = { 0, 0, 0, 1 };
+            c->ClearRenderTargetView(v, none);
+        }
+        black->Present(0, 0);
+        drop(v); drop(t); drop(c);
+    }
+    drop(maker); drop(card); drop(dx);
+    return good;
+}
+
+static bool make_player_parts(void) {
+    HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (FAILED(co) && co != RPC_E_CHANGED_MODE && !ok(co, "COM")) return false;
+    if (!ok(MFStartup(MF_VERSION, MFSTARTUP_FULL), "Media Foundation")) return false;
+    UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+    HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags | D3D11_CREATE_DEVICE_VIDEO_SUPPORT, nullptr, 0, D3D11_SDK_VERSION, &gpu, nullptr, nullptr);
+    if (FAILED(hr)) hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, nullptr, 0, D3D11_SDK_VERSION, &gpu, nullptr, nullptr);
+    if (FAILED(hr)) hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags, nullptr, 0, D3D11_SDK_VERSION, &gpu, nullptr, nullptr);
+    if (!ok(hr, "graphics")) return false;
+    ID3D10Multithread *many = nullptr;
+    if (SUCCEEDED(gpu->QueryInterface(__uuidof(ID3D10Multithread), (void **)&many))) { many->SetMultithreadProtected(TRUE); many->Release(); }
+    UINT token = 0;
+    if (!ok(MFCreateDXGIDeviceManager(&token, &manager), "device manager") || !ok(manager->ResetDevice(gpu, token), "device manager")) return false;
+    if (!ok(CoCreateInstance(CLSID_MFMediaEngineClassFactory, nullptr, CLSCTX_INPROC_SERVER, __uuidof(IMFMediaEngineClassFactory), (void **)&factory), "player factory")) return false;
+    IDXGIDevice *dx = nullptr;
+    gpu->QueryInterface(__uuidof(IDXGIDevice), (void **)&dx);
+    hr = DCompositionCreateDevice(dx, __uuidof(IDCompositionDevice), (void **)&comp);
+    drop(dx);
+    // `FALSE`: under the interface, which Blood draws in the window's top layer.
+    if (!ok(hr, "layers") || !ok(comp->CreateTargetForHwnd(window, FALSE, &target), "video layer")) return false;
+    if (!ok(comp->CreateVisual(&root), "layer") || !ok(comp->CreateVisual(&back), "layer") || !make_black()) return false;
+    back->SetContent(black);
+    back->SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+    root->AddVisual(back, FALSE, nullptr);
+    comp->Commit();
+    return true;
+}
+
+// Fits the picture into the room the interface leaves, keeping its shape.
+static void place(void) {
+    if (!engine || !screen) return;
+    RECT c;
+    if (!GetClientRect(window, &c)) return;
+    double s = scale();
+    double x = in_l * s, y = in_t * s, w = fmax(1, c.right - (in_l + in_r) * s), h = fmax(1, c.bottom - (in_t + in_b) * s);
+    DWORD ax = 0, ay = 0, nx = 0, ny = 0;
+    double pw = w, ph = h;
+    if (SUCCEEDED(engine->GetNativeVideoSize(&nx, &ny)) && nx && ny) {
+        double shape = (double)nx / ny;
+        if (SUCCEEDED(engine->GetVideoAspectRatio(&ax, &ay)) && ax && ay) shape = (double)ax / ay;
+        if (w / h > shape) pw = h * shape; else ph = w / shape;
+    }
+    RECT want = { (LONG)(x + (w - pw) / 2), (LONG)(y + (h - ph) / 2), 0, 0 };
+    want.right = want.left + (LONG)lround(pw);
+    want.bottom = want.top + (LONG)lround(ph);
+    back->SetOffsetX((float)x);
+    back->SetOffsetY((float)y);
+    D2D_MATRIX_3X2_F m = {};
+    m._11 = (float)(w / 16);
+    m._22 = (float)(h / 16);
+    back->SetTransform(m);
+    screen->SetOffsetX((float)want.left);
+    screen->SetOffsetY((float)want.top);
+    if (engine_ex && !EqualRect(&want, &placed)) {
+        RECT size = { 0, 0, want.right - want.left, want.bottom - want.top };
+        MFARGB none = { 0, 0, 0, 255 };
+        if (SUCCEEDED(engine_ex->UpdateVideoStream(nullptr, &size, &none)) && nx) placed = want;
+    }
+    // The player puts its picture in the layer from another thread; this makes it show.
+    comp->Commit();
+}
+
+static void stop(void) {
+    if (target) target->SetRoot(nullptr);
+    if (root && screen) root->RemoveVisual(screen);
+    if (engine) engine->Shutdown();
+    drop(engine_ex);
+    drop(engine);
+    drop(ears);
+    drop(screen);
+    if (comp) comp->Commit();
+    SetThreadExecutionState(ES_CONTINUOUS);
+}
+
+extern "C" {
+
+int32_t tv_attach(void) {
+    if (window) return 1;
+    HWND found = nullptr;
+    EnumThreadWindows(GetCurrentThreadId(), pick, (LPARAM)&found);
+    if (!found) return 0;
+    window = found;
+    SetWindowSubclass(window, smallest, 1, 0);
+    broken = !make_player_parts();
+    return 1;
+}
+
+void tv_inset(double l, double t, double r, double b) {
+    in_l = l; in_t = t; in_r = r; in_b = b;
+    if (window) place();
+}
+
+void tv_open(const uint8_t *url, size_t n) {
+    if (!window || broken) return;
+    stop();
+    told = false;
+    SetRectEmpty(&placed);
+    ears = new Ears();
+    IMFAttributes *a = nullptr;
+    if (!ok(comp->CreateVisual(&screen), "layer") || !ok(MFCreateAttributes(&a, 4), "player settings")) return;
+    a->SetUnknown(MF_MEDIA_ENGINE_CALLBACK, ears);
+    a->SetUnknown(MF_MEDIA_ENGINE_DXGI_MANAGER, manager);
+    a->SetUnknown(MF_MEDIA_ENGINE_PLAYBACK_VISUAL, screen);
+    a->SetUINT32(MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM);
+    HRESULT hr = factory->CreateInstance(0, a, &engine);
+    a->Release();
+    if (!ok(hr, "player")) return;
+    engine->QueryInterface(__uuidof(IMFMediaEngineEx), (void **)&engine_ex);
+    int wide = MultiByteToWideChar(CP_UTF8, 0, (const char *)url, (int)n, nullptr, 0);
+    BSTR address = SysAllocStringLen(nullptr, (UINT)wide);
+    if (!address) return;
+    MultiByteToWideChar(CP_UTF8, 0, (const char *)url, (int)n, address, wide);
+    root->AddVisual(screen, TRUE, back);
+    target->SetRoot(root);
+    engine->SetMuted(muted);
+    engine->SetAutoPlay(TRUE);
+    ok(engine->SetSource(address), "opening");
+    SysFreeString(address);
+    engine->Play();
+    place();
+}
+
+void tv_close(void) { if (window) stop(); }
+void tv_breathe(void) {} // Blood's own loop already delivers the window's messages.
+void tv_play(int32_t on) { if (engine) { if (on) engine->Play(); else engine->Pause(); } }
+void tv_mute(int32_t on) { muted = on != 0; if (engine) engine->SetMuted(muted); }
+
+void tv_seek(double at) {
+    if (engine_ex) engine_ex->SetCurrentTimeEx(at, MF_MEDIA_ENGINE_SEEK_MODE_APPROXIMATE);
+}
+
+void tv_state(TvState *out) {
+    *out = TvState();
+    POINT p;
+    if (GetCursorPos(&p) && (p.x != mouse.x || p.y != mouse.y)) { mouse = p; moved = GetTickCount64(); }
+    out->idle = (GetTickCount64() - moved) / 1000.0;
+    if (broken) out->failed = 1;
+    if (!engine) return;
+    place();
+    out->pos = engine->GetCurrentTime();
+    IMFMediaTimeRange *r = nullptr;
+    if (SUCCEEDED(engine->GetSeekable(&r)) && r) {
+        DWORD n = r->GetLength();
+        if (n) { r->GetStart(0, &out->start); r->GetEnd(n - 1, &out->end); }
+        r->Release();
+    }
+    if (!isfinite(out->end)) out->end = out->pos;
+    out->ready = engine->GetReadyState() >= MF_MEDIA_ENGINE_READY_HAVE_CURRENT_DATA;
+    out->visible = ears->first != 0;
+    out->waiting = ears->waiting != 0;
+    out->playing = !engine->IsPaused() && !engine->IsEnded();
+    IMFMediaError *e = nullptr;
+    if (SUCCEEDED(engine->GetError(&e)) && e) {
+        out->failed = 1;
+        if (!told) {
+            told = true;
+            fprintf(stderr, "player: error %u %08lx\n", (unsigned)e->GetErrorCode(), (unsigned long)e->GetExtendedErrorCode());
+            fflush(stderr);
+        }
+        e->Release();
+    }
+    // Keep the screen awake while something is on it.
+    SetThreadExecutionState(out->playing ? ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED : ES_CONTINUOUS);
+}
+
+// This computer's time zone at a moment, in seconds ahead of UTC.
+int32_t tv_zone(double at) {
+    ULONGLONG n = (ULONGLONG)((at + 11644473600.0) * 1e7);
+    FILETIME f = { (DWORD)n, (DWORD)(n >> 32) }, g;
+    SYSTEMTIME utc, here;
+    if (!FileTimeToSystemTime(&f, &utc) || !SystemTimeToTzSpecificLocalTime(nullptr, &utc, &here) || !SystemTimeToFileTime(&here, &g)) return 0;
+    LONGLONG local = (LONGLONG)(((ULONGLONG)g.dwHighDateTime << 32) | g.dwLowDateTime);
+    return (int32_t)lround((double)(local - (LONGLONG)n) / 1e7);
+}
+
+}

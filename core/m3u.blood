@@ -100,6 +100,24 @@ priv fn display_name(line: str) -> str {
     ""
 }
 
+/// The guides a playlist names in its first line.
+pub fn guide_links(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let head = text[0..text.find("\n") ?? text.len()].clone()
+    if !head.contains("#EXTM3U") { return out }
+    for key in ["url-tvg", "x-tvg-url", "tvg-url"] {
+        // ` url-tvg=` also ends `x-url-tvg=`; the space keeps them apart.
+        for one in attribute(head, " $key").split(",") {
+            let link = one.trim().clone()
+            if link.starts_with("http") && !out.contains(link) { out.push(link) }
+        }
+    }
+    out
+}
+
+/// Playlist links of Xtream servers have a guide at a matching address.
+pub fn guide_beside(url: str) -> str { if url.contains("/get.php?") { url.replace("/get.php?", "/xmltv.php?") } else { "" } }
+
 pub fn parse_m3u(text: str) -> Vec<M3uEntry> {
     let out: Vec<M3uEntry> = []
     let info = ""
