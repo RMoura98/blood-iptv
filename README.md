@@ -22,7 +22,12 @@
   <a href="#good-to-know">Good to know</a>
 </p>
 
-![The app: the guide on the left, the picture on the right, with the delay and quality below](docs/assets/app.png)
+![Watching a match: channels with logos and what's on now on the left, the picture on the right with its controls](docs/assets/app.png)
+
+| | |
+| --- | --- |
+| ![The guide of one channel, next to the picture](docs/assets/guide.png) **The guide**, with programmes you can record or watch from the start | ![The gear menu with Auto, Full HD, HD and SD](docs/assets/quality.png) **One row per channel.** The quality is in the gear menu |
+| ![A film playing, with the list of films](docs/assets/film.png) **Movies and series**, which pick up where you left off | ![Settings: providers, quality, rewind length and updates](docs/assets/settings.png) **Settings**, with several providers and how far back you can go |
 
 ## Quickstart
 

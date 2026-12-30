@@ -42,7 +42,10 @@ def fetch(t,first=0,n=99):
 open(f"{W}/fake.py","w").write(open(f"{HERE}/fake_provider.py").read().replace('"max_connections":"1"','"max_connections":"9"').replace("size/300","size/75").replace("sum(open_n.values())>=1","False"))
 fake=S.Popen([sys.executable,f"{W}/fake.py",str(P)]);fake2=S.Popen([sys.executable,f"{W}/fake.py",str(P+1),"smooth"])
 json.dump({"port":Q,"username":"home","password":"tv","country":"PT","buffer_dir":W,"providers":[{"url":f"http://127.0.0.1:{p}","username":"bob","password":"pw"} for p in(P,P+1)]},open(f"{W}/c.json","w"))
-time.sleep(1);by=S.Popen([BIN,f"{W}/c.json"],stderr=open(f"{W}/log","w"))
+# The server stops when no provider answers at its start.
+for p in(P,P+1):
+    while socket.socket().connect_ex(("127.0.0.1",p)):time.sleep(.2)
+by=S.Popen([BIN,f"{W}/c.json"],stderr=open(f"{W}/log","w"))
 try:
     while socket.socket().connect_ex(("127.0.0.1",Q)):time.sleep(.2)
     ch={c["name"]:c["stream_id"] for c in json.loads(get("/player_api.php?username=home&password=tv&action=get_live_streams")[1])}

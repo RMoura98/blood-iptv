@@ -794,7 +794,8 @@ priv fn act(
         .Zap(by) => if d.section is .Tv || d.series.len() > 0 { if d.neighbour(by) is .Some(id) { play(mut d, id, asks, blank, base) } }
         .Toggle => toggle(mut d)
         .Tap => {
-            if d.tapped > 0 { d.tapped = 0; d.wide = !d.wide; cmds.fullscreen() } else { d.tapped = std.sys.Clock.now() }
+            // A click beside the open menu only closes it.
+            if d.choosing { d.choosing = false } else if d.tapped > 0 { d.tapped = 0; d.wide = !d.wide; cmds.fullscreen() } else { d.tapped = std.sys.Clock.now() }
         }
         .Skip(by) => jump(mut d, d.tv.pos + by.to_f64())
         .Seek(part) => jump(mut d, d.tv.start + (d.tv.end - d.tv.start) * part.to_f64())
@@ -823,7 +824,7 @@ priv fn act(
         .Moved => d.moved_at = std.sys.Clock.now()
         .Fold => if d.guide { d.guide = false } else { d.memory.folded = !d.memory.folded }
         .Wide => { d.wide = !d.wide; cmds.fullscreen() }
-        .Narrow => if d.wide { d.wide = false; cmds.fullscreen() }
+        .Narrow => if d.choosing { d.choosing = false } else if d.wide { d.wide = false; cmds.fullscreen() }
     }
 }
 

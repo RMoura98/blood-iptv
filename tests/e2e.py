@@ -70,7 +70,7 @@ json.dump({"port":PB,"username":"home","password":"tv","country":"PT","buffer_di
  {"name":"Down","url":"http://127.0.0.1:9","username":"x","password":"y"},
  {"name":"List","kind":"m3u","url":f"http://127.0.0.1:{P2}/list.m3u"},
  {"name":"Locks","kind":"m3u","url":f"http://127.0.0.1:{P2}/locked.m3u"}]},open(f"{W}/c.json","w"))
-time.sleep(1);by=subprocess.Popen([BIN,f"{W}/c.json"],stderr=open(f"{W}/log","w"))
+until(lambda:not any(socket.socket().connect_ex(("127.0.0.1",p)) for p in(P1,P2)));by=subprocess.Popen([BIN,f"{W}/c.json"],stderr=open(f"{W}/log","w"))
 try:
     ok("starts even with a provider down",until(lambda:not socket.socket().connect_ex(("127.0.0.1",PB)),30))
     ch={c["name"]:c["stream_id"] for c in json.loads(get(f"{B}/player_api.php?{A}&action=get_live_streams")[1])}
@@ -201,7 +201,9 @@ try:
     running=lambda:[l for l in subprocess.run(["ps","-axww","-o","args"],capture_output=True,text=True).stdout.splitlines() if re.match(r"(\S*/)?curl .*--speed-limit",l)]
     P4=19004;C4=PB+4;sh("openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","2","-subj","/CN=localhost","-addext","subjectAltName=IP:127.0.0.1","-keyout",f"{W}/key.pem","-out",f"{W}/cert.pem","-batch")
     procs.append(subprocess.Popen([sys.executable,f"{W}/fake.py",str(P4),"tls"]));os.mkdir(W+"/five")
-    json.dump({"port":C4,"username":"home","password":"tv","country":"PT","buffer_dir":W+"/five","providers":[{"url":f"https://127.0.0.1:{P4}","username":"bob","password":"pw"}]},open(f"{W}/f.json","w"));time.sleep(1)
+    json.dump({"port":C4,"username":"home","password":"tv","country":"PT","buffer_dir":W+"/five","providers":[{"url":f"https://127.0.0.1:{P4}","username":"bob","password":"pw"}]},open(f"{W}/f.json","w"))
+    # The server stops when no provider answers at its start, and a busy machine needs a while to start the pretend one.
+    ok("the pretend https provider is up",until(lambda:not socket.socket().connect_ex(("127.0.0.1",P4))))
     def secure(**env):
         p=subprocess.Popen([BIN,f"{W}/f.json"],stderr=open(f"{W}/log4","w"),env={**os.environ,**env});procs.append(p);return p
     names=lambda:[c["name"] for c in json.loads(get(f"http://127.0.0.1:{C4}/player_api.php?{A}&action=get_live_streams")[1])]
