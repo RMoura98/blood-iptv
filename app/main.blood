@@ -245,6 +245,10 @@ priv fn window(
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
     r.set_idle_wait_ms(100)
+    // Formats the system player can't show: HEVC, MPEG-1 and MPEG-2.
+    let blind: Vec<u64> = []
+    for kind in [0x24u64, 0x01u64, 0x02u64] { if Tv.plays(kind.to_i32()) == 0 { blind.push(kind) } }
+    Shared.with_mutex(hub, { mut s => s.blind = blind.clone() })
     let due: u64 = 0
     let drawn: u64 = 0
     let tried: u64 = 0
@@ -452,7 +456,7 @@ priv fn play(mut d: Desk, id: u64, asks: std.sync.Channel<u64>, blank: blood_ipt
     if d.books[0].rows.find_index({ x => x.id == id }) is .Some(i) {
         let r = d.books[0].rows[i].clone()
         if !(d.channel() is .Some(c) && c.id == id) { d.shows = []; d.now_on = "" }
-        open(mut d, .Live, id, r.title, "$base/live/$login/$id.m3u8${if on_windows() { "?as=windows" } else { "" }}")
+        open(mut d, .Live, id, r.title, "$base/live/$login/$id.m3u8${if on_windows() { "?as=windows" } else { "?as=mac" }}")
         d.playing = id
         d.qualities = r.qualities.clone()
         d.memory.channel = id
@@ -496,7 +500,7 @@ priv fn watch(mut d: Desk, start: i64, hub: Shared<Mutex<blood_iptv.State>>, bla
     let x = d.show_at(start) ?? return
     let stop = std.num.min(x.stop, d.clock)
     let id = Shared.with_mutex(hub, { mut s => s.replay(r.id, x.title, x.start, stop, d.clock) }) ?? return
-    open(mut d, .Past, r.id, r.title, "$base/live/${blank.username}/${blank.password}/$id.m3u8${if on_windows() { "?as=windows" } else { "" }}")
+    open(mut d, .Past, r.id, r.title, "$base/live/${blank.username}/${blank.password}/$id.m3u8${if on_windows() { "?as=windows" } else { "?as=mac" }}")
     d.playing = id
     d.now_on = x.title.clone()
 }
@@ -510,14 +514,14 @@ priv fn tick(mut d: Desk, hub: Shared<Mutex<blood_iptv.State>>, post: Shared<Mut
     let .Some(id) = d.current else { return }
 
     let wall_ms = std.sys.Clock.wall().ns / 1_000_000
-    let live: Option<(str, u64, str, Option<i64>)> = Shared.with_mutex(hub, { mut s =>
+    let live: Option<(str, u64, str, Option<i64>, bool)> = Shared.with_mutex(hub, { mut s =>
         if d.kind is .Film {
             // The newest film is the one on screen. A recording needs no download.
             if d.current is .Some(c) && c >= TAPES { return .None }
             if s.films.len() == 0 || d.url.len() == 0 { return .None }
             let n = s.films.len() - 1
             s.films[n].seen_ns = now
-            return .Some(("", 0, s.films[n].trouble.clone(), .None))
+            return .Some(("", 0, s.films[n].trouble.clone(), .None, false))
         }
         s.touch(d.playing, now)
         let i = s.live(d.playing) ?? return .None
@@ -526,7 +530,7 @@ priv fn tick(mut d: Desk, hub: Shared<Mutex<blood_iptv.State>>, post: Shared<Mut
         // Windows doesn't pass on the stream's clock, but its last playlist ended at a known time.
         if d.tv.date == 0.0 && d.tv.end > 0.0 && s.lives[i].told_ms > 0 { d.tv.date = s.lives[i].told_ms.to_f64() / 1000.0 - (d.tv.end - d.tv.pos) }
         let late: Option<i64> = if d.kind is .Live && d.tv.date > 0.0 { s.delay(d.playing, (d.tv.date * 1000.0).to_i64(), wall_ms) } else { .None }
-        .Some((s.lives[i].quality.clone(), s.lives[i].switches, s.lives[i].trouble.clone(), late))
+        .Some((s.lives[i].quality.clone(), s.lives[i].switches, s.lives[i].trouble.clone(), late, s.lives[i].refused && s.lives[i].segments.len() == 0))
     })
     if live is .Some(l) {
         d.trouble = l.2.clone()
@@ -537,6 +541,7 @@ priv fn tick(mut d: Desk, hub: Shared<Mutex<blood_iptv.State>>, post: Shared<Mut
             d.toast_until = now + 6 * blood_iptv.SECOND_NS
         }
         d.switches = l.1
+        if l.4 { d.lost = true }
     }
 
     // The player gives up for good after an error, so give it a fresh start.

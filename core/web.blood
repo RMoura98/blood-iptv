@@ -174,7 +174,7 @@ pub fn serve_client(cfg: Config, hub: Shared<Mutex<State>>, starts: std.sync.Cha
         let id = digits(p[3]) ?? { not_found(fd); return }
         let run = digits(p[4]) ?? { not_found(fd); return }
         let seq = digits(stem(p[5])) ?? { not_found(fd); return }
-        piece(cfg, hub, fd, peer, id, run, seq)
+        piece(cfg, hub, fd, peer, id, run, seq, p[5])
         return
     }
     // /live/USER/PASS/ID.ts, or the same without /live
@@ -183,7 +183,7 @@ pub fn serve_client(cfg: Config, hub: Shared<Mutex<State>>, starts: std.sync.Cha
         if !allowed(cfg, hub, peer, p[skip], p[skip + 1]) { reply(fd, "403 Forbidden", "text/plain", ""); return }
         let file = p[skip + 2].clone()
         let id = digits(stem(file)) ?? { not_found(fd); return }
-        if file.ends_with(".m3u8") { hls(cfg, hub, starts, fd, peer, id, param(a, "as") == "windows") }
+        if file.ends_with(".m3u8") { hls(cfg, hub, starts, fd, peer, id, param(a, "as") == "windows", param(a, "as").len() > 0) }
         else { stream(cfg, hub, starts, fd, peer, id, std.num.min(digits(param(a, "ago")) ?? 0, 1_000_000)) }
         return
     }
@@ -201,7 +201,10 @@ priv fn open_channel(hub: Shared<Mutex<State>>, starts: std.sync.Channel<(u64, u
         let got: Option<(u64, bool, bool)> = Shared.with_mutex(hub, { mut s =>
             if !s.knows(id) { return .None }
             let j = s.join(id, peer, now)
-            let ready = if s.running(id, j.0) is .Some(i) { s.lives[i].segments.len() > 0 } else { false }
+            let ready = if s.running(id, j.0) is .Some(i) {
+                if s.lives[i].refused && s.lives[i].segments.len() == 0 { return .None }
+                s.lives[i].segments.len() > 0
+            } else { false }
             .Some((j.0, j.1, ready))
         })
         let .Some(g) = got else { return .None }
@@ -216,7 +219,7 @@ priv fn unavailable(fd: std.os.Fd) needs { Outside } {
     reply(fd, "503 Service Unavailable", "text/plain", "No copy of this channel is working right now\n")
 }
 
-priv fn hls(cfg: Config, hub: Shared<Mutex<State>>, starts: std.sync.Channel<(u64, u64)>, fd: std.os.Fd, peer: u32, id: u64, windows: bool) needs { Outside } {
+priv fn hls(cfg: Config, hub: Shared<Mutex<State>>, starts: std.sync.Channel<(u64, u64)>, fd: std.os.Fd, peer: u32, id: u64, windows: bool, wrap: bool) needs { Outside } {
     let run = open_channel(hub, starts, id, peer) ?? { unavailable(fd); return }
     let prefix = "/live/${cfg.username}/${cfg.password}/$id"
     let text = Shared.with_mutex(hub, { mut s =>
@@ -225,18 +228,43 @@ priv fn hls(cfg: Config, hub: Shared<Mutex<State>>, starts: std.sync.Channel<(u6
         if n > 0 { s.lives[i].told_ms = s.lives[i].segments[n - 1].at_ms + s.lives[i].segments[n - 1].duration_ms.to_i64() }
         s.lives[i].told_long = 0
         for k in 0..n { s.lives[i].told_long += s.lives[i].segments[k].duration_ms }
-        playlist(s.lives[i], prefix, windows)
+        playlist(s.lives[i], prefix, windows, wrap)
     })
     if text.len() == 0 { unavailable(fd); return }
     reply(fd, "200 OK", "application/vnd.apple.mpegurl", text)
 }
 
-priv fn piece(cfg: Config, hub: Shared<Mutex<State>>, fd: std.os.Fd, peer: u32, id: u64, run: u64, seq: u64) needs { Outside } {
+priv fn piece(cfg: Config, hub: Shared<Mutex<State>>, fd: std.os.Fd, peer: u32, id: u64, run: u64, seq: u64, name: str) needs { Outside } {
     let now = std.sys.Clock.now()
     Shared.with_mutex(hub, { mut s =>
         if s.running(id, run) is .Some(i) { s.lives[i].seen_ns = now; s.lives[i].peer = peer }
     })
+    // `K.mp4`: what a player needs before HEVC pieces.
+    if name.ends_with(".mp4") {
+        let head: Vec<u8> = Shared.with_mutex(hub, { mut s =>
+            let i = s.running(id, run) ?? return []
+            if seq == 0 { return [] }
+            s.lives[i].heads.get_cloned(seq - 1) ?? []
+        })
+        if head.len() == 0 { not_found(fd); return }
+        if send_head(fd, "200 OK", "video/mp4", .Some(head.len())) { std.sys.Net.send(fd, head) ?? () }
+        return
+    }
     let bytes = std.sys.Fs.read(std.path.join(buffer_path(cfg), piece_name(id, run, seq))) catch { _ => { not_found(fd); return } }
+    if name.ends_with(".m4s") {
+        // Whether it follows on from the piece before, and how often the clock had wrapped.
+        let how: (bool, u64) = Shared.with_mutex(hub, { mut s =>
+            let i = s.running(id, run) ?? return (false, 0)
+            let k = s.lives[i].segments.find_index({ x => x.seq == seq }) ?? return (false, 0)
+            (seq > 0 && !s.lives[i].segments[k].jump, s.lives[i].segments[k].turns)
+        })
+        let before = if how.0 { std.sys.Fs.read(std.path.join(buffer_path(cfg), piece_name(id, run, seq - 1))) ?? [] } else { [] }
+        let out = wrap_piece(bytes, before, seq, how.1)
+        if send_head(fd, "200 OK", "video/mp4", .Some(out.len())) { std.sys.Net.send(fd, out) ?? () }
+        return
+    }
+    // `K.head`: the tables that begin piece K, for a player that comes from MP4 pieces.
+    if name.ends_with(".head") { bytes = bytes[0..std.num.min(2 * PACKET, bytes.len())].to_vec() }
     if send_head(fd, "200 OK", "video/mp2t", .Some(bytes.len())) { std.sys.Net.send(fd, bytes) ?? () }
 }
 

@@ -15,12 +15,34 @@ priv struct Tape {
     /// Pieces saved from the current copy.
     saved: u64
     disk_failed: bool
+    /// Why the current copy was turned down, if it was.
+    refused: str
+    /// What the last piece needed in front of it.
+    head: Vec<u8>
+}
+
+/// Turns down a copy whose picture this computer can't show, so that another gets its turn. A
+/// recording to a file goes on: other players may manage.
+priv fn suits(hub: Shared<Mutex<State>>, id: u64, mut t: Tape) -> bool {
+    let kind = t.cutter.picture
+    if kind == 0 || t.refused.len() > 0 { return t.refused.len() == 0 }
+    if !Shared.with_mutex(hub, { mut s => s.blind.contains(kind) && !s.taping(id, s.wall_s) }) { return true }
+    t.refused = match kind {
+        0x24 => "it sends HEVC video. Windows needs the HEVC Video Extensions from the Microsoft Store for that"
+        0x01 | 0x02 => "it sends MPEG-2 video, which this computer's own player can't show"
+        _ => "it sends a kind of video that this computer's own player can't show"
+    }
+    false
 }
 
 /// Saves finished pieces. `false` once the recording should end.
 priv fn keep(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, mut t: Tape, pieces: Vec<Piece>) -> bool needs { Outside } {
     for p in pieces {
         let name = piece_name(id, run, t.seq)
+        let head = if t.cutter.picture == 0x24 { wrap_head(p.bytes) } else { [] }
+        // Sound that starts late or changes needs a new beginning as well.
+        if t.seq > 0 && head != t.head { t.jump = true }
+        t.head = head.clone()
         let dir = buffer_path(cfg)
         let size = p.bytes.len()
         if !((try std.sys.Fs.write(std.path.join(dir, name), p.bytes)) is .Ok(_)) {
@@ -28,9 +50,13 @@ priv fn keep(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, mut t: T
             return false
         }
         let now_ms = std.sys.Clock.wall().ns / 1_000_000
-        let seg = Segment { seq: t.seq, at_ms: now_ms - p.duration_ms.to_i64(), duration_ms: p.duration_ms, bytes: size, jump: t.jump }
+        let seg = Segment { seq: t.seq, at_ms: now_ms - p.duration_ms.to_i64(), duration_ms: p.duration_ms, bytes: size, jump: t.jump, turns: p.turns }
         let gone = Shared.with_mutex(hub, { mut s =>
             let i = s.running(id, run) ?? return []
+            if head.len() > 0 {
+                let k = s.lives[i].heads.find_index({ x => x == head }) ?? { s.lives[i].heads.push(head.clone()); s.lives[i].heads.len() - 1 }
+                seg.head = k + 1
+            }
             let keep_ms = if s.lives[i].replay { 86_400_000 } else { cfg.buffer_minutes * 60_000 }
             s.append(i, seg.clone(), keep_ms, cfg.max_buffer_gb * 1_000_000_000)
         })
@@ -93,9 +119,10 @@ pub fn record(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64) needs {
 }
 
 priv fn record_from(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, title: str, offered: Vec<Source>, peer: u32) needs { Outside } {
-    let t = Tape { cutter: Cutter.new(2000), seq: 0, jump: false, saved: 0, disk_failed: false }
+    let t = Tape { cutter: Cutter.new(2000), seq: 0, jump: false, saved: 0, disk_failed: false, refused: "", head: [] }
     let sources = offered.clone()
     let rests: Vec<u64> = Vec.filled(sources.len(), 0)
+    let turned_down: Vec<bool> = Vec.filled(sources.len(), false)
     let began = std.sys.Clock.now()
     let at: u64 = 0
     let last: Option<u64> = .None
@@ -112,6 +139,8 @@ priv fn record_from(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, t
             sources = o.clone()
             rests = Vec.filled(sources.len(), 0)
             last = .None
+            turned_down = Vec.filled(sources.len(), false)
+            Shared.with_mutex(hub, { mut s => if s.running(id, run) is .Some(i) { s.lives[i].refused = false } })
         }
         if !wanted(cfg, hub, id, run) { break }
         // Best copy first, skipping any that failed a moment ago.
@@ -122,10 +151,10 @@ priv fn record_from(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, t
         if pick is .None {
             let first: u64 = 0
             for k in 0..sources.len() { if rests[k] < rests[first] { first = k } }
-            if now + REST_NS > rests[first] + 3 * SECOND_NS { pick = .Some(first) }
+            if !turned_down[first] && now + REST_NS > rests[first] + 3 * SECOND_NS { pick = .Some(first) }
         }
         let .Some(k) = pick else {
-            if t.seq == 0 && now - began > 20 * SECOND_NS { return }
+            if t.seq == 0 && now - began > 20 * SECOND_NS && !turned_down.contains(true) { return }
             std.sys.Clock.sleep(std.time.millis(250))
             continue
         }
@@ -136,7 +165,7 @@ priv fn record_from(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, t
             rests[at] = std.sys.Clock.now() + 5 * SECOND_NS
             continue
         }
-        let moved = if last is .Some(before) { before != at } else { false }
+        let moved = if last is .Some(before) { before != at && !turned_down[before] } else { false }
         Shared.with_mutex(hub, { mut s =>
             if s.running(id, run) is .Some(i) {
                 s.lives[i].provider = .Some(src.provider)
@@ -149,6 +178,7 @@ priv fn record_from(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, t
         last = .Some(at)
         t.cutter = t.cutter.next_source()
         t.saved = 0
+        t.refused = ""
         t.jump = t.seq > 0
         let opened = std.sys.Clock.now()
         // Providers can take a few seconds to notice that an old connection closed, and refuse a
@@ -156,7 +186,7 @@ priv fn record_from(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, t
         let ending = play(cfg, hub, id, run, mut t, src.url, src.via)
         for _i in 0..3u64 {
             let hurried = Shared.with_mutex(hub, { mut s => src.provider < s.freed.len() && std.sys.Clock.now() - s.freed[src.provider] < 8 * SECOND_NS && s.freed[src.provider] > 0 })
-            if t.saved > 0 || !(ending is .Failed(_)) || !hurried || !wanted(cfg, hub, id, run) { break }
+            if t.saved > 0 || t.refused.len() > 0 || !(ending is .Failed(_)) || !hurried || !wanted(cfg, hub, id, run) { break }
             std.sys.Clock.sleep(std.time.millis(1000))
             ending = play(cfg, hub, id, run, mut t, src.url, src.via)
         }
@@ -168,8 +198,9 @@ priv fn record_from(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, t
             std.sys.Stdio.eprintln("$title: could not write to the buffer folder, stopping")
             return
         }
-        if t.cutter.finish() is .Some(rest) { let _ = keep(cfg, hub, id, run, mut t, [rest.clone()]) }
+        if t.refused.len() == 0 && t.cutter.finish() is .Some(rest) { let _ = keep(cfg, hub, id, run, mut t, [rest.clone()]) }
         if Shared.with_mutex(hub, { mut s => if s.running(id, run) is .Some(i) { s.lives[i].again && !s.lives[i].stop } else { false } }) { continue }
+        if t.refused.len() > 0 { ending = .Failed(t.refused.clone()) }
         if ending is .Stopped { return }
         // An archive that stopped part-way can't be picked up again, so what is here is all there is.
         let over = Shared.with_mutex(hub, { mut s =>
@@ -185,11 +216,15 @@ priv fn record_from(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, t
         let why = match ending { .Failed(r) => r.clone(), _ => "the stream ended" }
         if t.saved == 0 && t.cutter.packets == 0 && ending is .Done { why = "it sent something that isn't video" }
         note(hub, id, run, "${src.name}: $why")
+        if t.refused.len() > 0 {
+            turned_down[at] = true
+            if !turned_down.contains(false) { Shared.with_mutex(hub, { mut s => if s.running(id, run) is .Some(i) { s.lives[i].refused = true } }) }
+        }
         std.sys.Stdio.eprintln("$title: ${src.name} failed ($why)")
         // A stream that ran well and then ended is usually just being recycled: try it again once.
         let ran = std.sys.Clock.now() - opened
         let recycled = ending is .Done && ran > 60 * SECOND_NS && t.saved > 0
-        rests[at] = if recycled { 0 } else { std.sys.Clock.now() + REST_NS }
+        rests[at] = if recycled { 0 } else if t.refused.len() > 0 { std.sys.Clock.now() + 20 * REST_NS } else { std.sys.Clock.now() + REST_NS }
     }
 }
 
@@ -206,7 +241,7 @@ priv fn play(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, mut t: T
         else if t.cutter.packets == 0 && t.cutter.skipped > 400_000 { false }
         else {
             let done = t.cutter.feed(bytes)
-            wanted(cfg, hub, id, run) && keep(cfg, hub, id, run, mut t, done)
+            suits(hub, id, mut t) && wanted(cfg, hub, id, run) && keep(cfg, hub, id, run, mut t, done)
         }
     }
     if is_playlist {
@@ -474,14 +509,14 @@ priv fn follow(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, mut t:
             if !(ending is .Done) { return .Some(ending) }
             mp4.feed(f.slot, part.view_of(), mut made)
             let done = t.cutter.feed(made.view_of())
-            if !keep(cfg, hub, id, run, mut t, done) { return .Some(.Stopped) }
+            if !suits(hub, id, mut t) || !keep(cfg, hub, id, run, mut t, done) { return .Some(.Stopped) }
         } else if f.slot == 1 {
             return .Some(.Failed("this channel's sound comes in a form that isn't supported yet"))
         } else if list.keys[i] is .Some(k) {
             let lock = f.opener(k, n, via) catch { PullError { reason } => return .Some(.Failed(reason.clone())) }
             let ending = pull(address, via) { bytes =>
                 let done = t.cutter.feed(lock.feed(bytes))
-                wanted(cfg, hub, id, run) && keep(cfg, hub, id, run, mut t, done)
+                suits(hub, id, mut t) && wanted(cfg, hub, id, run) && keep(cfg, hub, id, run, mut t, done)
             }
             if !(ending is .Done) { return .Some(ending) }
             let .Some(rest) = lock.finish() else { return .Some(.Failed(WRONG_KEY)) }
@@ -490,7 +525,7 @@ priv fn follow(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, mut t:
         } else {
             let ending = pull(address, via) { bytes =>
                 let done = t.cutter.feed(bytes)
-                wanted(cfg, hub, id, run) && keep(cfg, hub, id, run, mut t, done)
+                suits(hub, id, mut t) && wanted(cfg, hub, id, run) && keep(cfg, hub, id, run, mut t, done)
             }
             if !(ending is .Done) { return .Some(ending) }
         }

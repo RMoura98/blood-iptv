@@ -16,6 +16,7 @@
 #include <dxgi1_3.h>
 #include <mfapi.h>
 #include <mfmediaengine.h>
+#include <mftransform.h>
 #include <oleauto.h>
 #include <math.h>
 #include <stddef.h>
@@ -353,6 +354,19 @@ void tv_browse(const uint8_t *url, size_t n) {
     if (k <= 0) return;
     w[k] = 0;
     ShellExecuteW(nullptr, L"open", w, nullptr, nullptr, SW_SHOWNORMAL);
+}
+// Windows has no HEVC decoder of its own: it comes with the PC or from the Microsoft Store. Its
+// player turns MPEG-2 streams down whatever is installed.
+int32_t tv_plays(int32_t kind) {
+    if (kind == 0x01 || kind == 0x02) return 0;
+    if (kind != 0x24) return 1;
+    MFT_REGISTER_TYPE_INFO in = { MFMediaType_Video, MFVideoFormat_HEVC };
+    IMFActivate **found = nullptr;
+    UINT32 n = 0;
+    if (FAILED(MFTEnumEx(MFT_CATEGORY_VIDEO_DECODER, MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_ASYNCMFT | MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_LOCALMFT, &in, nullptr, &found, &n))) return 0;
+    for (UINT32 i = 0; i < n; i++) found[i]->Release();
+    CoTaskMemFree(found);
+    return n > 0;
 }
 int32_t tv_zone(double at) {
     ULONGLONG n = (ULONGLONG)((at + 11644473600.0) * 1e7);

@@ -126,7 +126,8 @@ It's early. Not there yet:
 
 - **There is no Linux app yet.** Linux has the server.
 - **Some old films on a Mac.** AVI films with H.264 video play, but ones with Xvid or DivX video, and WMV, only play on Windows. An MKV without an index doesn't play on either.
-- **HEVC and MPEG-2 channels** may not play in the app, because macOS and Windows don't accept them this way. Auto tries 4K last for that reason.
+- **HEVC channels** need the HEVC Video Extensions from the Microsoft Store on Windows. Auto still tries 4K last.
+- **MPEG-2 channels** don't play in the app, because the Mac and Windows players don't take them. It uses another copy when there is one, and says so when there isn't.
 - **HLS channels with DRM** don't play.
 - **Switching needs a second copy.** With only one, there's nothing to switch to.
 - **`https://` addresses use `curl`**, because Blood's own TLS hasn't been audited.

@@ -31,6 +31,7 @@ jobs:
       - if: runner.os == 'macOS'
         run: brew install ffmpeg
       - run: python3 tests/e2e.py ./blood-iptv
+      - run: python3 tests/hevc.py ./blood-iptv
       - run: tar -czf "blood-iptv-${{ matrix.name }}.tar.gz" blood-iptv LICENSE README.md
       - uses: actions/upload-artifact@v4
         with: { name: "${{ matrix.name }}", path: "blood-iptv-${{ matrix.name }}.tar.gz" }
@@ -62,6 +63,7 @@ jobs:
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: tools/make_app.sh dist
       - run: brew install ffmpeg
+      - run: python3 tests/formats.py "dist/Blood IPTV.app/Contents/MacOS/Blood IPTV" shots
       - run: tests/mac_app.sh "dist/Blood IPTV.app" shots
       - if: always()
         run: tools/push_shots.sh shots-mac
@@ -81,6 +83,8 @@ jobs:
           Add-Content $env:GITHUB_PATH "$env:LOCALAPPDATA\Programs\Blood\bin"
       - run: mkdir dist; blood build blood_iptv.app.main -o "dist/Blood IPTV.exe"
       - run: choco install ffmpeg -y --no-progress | Select-Object -Last 2; pip install pillow
+      - run: python tests/formats.py "dist/Blood IPTV.exe" shots
+        env: { PYTHONIOENCODING: utf-8 }
       - run: python tests/win_app.py "dist/Blood IPTV.exe" shots
         env: { PYTHONIOENCODING: utf-8 }
       - if: always()
