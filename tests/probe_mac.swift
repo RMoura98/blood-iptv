@@ -17,11 +17,11 @@ for u in CommandLine.arguments.dropFirst() {
     let out = AVPlayerItemVideoOutput(pixelBufferAttributes: nil); item.add(out)
     p.play()
     var frames = 0
-    for k in 1...80 {
+    for k in 1...40 {
         RunLoop.main.run(until: Date().addingTimeInterval(0.2))
         let t = item.currentTime()
         if out.hasNewPixelBuffer(forItemTime: t), out.copyPixelBuffer(forItemTime: t, itemTimeForDisplay: nil) != nil { frames += 1 }
-        if k % 20 == 0 { print("  t=\(t.seconds) status=\(item.status.rawValue) ready=\(layer.isReadyForDisplay) size=\(item.presentationSize) frames=\(frames) err=\(String(describing: item.error as NSError?).prefix(300))") }
+        if k % 13 == 0 { print("  t=\(t.seconds) status=\(item.status.rawValue) ready=\(layer.isReadyForDisplay) size=\(item.presentationSize) frames=\(frames) err=\(String(describing: item.error as NSError?).prefix(300))") }
     }
     for e in item.errorLog()?.events ?? [] { print("  log", e.errorStatusCode, e.errorComment ?? "") }
     layer.removeFromSuperlayer(); p.replaceCurrentItem(with: nil)

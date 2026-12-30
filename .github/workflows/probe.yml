@@ -2,6 +2,7 @@ name: format probe
 on: { push: { branches: [claude/project-thread-psgl6u] } }
 jobs:
   mac:
+    concurrency: { group: probe-mac, cancel-in-progress: true }
     runs-on: macos-15
     timeout-minutes: 20
     steps:
@@ -9,6 +10,7 @@ jobs:
       - run: brew install ffmpeg
       - run: swiftc tests/probe_mac.swift -o probe && python3 -u tests/probe.py probe
   windows:
+    concurrency: { group: probe-win, cancel-in-progress: true }
     runs-on: windows-2025
     timeout-minutes: 20
     steps:
