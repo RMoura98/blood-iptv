@@ -23,11 +23,14 @@ mix("mix-hevc-h264",("hevc-fmp4",range(2)),("h264-fmp4",range(2,6)))
 mix("mix-hevc-ts",("hevc-fmp4",range(2)),("h264-ts",range(2,6)))
 mix("mix-hevc-ts-map",("hevc-fmp4",range(2)),("h264-ts",range(2,6)))
 mix("mix-ts-hevc-ts-map",("h264-ts",range(1)),("hevc-fmp4",range(1,3)),("h264-ts",range(3,6)))
+mix("mix-fh264-ts",("h264-fmp4",range(2)),("h264-ts",range(2,6)))
+mix("mix-ts-fh264-ts",("h264-ts",range(1)),("h264-fmp4",range(1,3)),("h264-ts",range(3,6)))
+mix("mix-ts-hevc-ts",("h264-ts",range(1)),("hevc-fmp4",range(1,3)),("h264-ts",range(3,6)))
 class H(http.server.SimpleHTTPRequestHandler):
     extensions_map={"":"application/octet-stream",".m3u8":"application/vnd.apple.mpegurl",".ts":"video/mp2t",".m4s":"video/mp4",".mp4":"video/mp4"}
     def log_message(s,*a):pass
 threading.Thread(target=http.server.ThreadingHTTPServer(("127.0.0.1",19100),functools.partial(H,directory=w)).serve_forever,daemon=True).start()
-urls=[f"http://127.0.0.1:19100/{d}/x.m3u8" for d in sorted(os.listdir(w)) if os.path.exists(f"{w}/{d}/x.m3u8")]
+urls=[f"http://127.0.0.1:19100/{d}/x.m3u8" for d in sorted(os.listdir(w)) if d.startswith(os.environ.get("ONLY","")) and os.path.exists(f"{w}/{d}/x.m3u8")]
 q=[S.Popen([probe,*urls[k::3]],stdout=open(f"{w}/{k}.log","w"),stderr=S.STDOUT) for k in range(3)]
 for x in q:x.wait()
 for k in range(3):print(open(f"{w}/{k}.log",errors="replace").read())
