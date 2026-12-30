@@ -51,6 +51,8 @@ L="-v error -y -f lavfi -i testsrc2=s=640x360:r=24 -f lavfi -i sine=440:r=48000 
 sh("ffmpeg",*L,"-c:v","libx264","-preset","ultrafast","-g","48","-bf","3","-pix_fmt","yuv420p","-c:a","aac","-t","40",f"{W}/f1.mkv")
 sh("ffmpeg","-v","error","-y","-i",f"{W}/f1.mkv","-c","copy",f"{W}/f2.mp4")
 sh("ffmpeg",*L,"-map","2","-c:v","libx264","-preset","ultrafast","-g","48","-pix_fmt","yuv420p","-c:a:0","ac3","-c:a:1","eac3","-t","40",f"{W}/f3.mkv")
+sh("ffmpeg",*L,"-c:v","libx264","-preset","veryfast","-x264-params","open-gop=1:keyint=48:b-pyramid=normal","-bf","4","-pix_fmt","yuv420p","-c:a","libmp3lame","-ar","44100","-t","40",f"{W}/f4.avi")
+sh("ffmpeg",*L,"-c:v","mpeg4","-vtag","XVID","-bf","2","-c:a","libmp3lame","-t","20",f"{W}/f5.avi")
 def frames(f,*sel):
     """A fingerprint of every decoded frame and sample."""
     r=subprocess.run(["ffmpeg","-v","error","-i",f,"-map",*sel,"-f","framehash","-hash","md5","-"],capture_output=True,text=True)
@@ -156,6 +158,12 @@ try:
     ok("and its sound",n>1800 and abs(len(x[0])-len(y[0]))<=2 and len(set(x[0])&set(y[0]))>len(set(y[0]))*.95 and not x[1],f"{len(x[0])}/{len(y[0])} {x[1][:200]}")
     x=frames(f"{F}/503.mkv.m3u8","0:a");y=frames(f"{W}/f3.mkv","0:a:0")
     ok("Dolby sound too",len(y[0])>1000 and abs(len(x[0])-len(y[0]))<=2 and not x[1],f"{len(x[0])}/{len(y[0])} {x[1][:200]}")
+    for part in("0:v","0:a"):
+        x=frames(f"{F}/504.avi.m3u8",part);y=frames(f"{W}/f4.avi",part);ok("an AVI plays with every frame intact" if part=="0:v" else "and its MP3 sound",x[0]==y[0] and len(x[0])>900 and not x[1],f"{len(x[0])}/{len(y[0])} {x[1][:200]}")
+    r=urllib.request.urlopen(f"{F}/504.avi.m3u8");u=r.url.rsplit("/",1)[0];open(f"{W}/late.ts","wb").write(get(f"{u}/3.ts")[1]);n=round(sum(float(x) for x in re.findall(r"EXTINF:([\d.]+)",r.read().decode())[:3])*24)
+    # Pictures shown before the first whole one need the piece before, so a player leaves them out.
+    x=frames(f"{W}/late.ts","0:v")[0];y=frames(f"{W}/f4.avi","0:v")[0];k=y.index(x[8])-8;ok("skipping ahead in an AVI lands on the right frames",len(x)>90 and 0<=k-n<=4 and x[8:]==y[k+8:k+len(x)],f"{len(x)} frames from {k}, expected {n}")
+    ok("an Xvid film is refused, for the app to explain",get(f"{F}/505.avi.m3u8")[0]==503 and get(f"{F}/505.avi")[1]==open(f"{W}/f5.avi","rb").read())
     ok("a film's pieces are spelled out in full, for Windows",b"\n/film/home/tv/" in get(f"{F}/501.mkv.m3u8")[1])
     u=urllib.request.urlopen(f"{F}/501.mkv.m3u8").url.rsplit("/",1)[0];open(f"{W}/late.mp4","wb").write(get(f"{u}/init.mp4?a=0")[1]+get(f"{u}/4.m4s?a=0")[1])
     x=frames(f"{W}/late.mp4","0:v");y=frames(f"{W}/f1.mkv","0:v")[0];ok("skipping ahead lands on the right frames",len(x[0])>90 and x[0]==y[4*144:4*144+len(x[0])] and not x[1],f"{len(x[0])} frames {x[1][:200]}")

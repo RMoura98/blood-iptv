@@ -8,6 +8,7 @@ ffmpeg -v error -y -f lavfi -i "smptebars=s=1280x720:r=25,format=yuv420p" -f lav
 cp "$here/fake_provider.py" "$w/"
 film() { ffmpeg -v error -y -f lavfi -i "testsrc2=s=1280x720:r=24,format=yuv420p" -f lavfi -i sine=440:r=48000 -t 600 -c:v libx264 -preset ultrafast -g 48 -bf 3 "$@"; }
 film -c:a aac "$w/f1.mkv"; film -c:a ac3 "$w/f3.mkv"; ffmpeg -v error -y -i "$w/f1.mkv" -c copy "$w/f2.mp4"
+film -c:a libmp3lame "$w/f4.avi"; ffmpeg -v error -y -i "$w/f4.avi" -t 60 -c:v mpeg4 -vtag XVID -bf 2 -c:a copy "$w/f5.avi"
 python3 "$w/fake_provider.py" 19001 & fake=$!
 sleep 2
 export BLOOD_IPTV_HOME="$w/home"; mkdir -p "$BLOOD_IPTV_HOME"
@@ -60,6 +61,8 @@ click 650 667; sleep 5; shot 24-film-skipped
 click 145 79; sleep 3; click 120 203; sleep 3; shot 25-episodes
 click 120 243; sleep 6; shot 26-episode-mp4
 click 75 79; sleep 1; click 120 283; sleep 7; shot 27-dolby
+click 75 79; sleep 1; click 120 323; sleep 7; shot 29-avi; click 650 667; sleep 5; shot 30-avi-skipped
+click 120 363; sleep 7; shot 31-xvid
 click 25 79; sleep 1; click 120 255; sleep 6; shot 28-tv-again
 # Record what is on, stop, and watch it.
 key 'keystroke "r"'; sleep 9; shot 40-recording; key 'keystroke "r"'; sleep 2
@@ -82,4 +85,4 @@ sleep 16; shot 60-fragmented-mp4; kill $pid $fake; cat "$shots/boxed.log"
 # Every channel opened has to show a picture: at the start, after a zap, back again, after a quality change,
 # from the archive, and for films.
 pictures="$(grep -c "picture after" "$shots/play.log")"; echo "pictures: $pictures"
-grep -q "playing PT: RTP1 HD" "$shots/play.log" && [ $alive = 1 ] && [ "$pictures" -ge 9 ] && grep -q "picture after" "$shots/boxed.log"
+grep -q "playing PT: RTP1 HD" "$shots/play.log" && [ $alive = 1 ] && [ "$pictures" -ge 10 ] && grep -q "picture after" "$shots/boxed.log"

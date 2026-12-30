@@ -139,3 +139,8 @@ test "a login that fails is told apart from the others" {
     assert verdict(c, .Some(1)) == "first"
     assert verdict(c, .None) == "first"
 }
+
+test "each computer gets old films in a way it can open" {
+    assert way_in(".avi", true) == Option<str>.Some("") && way_in(".avi", false) == Option<str>.Some(".m3u8") && way_in(".mkv", true) == Option<str>.Some(".m3u8")
+    assert way_in(".wmv", true) is .Some(_) && way_in(".wmv", false) is .None && way_in(".mpg", false) is .Some(_) && way_in(".rmvb", true) is .None && way_in("", true) is .None
+}
