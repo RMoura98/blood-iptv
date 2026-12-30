@@ -137,6 +137,11 @@ pub fn serve_client(cfg: Config, hub: Shared<Mutex<State>>, starts: std.sync.Cha
         catch_up(cfg, hub, fd, peer, id, minutes, p[4])
         return
     }
+    if p.len() == 4 && (p[0] == "movie" || p[0] == "series") {
+        if !allowed(cfg, p[1], p[2]) { reply(fd, "403 Forbidden", "text/plain", ""); return }
+        open_title(cfg, hub, fd, peer, a, p[0], p[3])
+        return
+    }
     // /film/USER/PASS/ID/NAME
     if p.len() == 5 && p[0] == "film" {
         if !allowed(cfg, p[1], p[2]) { reply(fd, "403 Forbidden", "text/plain", ""); return }
@@ -334,10 +339,12 @@ priv fn catch_up(cfg: Config, hub: Shared<Mutex<State>>, fd: std.os.Fd, peer: u3
 
 /// The programme guide, passed through from the first provider that has one.
 priv fn guide(cfg: Config, hub: Shared<Mutex<State>>, fd: std.os.Fd) needs { Outside } {
-    for p in cfg.providers {
+    for at in 0..cfg.providers.len() {
+        let p = cfg.providers[at].clone()
         if p.kind != "xtream" { continue }
         let begun = false
-        let _ = pull(api_url(p, tidy_url(p.url), "").replace("/player_api.php?", "/xmltv.php?"), Via {}) { bytes =>
+        let root = Shared.with_mutex(hub, { mut s => s.catalog.root(at, p) })
+        let _ = pull(api_url(p, root, "").replace("/player_api.php?", "/xmltv.php?"), Via {}) { bytes =>
             if !begun {
                 begun = true
                 if !send_head(fd, "200 OK", "application/xml; charset=utf-8", .None) { return false }
@@ -381,9 +388,28 @@ priv fn api(cfg: Config, hub: Shared<Mutex<State>>, fd: std.os.Fd, a: Ask) needs
             })
         }
         "get_short_epg" | "get_simple_data_table" => epg(cfg, hub, a, action)
+        "get_vod_categories" | "get_vod_streams" | "get_series_categories" | "get_series" | "get_vod_info" | "get_series_info" => { pass_on(cfg, hub, fd, a, action); return }
         _ => "[]"
     }
     reply(fd, "200 OK", "application/json", body)
+}
+
+/// Films and series go through as the first Xtream provider lists them.
+priv fn pass_on(cfg: Config, hub: Shared<Mutex<State>>, fd: std.os.Fd, a: Ask, action: str) needs { Outside } {
+    let at = cfg.providers.find_index({ p => p.kind == "xtream" }) ?? { reply(fd, "200 OK", "application/json", "[]"); return }
+    let p = cfg.providers[at].clone()
+    let root = Shared.with_mutex(hub, { mut s => s.catalog.root(at, p) })
+    let url = api_url(p, root, action)
+    for key in ["category_id", "vod_id", "series_id"] {
+        let v = param(a, key)
+        if v.len() > 0 && is_plain(v) { url.push("&$key=$v") }
+    }
+    let begun = false
+    let _ = pull(url, Via {}) { bytes =>
+        if !begun { begun = true; if !send_head(fd, "200 OK", "application/json", .None) { return false } }
+        (try std.sys.Net.send(fd, bytes)) is .Ok(_)
+    }
+    if !begun { reply(fd, "200 OK", "application/json", "[]") }
 }
 
 /// Splits `host:port`; the port defaults to 80.

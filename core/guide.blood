@@ -152,9 +152,11 @@ pub fn load_guide(hub: Shared<Mutex<State>>) needs { Outside } {
     let now = std.sys.Clock.wall().ns / 1_000_000_000
     let r = GuideReader.new(got.1, now - 8 * 86_400, now + 3 * 86_400)
     let any = false
-    for p in got.0.providers {
+    for at in 0..got.0.providers.len() {
+        let p = got.0.providers[at].clone()
         if p.kind != "xtream" { continue }
-        let ending = pull(api_url(p, tidy_url(p.url), "").replace("/player_api.php?", "/xmltv.php?"), Via {}) { bytes => r.feed(bytes); true }
+        let root = Shared.with_mutex(hub, { mut s => s.catalog.root(at, p) })
+        let ending = pull(api_url(p, root, "").replace("/player_api.php?", "/xmltv.php?"), Via {}) { bytes => r.feed(bytes); true }
         if !(ending is .Failed(_)) { any = true }
     }
     if !any { return }

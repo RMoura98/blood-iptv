@@ -19,7 +19,12 @@ pub struct Film {
     want_ns: u64
     /// The server can't start in the middle.
     whole: bool
+    /// Where the running download began.
+    begun: u64
     pub stop: bool
+    /// The device watching, and when it last asked for something.
+    pub peer: u32
+    pub seen_ns: u64
     taken: bool
     pub trouble: str
     /// How an MKV film divides into pieces, once read.
@@ -27,7 +32,7 @@ pub struct Film {
 }
 
 pub fn Film.new(id: u64, url: str, provider: u64) -> Film {
-    Film { id, url: url.clone(), provider, size: 0, have: [], want: 0, want_ns: 0, whole: false, stop: false, taken: false, trouble: "", reel: .None }
+    Film { id, url: url.clone(), provider, size: 0, have: [], want: 0, want_ns: 0, whole: false, begun: 0, stop: false, peer: 0, seen_ns: 0, taken: false, trouble: "", reel: .None }
 }
 
 /// The first byte at or after `at` that isn't here yet.
@@ -52,15 +57,6 @@ pub fn Film.got(mut f: Film, from: u64, to: u64) {
 
 pub fn film_path(cfg: Config, id: u64) -> str { std.path.join(buffer_path(cfg), "film-$id.ts") }
 
-/// Replaces the film being watched, if any. `None` when `id` should just be stopped.
-pub fn State.show_film(mut s: State, film: Option<Film>) {
-    for i in 0..s.films.len() { s.films[i].stop = true }
-    if film is .Some(f) {
-        for i in 0..s.lives.len() { s.lives[i].stop = true }
-        s.films.push(f.clone())
-    }
-}
-
 pub fn State.film(s: State, id: u64) -> Option<u64> { s.films.find_index({ f => f.id == id }) }
 
 /// Reads `len` bytes at `at`, waiting for them to arrive. Shorter only at the end of the file.
@@ -72,6 +68,7 @@ pub fn film_read(cfg: Config, hub: Shared<Mutex<State>>, id: u64, at: u64, len: 
         let ready: Option<Option<u64>> = Shared.with_mutex(hub, { mut s =>
             let i = s.film(id) ?? return .None
             if s.films[i].stop { return .None }
+            s.films[i].seen_ns = now
             let end = if s.films[i].size > 0 { std.num.min(at + len, s.films[i].size) } else { at + len }
             if at >= end { return .Some(.Some(0)) }
             let gap = s.films[i].gap(at)
@@ -119,12 +116,13 @@ pub fn fetch_films(hub: Shared<Mutex<State>>) needs { Outside } {
         }
         Shared.with_mutex(hub, { mut s => s.films.retain({ f => !(f.stop && (!f.taken || (job is .Some(j) && j.1.id == f.id))) }) })
         std.sys.Clock.sleep(std.time.millis(50))
+        if false { break }
     }
 }
 
 priv fn fetch(cfg: Config, hub: Shared<Mutex<State>>, f: Film) needs { Outside } {
     // The channel or film before this one is still letting go of its connection.
-    if !claim(cfg, hub, f.provider, 0, f.id) {
+    if !claim(cfg, hub, f.provider, f.peer, f.id) {
         Shared.with_mutex(hub, { mut s => if s.film(f.id) is .Some(i) { s.films[i].trouble = "All of your provider's connections are in use." } })
         return
     }
@@ -136,7 +134,8 @@ priv fn fetch(cfg: Config, hub: Shared<Mutex<State>>, f: Film) needs { Outside }
         // Some(at): start downloading there. None: enough is here.
         let next: Option<Option<u64>> = Shared.with_mutex(hub, { mut s =>
             let i = s.film(f.id) ?? return .None
-            if s.films[i].stop { return .None }
+            // Nobody has asked for anything in a while.
+            if s.films[i].stop || std.sys.Clock.now() - std.num.min(s.films[i].seen_ns, std.sys.Clock.now()) > 300 * SECOND_NS { s.films[i].stop = true; return .None }
             let want = s.films[i].want
             let gap = s.films[i].gap(want)
             if (s.films[i].size > 0 && gap >= s.films[i].size) || gap > want + AHEAD / 2 { return .Some(.None) }
@@ -144,18 +143,17 @@ priv fn fetch(cfg: Config, hub: Shared<Mutex<State>>, f: Film) needs { Outside }
         })
         let .Some(n) = next else { return }
         let .Some(start) = n else { std.sys.Clock.sleep(std.time.millis(100)); continue }
-        let at = start
-        let any = false
+        let done: u64 = 0
         let ending = pull_from(f.url, Via {}, start, { from, size =>
-            at = from
             Shared.with_mutex(hub, { mut s =>
                 let i = s.film(f.id) ?? return ()
+                s.films[i].begun = from
                 if size > 0 { s.films[i].size = size }
                 if from != start { s.films[i].whole = true }
             })
         }) { bytes =>
+            let at = done + Shared.with_mutex(hub, { mut s => let i = s.film(f.id) ?? return 0; s.films[i].begun })
             if !((try std.sys.Fs.write_at(fd, at, bytes)) is .Ok(_)) { return false }
-            any = true
             let to = at + bytes.len()
             let go = Shared.with_mutex(hub, { mut s =>
                 let i = s.film(f.id) ?? return false
@@ -168,10 +166,10 @@ priv fn fetch(cfg: Config, hub: Shared<Mutex<State>>, f: Film) needs { Outside }
                 let need = s.films[i].gap(want)
                 known == to && to < want + AHEAD && need >= to && need <= to + NEAR
             })
-            at = to
+            done += bytes.len()
             go
         }
-        if any { misses = 0 }
+        if done > 0 { misses = 0 }
         if ending is .Failed(why) {
             misses += 1
             if misses > 10 {
@@ -205,7 +203,7 @@ priv fn serve_film(cfg: Config, hub: Shared<Mutex<State>>, fd: std.os.Fd, a: Ask
         let size = Shared.with_mutex(hub, { mut s => let i = s.film(id) ?? return 0; s.films[i].size })
         if size == 0 { unavailable(fd); return }
         let r = parse_range(a.range, size)
-        let head = "HTTP/1.1 ${if a.range.len() > 0 { "206 Partial Content" } else { "200 OK" }}\r\nContent-Type: video/mp4\r\nAccept-Ranges: bytes\r\nConnection: close\r\nContent-Length: ${r.1 - r.0}\r\n"
+        let head = "HTTP/1.1 ${if a.range.len() > 0 { "206 Partial Content" } else { "200 OK" }}\r\nContent-Type: ${if name.ends_with(".mkv") { "video/x-matroska" } else { "video/mp4" }}\r\nAccept-Ranges: bytes\r\nConnection: close\r\nContent-Length: ${r.1 - r.0}\r\n"
         if a.range.len() > 0 { head.push("Content-Range: bytes ${r.0}-${r.1 - 1}/$size\r\n") }
         head.push("\r\n")
         if !((try std.sys.Net.send(fd, std.bytes.of_str(head))) is .Ok(_)) { return }
@@ -218,7 +216,10 @@ priv fn serve_film(cfg: Config, hub: Shared<Mutex<State>>, fd: std.os.Fd, a: Ask
         return
     }
     let track: u64 = digits(param(a, "a")) ?? 0
-    let reel = Shared.with_mutex(hub, { mut s => let i = s.film(id) ?? return .None; s.films[i].reel.clone() })
+    let reel: Option<Reel> = Shared.with_mutex(hub, { mut s =>
+        let i = s.film(id) ?? return .None
+        s.films[i].reel.clone()
+    })
     if reel is .None {
         // Asked for once by the playlist; the pieces come after it.
         let opened = open_reel({ at, len => film_read(cfg, hub, id, at, len) })

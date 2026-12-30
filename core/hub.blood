@@ -79,7 +79,7 @@ pub fn State.replace(mut s: State, cfg: Config, move catalog: Catalog) {
     s.guide = Guide.empty()
     s.edition += 1
     s.replays = []
-    s.show_film(.None)
+    for i in 0..s.films.len() { s.films[i].stop = true }
     for i in 0..s.lives.len() { s.lives[i].stop = true }
 }
 
@@ -194,7 +194,12 @@ pub fn State.claim(mut s: State, provider: u64, peer: u32, self_id: u64, now: u6
         return .Granted
     }
     // A film that was just left lets go of its connection in a moment.
-    for f in s.films { if f.provider == provider && f.stop { return .Wait } }
+    for i in 0..s.films.len() {
+        if s.films[i].provider != provider || s.films[i].id == self_id { continue }
+        let quiet = now - std.num.min(s.films[i].seen_ns, now) > 15_000_000_000
+        if quiet || s.films[i].peer == peer { s.films[i].stop = true }
+        if s.films[i].stop { return .Wait }
+    }
     let victim: Option<u64> = .None
     let oldest = std.u64.MAX
     for i in 0..s.lives.len() {

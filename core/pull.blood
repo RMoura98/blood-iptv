@@ -174,7 +174,8 @@ priv fn after_heads(b: [u8], on_size: |u64, u64| -> ()) -> Option<u64> {
         let length = ""
         for l in lines {
             let colon = l.find(":") ?? continue
-            let name = std.text.ascii_lower_str(l[0..colon])
+            let raw = l[0..colon].clone()
+            let name = std.text.ascii_lower_str(raw)
             if name == "content-range" { range = l[colon + 1..l.len()].trim().clone() }
             if name == "content-length" { length = l[colon + 1..l.len()].trim().clone() }
         }

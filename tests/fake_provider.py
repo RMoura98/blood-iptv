@@ -26,6 +26,10 @@ class H(BaseHTTPRequestHandler):
                 n=int(time.time());return s.j({"user_info":{"auth":1,"status":"Active","max_connections":"1"},"server_info":{"timezone":"Europe/Madrid","timestamp_now":n,"time_now":time.strftime("%Y-%m-%d %H:%M:%S",time.gmtime(n+3600))}})
             if a=="get_live_categories":return s.j([{"category_id":"1","category_name":"PT | Generalistas","parent_id":0}])
             if a=="get_live_streams":return s.j(CH)
+            if a in("get_vod_categories","get_series_categories"):return s.j([{"category_id":"7","category_name":"Drama","parent_id":0}])
+            if a=="get_vod_streams":return s.j([{"num":1,"name":"The MKV","stream_id":501,"container_extension":"mkv","category_id":"7","stream_icon":""},{"num":2,"name":"The MP4","stream_id":"502","container_extension":"mp4","category_id":"7"},{"num":3,"name":"Dolby","stream_id":503,"container_extension":"mkv","category_id":"7"}])
+            if a=="get_series":return s.j([{"num":1,"name":"A Series","series_id":9,"category_id":"7"}])
+            if a=="get_series_info":return s.j({"info":{},"episodes":{"1":[{"id":"501","episode_num":1,"title":"Pilot","container_extension":"mkv","season":1},{"id":"502","episode_num":"2","title":"Second","container_extension":"mp4","season":1}]}})
             return s.j({"epg_listings":[{"id":"9","title":"VGVsZWpvcm5hbA==","stream":q.get("stream_id")}]})
         if p[0]=="list.m3u":
             b=("#EXTM3U\n#EXTINF:-1 tvg-id=\"h\" group-title=\"Web\",HLS One\n#EXTVLCOPT:http-user-agent=Special/1\nhttp://127.0.0.1:%d/hls/master.m3u8\n"%PORT).encode()
@@ -39,7 +43,34 @@ class H(BaseHTTPRequestHandler):
                 k=int(p[1][3:-3])%60;b=open(D+"/hls%03d.ts"%k,"rb").read()
             s.send_response(200);s.end_headers();s.wfile.write(b);return
         if p[0]=="xmltv.php":
-            s.send_response(200);s.end_headers();s.wfile.write(b"<tv></tv>");return
+            s.send_response(200);s.end_headers();
+            n=int(time.time());z=lambda t:time.strftime("%Y%m%d%H%M%S +0000",time.gmtime(t));m=1800
+            t0=n//m*m;s.wfile.write(b'<?xml version="1.0"?><tv>')
+            for c in("rtp1.pt","SIC.pt","other"):
+                for k in range(-20,20):
+                    name={-1:"Before &amp; After",0:"Telejornal",1:"Next Up"}.get(k,"Show %d"%k)
+                    s.wfile.write(('<programme start="%s" stop="%s" channel="%s"><title lang="pt">%s</title><desc>x</desc></programme>'%(z(t0+k*m),z(t0+k*m+m),c,name)).encode())
+            s.wfile.write(b"</tv>");return
+        if p[0] in("movie","series"):
+            f=D+"/f"+p[-1].split(".")[0][-1]+"."+p[-1].split(".")[1]
+            if sum(open_n.values())>=1 or time.time()-closed[0]<.5:log.append('refused');s.send_response(403);s.end_headers();return
+            size=os.path.getsize(f);r=s.headers.get("Range");at=int(r[6:].split("-")[0]) if r else 0
+            s.send_response(206 if r else 200);s.send_header("Content-Length",str(size-at))
+            if r:s.send_header("Content-Range","bytes %d-%d/%d"%(at,size-1,size))
+            s.end_headers()
+            with lock:open_n["film"]=open_n.get("film",0)+1;peak[0]=max(peak[0],sum(open_n.values()))
+            try:
+                with open(f,"rb") as h:
+                    h.seek(at)
+                    while 1:
+                        if select.select([s.connection],[],[],0)[0] and not s.connection.recv(1,socket.MSG_PEEK):break
+                        d=h.read(65536)
+                        if not d:break
+                        s.wfile.write(d)
+            except OSError:pass
+            finally:
+                with lock:open_n["film"]-=1;closed[0]=time.time()
+            return
         if p[0]=="streaming":p=["timeshift",q["start"],q["stream"]+".ts"]
         if p[0] in("live","timeshift"):
             if p[0]=="live" and p[1]!="r":

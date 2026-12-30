@@ -34,6 +34,8 @@ pub struct Account {
     /// Its clock minus UTC. Catch-up times are written in the provider's own time zone.
     pub offset_s: i64
     pub loaded: bool
+    /// The address that answered, which may be a backup.
+    pub root: str
 }
 
 pub struct Catalog {
@@ -257,7 +259,7 @@ priv fn load_xtream(mut c: Catalog, at: u64, p: Provider, home: str) -> Account 
             }, home)
         }
     }
-    Account { limit, offset_s: offset, loaded: true }
+    Account { limit, offset_s: offset, loaded: true, root }
 }
 
 pub fn read_json(url: str) -> std.json.Value needs { Outside } fails { PullError } {
@@ -284,7 +286,7 @@ priv fn load_m3u(mut c: Catalog, at: u64, p: Provider, home: str) -> Account nee
             },
         }, home)
     }
-    Account { limit: p.max_connections, offset_s: 0, loaded: true }
+    Account { limit: p.max_connections, offset_s: 0, loaded: true, root: "" }
 }
 
 /// Whether `new` may replace `old`: a provider that worked before must have worked again.
@@ -311,10 +313,15 @@ pub fn try_catalog(cfg: Config) -> Catalog needs { Outside } {
             .Err(e) => {
                 std.sys.Stdio.eprintln("$name: ${e.reason}")
                 c.problems.push(e.reason.clone())
-                c.accounts.push(Account { limit: p.max_connections, offset_s: 0, loaded: false })
+                c.accounts.push(Account { limit: p.max_connections, offset_s: 0, loaded: false, root: "" })
             }
         }
     }
     c.settle()
     c
+}
+
+/// The address of a provider that is known to work.
+pub fn Catalog.root(c: Catalog, at: u64, p: Provider) -> str {
+    if at < c.accounts.len() && c.accounts[at].root.len() > 0 { c.accounts[at].root.clone() } else { tidy_url(p.url) }
 }
