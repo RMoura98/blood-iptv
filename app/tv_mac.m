@@ -12,7 +12,8 @@ typedef struct TvState {
     double pos, start, end; // seconds, on the stream's own clock
     double idle;            // seconds since the mouse last moved
     double date;            // the clock reading the engine stamped on this picture, Unix seconds
-    int32_t playing, waiting, failed, ready, visible;
+    int32_t playing, waiting, failed, ready, visible, wide, high;
+    double shown, missed;   // frames; macOS only tells the missed ones
 } TvState;
 
 @interface TvView : NSView
@@ -138,6 +139,9 @@ void tv_state(TvState *out) {
     }
     out->ready = item.status == AVPlayerItemStatusReadyToPlay;
     out->visible = layer.readyForDisplay;
+    out->wide = (int32_t)item.presentationSize.width;
+    out->high = (int32_t)item.presentationSize.height;
+    out->missed = MAX(0, item.accessLog.events.lastObject.numberOfDroppedVideoFrames);
     out->failed = item.status == AVPlayerItemStatusFailed || player.status == AVPlayerStatusFailed;
     if (out->failed && !told) {
         told = YES;

@@ -116,11 +116,31 @@ priv fn primary(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
     v.button_box(key, label, .Fill, .Fixed(38.0), st, move msg)
 }
 
+/// One line of text that ends in `…` when it doesn't fit in `room`.
+priv fn line(mut v: ui.View<Msg>, key: str, text: str, room: f32, style: ui.StyleId, font: ui.Font) {
+    let shown = text.replace("\n", " ")
+    if v.measure_text(shown, font) > room {
+        let lo: u64 = 0
+        let hi = shown.len()
+        // The longest beginning that fits, cut between characters.
+        while lo + 1 < hi {
+            let mid = (lo + hi) / 2
+            let cut = mid
+            while cut > lo && shown.byte(cut) >= 0x80 && shown.byte(cut) < 0xc0 { cut -= 1 }
+            if cut == lo { lo = mid; continue }
+            if v.measure_text("${shown[0..cut]}…", font) <= room { lo = cut } else { hi = cut }
+        }
+        while lo > 0 && lo < shown.len() && shown.byte(lo) >= 0x80 && shown.byte(lo) < 0xc0 { lo -= 1 }
+        shown = "${shown[0..lo].trim()}…"
+    }
+    v.text_box(key, shown, .Fill, .Hug, style)
+}
+
 priv fn quiet(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
     let c = paint()
     let st = v.style(ui.Style {
-        color: .Some(c.dim), hover_color: .Some(c.ink), radius: 13.0, pad: ui.Insets.xy(10.0, 5.0)
-        font: ui.Font.sized(12.5, ui.FACE_MEDIUM), hover_bg: .Some(c.raised)
+        color: .Some(c.dim), hover_color: .Some(c.ink), radius: 13.0, pad: ui.Insets.xy(10.0, 5.0), bg: .Some(c.raised)
+        font: ui.Font.sized(12.5, ui.FACE_MEDIUM), hover_bg: .Some(c.line)
     })
     v.button_styled(key, label, st, move msg)
 }
@@ -151,6 +171,7 @@ priv fn ready(s: Desk, mut v: ui.View<Msg>) {
     v.key(ui.KeyIn.Down, ui.Mods {}, .Zap(1))
     v.key(ui.KeyIn.Escape, ui.Mods {}, .Narrow)
     v.key(ui.KeyIn.Char { ch: 'f' }, ui.Mods {}, .Wide)
+    v.key(ui.KeyIn.Char { ch: 'i' }, ui.Mods {}, .Details)
     v.key(ui.KeyIn.Char { ch: 'm' }, ui.Mods {}, .Mute)
     v.key(ui.KeyIn.Char { ch: 'l' }, ui.Mods {}, .GoLive)
 }
@@ -214,7 +235,7 @@ priv fn sidebar(s: Desk, mut v: ui.View<Msg>) {
 priv fn section(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg) {
     let c = paint()
     let st = v.style(ui.Style {
-        color: .Some(if on { c.ink } else { c.faint }), hover_color: .Some(c.ink), radius: 13.0, pad: ui.Insets.xy(6.0, 3.0)
+        color: .Some(if on { c.ink } else { c.faint }), hover_color: .Some(c.ink), radius: 13.0, pad: ui.Insets.xy(6.0, 3.0), bg: .Some(ui.Color.clear())
         font: ui.Font.sized(17.0, ui.FACE_SEMIBOLD)
     })
     v.button_styled(key, label, st, move msg)
@@ -268,7 +289,7 @@ priv fn guide(s: Desk, r: Row, mut v: ui.View<Msg>) {
                 let set = s.tape_of(r.id, x.start) is .Some(_)
                 if can { v.on_click(.Watch(x.start)) } else if later { v.on_click(.Tape(x.start)) }
                 v.text("time", x.clock, time)
-                v.text_box("name", x.title, .Fill, .Hug, if airing { strong } else if over && !can { dull } else { plain })
+                line(mut v, "name", x.title, SIDE - 86.0 - (if can { 56.0 } else if later { if set { 76.0 } else { 52.0 } } else { 0.0 }), if airing { strong } else if over && !can { dull } else { plain }, ui.Font.sized(13.5, if airing { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }))
                 if can { v.text("go", if airing { "from start" } else { "▶" }, play) }
                 else if later { v.text("rec", if set { "● will record" } else { "record" }, if set { play } else { time }) }
             }
@@ -296,7 +317,7 @@ priv fn groups(s: Desk, mut v: ui.View<Msg>) {
     for i in 0..s.groups.len() {
         v.row_ix(i, ui.Box { h: .Fixed(36.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(10.0, 0.0), style: st }) { mut v =>
             v.on_click(.Enter(i))
-            v.text_box("name", s.groups[i], .Fill, .Hug, name)
+            line(mut v, "name", s.groups[i], SIDE - 90.0, name, ui.Font.sized(13.5, ui.FACE_REGULAR))
             v.text("n", "${s.sizes[i]}", count)
         }
     }
@@ -309,25 +330,27 @@ priv fn channels(s: Desk, mut v: ui.View<Msg>) {
     let name = v.style(words(c.ink, 13.5, ui.FACE_REGULAR))
     let name_on = v.style(words(c.ink, 13.5, ui.FACE_SEMIBOLD))
     let note = v.style(words(c.faint, 11.5, ui.FACE_REGULAR))
-    let star_off = v.style(ui.Style { color: .Some(c.faint), hover_color: .Some(c.ink), font: ui.Font.aligned(14.0, ui.FACE_REGULAR, .Center) })
-    let star_on = v.style(ui.Style { color: .Some(c.blood), font: ui.Font.aligned(14.0, ui.FACE_REGULAR, .Center) })
+    let star_off = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(c.faint), hover_color: .Some(c.ink), font: ui.Font.aligned(14.0, ui.FACE_REGULAR, .Center) })
+    let star_on = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(c.blood), font: ui.Font.aligned(14.0, ui.FACE_REGULAR, .Center) })
     let tile = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x35303a, 1.0)), radius: 9.0 })
+    let blank = v.style(ui.Style {})
     let letters = v.style(words(c.dim, 12.0, ui.FACE_SEMIBOLD))
     for n in 0..std.num.min(s.shown.len(), LIST_MAX) {
         let r = s.rows[s.shown[n]].clone()
         let on = s.current is .Some(id) && id == r.id
-        let line = s.second_line(r)
-        v.row_ix(r.id, ui.Box { h: .Fixed(if line.len() > 0 { 48.0 } else { 40.0 }), align: .Center, gap: 10.0, pad: ui.Insets.xy(8.0, 0.0), style: if on { lit } else { plain } }) { mut v =>
+        let small = s.second_line(r)
+        v.row_ix(r.id, ui.Box { h: .Fixed(if small.len() > 0 { 48.0 } else { 40.0 }), align: .Center, gap: 10.0, pad: ui.Insets.xy(8.0, 0.0), style: if on { lit } else { plain } }) { mut v =>
             v.on_click(.Play(r.id))
             if s.section is .Tv {
                 let art = s.logos.get_cloned(r.logo) ?? ui.ImageId.none()
-                v.row("logo", ui.Box { w: .Fixed(LOGO_W + 6.0), h: .Fixed(LOGO_H + 4.0), align: .Center, justify: .Center, style: tile }) { mut v =>
+                v.row("logo", ui.Box { w: .Fixed(LOGO_W), h: .Fixed(LOGO_H), align: .Center, justify: .Center, style: if art.is_none() { tile } else { blank } }) { mut v =>
                     if art.is_none() { v.text("letters", initials(r.title), letters) } else { v.image("art", ui.Size { w: LOGO_W, h: LOGO_H }, art) }
                 }
             }
             v.col("words", ui.Box { gap: 2.0 }) { mut v =>
-                v.text_box("name", r.title, .Fill, .Hug, if on { name_on } else { name })
-                if line.len() > 0 { v.text_box("line", line, .Fill, .Hug, note) }
+                let room = SIDE - 78.0 - (if s.section is .Tv { LOGO_W + 10.0 } else if s.deleting == r.id { 26.0 } else { 0.0 })
+                line(mut v, "name", r.title, room, if on { name_on } else { name }, ui.Font.sized(13.5, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }))
+                if small.len() > 0 { line(mut v, "line", small, room, note, ui.Font.sized(11.5, ui.FACE_REGULAR)) }
             }
             if s.section is .Tapes {
                 let sure = s.deleting == r.id
@@ -372,9 +395,15 @@ priv fn stage(s: Desk, mut v: ui.View<Msg>) {
                 v.text("pick", if s.kind is .Live { "This channel isn't working right now" } else { "This can't be played right now" }, big)
                 v.text("tip", if s.trouble.len() > 0 { s.trouble } else { if s.kind is .Live { "Every copy was tried. It will keep trying." } else { "Your provider didn't send it. Try again in a moment." } }, small)
             } else if !s.picture {
+                let art = if s.channel() is .Some(r) { s.logos.get_cloned(r.logo) ?? ui.ImageId.none() } else { ui.ImageId.none() }
+                if !art.is_none() {
+                    v.image("art", ui.Size { w: LOGO_W * 2.0, h: LOGO_H * 2.0 }, art)
+                    v.spacer("under", .Fixed(1.0), .Fixed(10.0))
+                }
                 drop(mut v, "drop", false)
                 v.text("pick", "Opening ${s.title}", big)
             }
+            if s.details && s.pace.len() > 0 { v.row("pace", ui.Box { w: .Hug, style: toast }) { mut v => v.text("p", s.pace, toast_words) } }
             if s.toast.len() > 0 {
                 v.row("toast", ui.Box { w: .Hug, style: toast }) { mut v => v.text("t", s.toast, toast_words) }
             }
@@ -417,7 +446,7 @@ priv fn bar(s: Desk, mut v: ui.View<Msg>) {
         v.row("about", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
             v.text("title", s.title, title)
             let on_now = s.show_at(s.clock)
-            v.text_box("now", if s.choosing { "" } else { s.now_on }, .Fill, .Hug, small)
+            line(mut v, "now", if s.choosing { "" } else { s.now_on }, std.num.max(room - 520.0, 60.0), small, ui.Font.sized(12.5, ui.FACE_REGULAR))
             if s.kind is .Live && !s.choosing && on_now is .Some(x) && s.channel() is .Some(r) && r.archive { quiet(mut v, "over", "Watch from the start", .Watch(x.start)) }
             if s.kind is .Live && !s.choosing && s.channel() is .Some(r) { quiet(mut v, "tape", if s.tape_of(r.id, 0) is .Some(_) { "● Stop recording" } else { "Record" }, .Tape(0)) }
             if !(s.kind is .Film) && !s.choosing { quiet(mut v, "guide", if s.guide { "Hide guide" } else { "Guide" }, .Guide) }

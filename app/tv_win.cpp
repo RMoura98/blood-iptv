@@ -25,7 +25,8 @@ struct TvState {
     double pos, start, end; // seconds, on the stream's own clock
     double idle;            // seconds since the mouse last moved
     double date;            // the player doesn't say, so the app works it out
-    int32_t playing, waiting, failed, ready, visible;
+    int32_t playing, waiting, failed, ready, visible, wide, high;
+    double shown, missed;   // frames
 };
 
 // Listens to one player. The player may still be talking after it has been replaced.
@@ -72,6 +73,9 @@ static RECT placed;
 static bool muted, told, broken, awake;
 static POINT mouse;
 static ULONGLONG moved;
+static double aim; // where to jump once the last jump is over and the bar has stopped moving
+static ULONGLONG aimed;
+static bool aiming;
 
 static bool ok(HRESULT hr, const char *what) {
     if (SUCCEEDED(hr)) return true;
@@ -248,7 +252,7 @@ void tv_inset(double l, double t, double r, double b, double radius, int32_t rgb
 void tv_open(const uint8_t *url, size_t n) {
     if (!window || broken) return;
     stop();
-    told = false;
+    told = aiming = false;
     SetRectEmpty(&placed);
     ears = new Ears();
     IMFAttributes *a = nullptr;
@@ -287,7 +291,10 @@ void tv_awake(int32_t on) {
 }
 
 void tv_seek(double at) {
-    if (engine_ex) engine_ex->SetCurrentTimeEx(at, MF_MEDIA_ENGINE_SEEK_MODE_APPROXIMATE);
+    // Dragging asks for dozens of jumps, and the player hangs when they pile up.
+    aim = at;
+    aimed = GetTickCount64();
+    aiming = true;
 }
 
 void tv_state(TvState *out) {
@@ -298,7 +305,11 @@ void tv_state(TvState *out) {
     if (broken) out->failed = 1;
     if (!engine) return;
     place();
-    out->pos = engine->GetCurrentTime();
+    if (aiming && engine_ex && GetTickCount64() - aimed >= 200 && !engine->IsSeeking() && engine->GetReadyState() >= MF_MEDIA_ENGINE_READY_HAVE_METADATA) {
+        aiming = false;
+        engine_ex->SetCurrentTimeEx(aim, MF_MEDIA_ENGINE_SEEK_MODE_APPROXIMATE);
+    }
+    out->pos = aiming || engine->IsSeeking() ? aim : engine->GetCurrentTime();
     IMFMediaTimeRange *r = nullptr;
     if (SUCCEEDED(engine->GetSeekable(&r)) && r) {
         DWORD n = r->GetLength();
@@ -308,6 +319,16 @@ void tv_state(TvState *out) {
     if (!isfinite(out->end)) out->end = out->pos;
     out->ready = engine->GetReadyState() >= MF_MEDIA_ENGINE_READY_HAVE_CURRENT_DATA;
     out->visible = ears->first != 0;
+    DWORD nx = 0, ny = 0;
+    if (SUCCEEDED(engine->GetNativeVideoSize(&nx, &ny))) { out->wide = (int32_t)nx; out->high = (int32_t)ny; }
+    if (engine_ex) {
+        PROPVARIANT n;
+        PropVariantInit(&n);
+        if (SUCCEEDED(engine_ex->GetStatistics(MF_MEDIA_ENGINE_STATISTIC_FRAMES_RENDERED, &n))) out->shown = n.ulVal;
+        PropVariantClear(&n);
+        if (SUCCEEDED(engine_ex->GetStatistics(MF_MEDIA_ENGINE_STATISTIC_FRAMES_DROPPED, &n))) out->missed = n.ulVal;
+        PropVariantClear(&n);
+    }
     out->waiting = ears->waiting != 0;
     out->playing = !engine->IsPaused() && !engine->IsEnded();
     IMFMediaError *e = nullptr;

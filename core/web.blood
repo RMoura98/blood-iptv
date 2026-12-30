@@ -170,7 +170,7 @@ pub fn serve_client(cfg: Config, hub: Shared<Mutex<State>>, starts: std.sync.Cha
         if !allowed(cfg, p[skip], p[skip + 1]) { reply(fd, "403 Forbidden", "text/plain", ""); return }
         let file = p[skip + 2].clone()
         let id = digits(stem(file)) ?? { not_found(fd); return }
-        if file.ends_with(".m3u8") { hls(cfg, hub, starts, fd, peer, id) }
+        if file.ends_with(".m3u8") { hls(cfg, hub, starts, fd, peer, id, if param(a, "as") == "windows" { 1 } else { 6 }) }
         else { stream(cfg, hub, starts, fd, peer, id, digits(param(a, "ago")) ?? 0) }
         return
     }
@@ -203,14 +203,14 @@ priv fn unavailable(fd: std.os.Fd) needs { Outside } {
     reply(fd, "503 Service Unavailable", "text/plain", "No copy of this channel is working right now\n")
 }
 
-priv fn hls(cfg: Config, hub: Shared<Mutex<State>>, starts: std.sync.Channel<(u64, u64)>, fd: std.os.Fd, peer: u32, id: u64) needs { Outside } {
+priv fn hls(cfg: Config, hub: Shared<Mutex<State>>, starts: std.sync.Channel<(u64, u64)>, fd: std.os.Fd, peer: u32, id: u64, least: u64) needs { Outside } {
     let run = open_channel(hub, starts, id, peer) ?? { unavailable(fd); return }
     let prefix = "/live/${cfg.username}/${cfg.password}/$id"
     let text = Shared.with_mutex(hub, { mut s =>
         let i = s.running(id, run) ?? return ""
         let n = s.lives[i].segments.len()
         if n > 0 { s.lives[i].told_ms = s.lives[i].segments[n - 1].at_ms + s.lives[i].segments[n - 1].duration_ms.to_i64() }
-        playlist(s.lives[i], prefix)
+        playlist(s.lives[i], prefix, least)
     })
     if text.len() == 0 { unavailable(fd); return }
     reply(fd, "200 OK", "application/vnd.apple.mpegurl", text)

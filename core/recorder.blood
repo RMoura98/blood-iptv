@@ -48,7 +48,7 @@ priv fn wanted(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64) -> boo
     Shared.with_mutex(hub, { mut s =>
         let i = s.running(id, run) ?? return false
         if s.lives[i].clients > 0 { s.lives[i].seen_ns = now }
-        !s.lives[i].stop && now - std.num.min(s.lives[i].seen_ns, now) < cfg.keep_minutes * 60 * SECOND_NS
+        !s.lives[i].stop && !s.lives[i].again && now - std.num.min(s.lives[i].seen_ns, now) < cfg.keep_minutes * 60 * SECOND_NS
     })
 }
 
@@ -92,13 +92,28 @@ pub fn record(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64) needs {
     for n in names { std.sys.Fs.remove(std.path.join(buffer_path(cfg), n)) ?? () }
 }
 
-priv fn record_from(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, title: str, sources: Vec<Source>, peer: u32) needs { Outside } {
+priv fn record_from(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, title: str, offered: Vec<Source>, peer: u32) needs { Outside } {
     let t = Tape { cutter: Cutter.new(2000), seq: 0, jump: false, saved: 0, disk_failed: false }
+    let sources = offered.clone()
     let rests: Vec<u64> = Vec.filled(sources.len(), 0)
     let began = std.sys.Clock.now()
     let at: u64 = 0
     let last: Option<u64> = .None
-    while wanted(cfg, hub, id, run) {
+    loop {
+        // Another quality: same recording, other copy.
+        let order: Option<Vec<Source>> = Shared.with_mutex(hub, { mut s =>
+            let i = s.running(id, run) ?? return .None
+            if !s.lives[i].again { return .None }
+            s.lives[i].again = false
+            let at = s.catalog.by_id.get_cloned(id) ?? return .None
+            .Some(order_for(s.catalog.stations[at].sources, s.cfg.quality))
+        })
+        if order is .Some(o) {
+            sources = o.clone()
+            rests = Vec.filled(sources.len(), 0)
+            last = .None
+        }
+        if !wanted(cfg, hub, id, run) { break }
         // Best copy first, skipping any that failed a moment ago.
         let now = std.sys.Clock.now()
         let pick: Option<u64> = .None
@@ -154,6 +169,7 @@ priv fn record_from(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, t
             return
         }
         if t.cutter.finish() is .Some(rest) { let _ = keep(cfg, hub, id, run, mut t, [rest.clone()]) }
+        if Shared.with_mutex(hub, { mut s => if s.running(id, run) is .Some(i) { s.lives[i].again && !s.lives[i].stop } else { false } }) { continue }
         if ending is .Stopped { return }
         // An archive that stopped part-way can't be picked up again, so what is here is all there is.
         let over = Shared.with_mutex(hub, { mut s =>

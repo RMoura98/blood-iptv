@@ -7,6 +7,8 @@ D=os.path.dirname(os.path.abspath(__file__))
 CH=[dict(num=1,name="PT: RTP 1 FHD",stream_type="live",stream_id=101,stream_icon="http://127.0.0.1:%d/logo/1.png"%PORT,epg_channel_id="rtp1.pt",category_id="1",tv_archive=1,tv_archive_duration="3"),
     dict(num=2,name="PT: RTP1 HD",stream_type="live",stream_id="102",stream_icon="",epg_channel_id=None,category_id=1,tv_archive=0,tv_archive_duration=0),
     dict(num=3,name="PT: SIC HD",stream_type="live",stream_id=103,stream_icon=None,epg_channel_id="sic.pt",category_id="1",tv_archive=0,tv_archive_duration=0)]
+if "smooth" in sys.argv:
+    CH=[dict(num=k,name="PT: "+n,stream_type="live",stream_id=i,stream_icon="",epg_channel_id="",category_id="1",tv_archive=0,tv_archive_duration=0) for k,(i,n) in enumerate((("104","Fifty"),("105","Interlaced"),("103","Plain")))]
 def png(r,g,b,w=120,h=90):
     k=lambda t,d:struct.pack(">I",len(d))+t+d+struct.pack(">I",zlib.crc32(t+d))
     return b"\x89PNG\r\n\x1a\n"+k(b"IHDR",struct.pack(">IIBBBBB",w,h,8,2,0,0,0))+k(b"IDAT",zlib.compress((b"\0"+bytes((r,g,b))*w)*h))+k(b"IEND",b"")
@@ -89,7 +91,7 @@ class H(BaseHTTPRequestHandler):
             if i in dead:s.send_response(404);s.end_headers();return
             # One connection only, and like real panels it is slow to notice that the last one closed.
             if sum(open_n.values())>=1 or time.time()-closed[0]<1.5:log.append('refused');s.send_response(403);s.end_headers();return
-            f=open(D+("/b.ts" if i=="102" else "/a.ts"),"rb")
+            f=open(D+{"102":"/b.ts","104":"/p50.ts","105":"/i25.ts"}.get(i,"/a.ts"),"rb")
             s.send_response(200);s.send_header("Content-Type","video/mp2t");s.end_headers()
             with lock:open_n[i]=open_n.get(i,0)+1;peak[0]=max(peak[0],sum(open_n.values()))
             size=os.path.getsize(f.name);rate=size/300;sent=0;t=time.time()

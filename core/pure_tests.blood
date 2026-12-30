@@ -270,3 +270,11 @@ test "a recording takes the only connection, and keeps it" {
     s.end_take(1, 100)
     assert s.takes.len() == 0 && s.claim(0, 1, 9, 60_000_000_000) == .Wait
 }
+
+test "raised letters are read as plain ones" {
+    let plain = label("PT: Sport TV 1 FHD", "", "PT")
+    for n in ["Sport TV 1 ᴸᴼᵂ", "Sport TV 1ᴸᴼᵂ", "Sport TV 1 ᴴᴰ", "SPORT TV 1 ᶠᴴᴰ", "Sport TV 1 ⁴ᴷ ᴴᴱⱽᶜ", "Sport TV 1 ʟᴏᴡ", "Sport TV 1 ʰᵈ"] { assert label(n, "", "PT").key == plain.key }
+    assert label("Sport TV 1 ᴸᴼᵂ", "", "PT").quality == "SD" && label("Sport TV 1 ᴸᴼᵂ", "", "PT").title == "Sport TV 1"
+    assert label("Sport TV 2 ᴸᴼᵂ", "", "PT").key != plain.key && label("Não ᴴᴰ", "", "PT").title == "Não"
+    assert label("⚡ Sport Tv 👶🏽", "", "PT").title == "Sport Tv" && label("Кино 日本", "", "").title == "Кино 日本"
+}

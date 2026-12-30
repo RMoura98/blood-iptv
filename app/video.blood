@@ -13,6 +13,11 @@ pub struct TvState {
     pub failed: i32 = 0
     pub ready: i32 = 0
     pub visible: i32 = 0
+    /// The picture's size, and frames shown and skipped so far.
+    pub wide: i32 = 0
+    pub high: i32 = 0
+    pub shown: f64 = 0.0
+    pub missed: f64 = 0.0
 }
 
 pub extern service Tv {

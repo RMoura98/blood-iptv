@@ -31,6 +31,8 @@ pub struct Live {
     pub quality: str
     pub switches: u64
     pub stop: bool
+    /// Another quality was asked for: carry on with the copy that suits it best.
+    pub again: bool
     pub trouble: str
     /// A programme from the provider's archive, which has a beginning and an end.
     pub replay: bool
@@ -90,10 +92,11 @@ pub fn State.replace(mut s: State, cfg: Config, move catalog: Catalog) {
     for i in 0..s.lives.len() { s.lives[i].stop = true }
 }
 
-/// Prefers another quality from now on, and restarts what is playing to use it.
+/// Prefers another quality from now on. What is playing changes over without losing its buffer,
+/// so a viewer who is behind stays where they are.
 pub fn State.prefer(mut s: State, quality: str) {
     s.cfg.quality = quality.clone()
-    for i in 0..s.lives.len() { s.lives[i].stop = true }
+    for i in 0..s.lives.len() { if !s.lives[i].replay { s.lives[i].again = true } }
 }
 
 /// Whether `id` is something that can be opened.
@@ -153,7 +156,7 @@ pub fn State.join(mut s: State, id: u64, peer: u32, now: u64) -> (u64, bool) {
     s.next_run += 1
     s.lives.push(Live {
         id, run, segments: [], next_seq: 0, jumps_gone: 0, bytes: 0, clients: 0, seen_ns: now, peer,
-        provider: .None, source: "", quality: "", switches: 0, stop: false, trouble: "",
+        provider: .None, source: "", quality: "", switches: 0, stop: false, again: false, trouble: "",
         replay: s.replays.find_index({ r => r.id == id }) is .Some(_), ended: false, fresh_ms: 0, told_ms: 0,
     })
     (run, true)
@@ -235,9 +238,10 @@ pub fn State.release(mut s: State, provider: u64, now: u64) {
 }
 
 /// The HLS playlist for a recording: the whole buffer, so players can pause and rewind.
-pub fn playlist(l: Live, prefix: str) -> str {
-    // macOS refuses to start a live stream that announces less than this.
-    let longest: u64 = 6
+pub fn playlist(l: Live, prefix: str, least: u64) -> str {
+    // macOS refuses to start a live stream that announces less than six seconds. Windows waits
+    // that long before it looks for more, so it gets the real length.
+    let longest = least
     for x in l.segments { longest = std.num.max(longest, (x.duration_ms + 999) / 1000) }
     let first: u64 = if l.segments.len() > 0 { l.segments[0].seq } else { l.next_seq }
     let out = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:$longest\n#EXT-X-MEDIA-SEQUENCE:$first\n#EXT-X-DISCONTINUITY-SEQUENCE:${l.jumps_gone}\n"

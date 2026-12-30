@@ -46,6 +46,18 @@ key(0x20);key(0x25);key(0x25);time.sleep(4);shot("6-behind")
 key(0x28);time.sleep(12);shot("7-next-channel")
 key(0x46);time.sleep(6);shot("8-full-screen");key(0x1B);time.sleep(3)
 ctl("revive/101");key(0x26);time.sleep(12);shot("9-back")
+# Drag the play bar back the way a hand does. The picture has to keep moving afterwards.
+def moving():
+    q=ImageGrab.grab((345,120,980,520)).tobytes();time.sleep(2);return ImageGrab.grab((345,120,980,520)).tobytes()!=q
+def at(x,y):
+    p=T.POINT(x,y);u.ClientToScreen(h,C.byref(p));u.SetCursorPos(p.x,p.y)
+def drag(a,b,y=614):
+    at(a,y);time.sleep(.2);u.mouse_event(2,0,0,0,0)
+    for k in range(41):at(a+(b-a)*k//40,y);time.sleep(.03)
+    u.mouse_event(4,0,0,0,0)
+time.sleep(20);dragged=[]
+for a,b in((715,520),(530,640),(640,490)):drag(a,b);time.sleep(6);dragged.append(moving());shot(f"9-dragged-{len(dragged)}")
+print("moving after each drag:",dragged)
 key(0x47);time.sleep(2);shot("20-guide");click(150,133);time.sleep(9);shot("21-from-start")
 key(0x47);time.sleep(1);click(75,26);time.sleep(3);shot("22-movies");click(120,150);time.sleep(8);shot("23-film")
 click(650,614);time.sleep(6);shot("24-film-skipped")
@@ -58,7 +70,14 @@ alive=a.poll() is None
 u.PostMessageW(h,0x10,0,0)
 try:print("closed by its own button:",a.wait(10))
 except S.TimeoutExpired:print("did not close");a.kill()
+# How smooth sport is: fifty pictures a second, and interlaced.
+for n,f,x in(("p50","testsrc2=s=1280x720:r=50,format=yuv420p",[]),("i25","testsrc2=s=1920x1080:r=50,format=yuv420p,tinterlace=interleave_top",["-flags","+ilme+ildct","-x264-params","tff=1"])):
+    ff("-f","lavfi","-i",f,"-f","lavfi","-i","sine","-t","60","-c:v","libx264","-preset","superfast","-b:v","6M","-g","100","-bf","2",*x,"-c:a","aac","-f","mpegts",f"{w}/{n}.ts")
+smooth=S.Popen([sys.executable,w+"/fake_provider.py","19002","smooth"],stdout=S.DEVNULL,stderr=S.DEVNULL);time.sleep(2)
+json.dump({"port":8080,"username":"x","password":"y","country":"PT","buffer_dir":".","providers":[{"name":"T","kind":"xtream","url":"http://127.0.0.1:19002","username":"bob","password":"pw"}]},open(home+"/settings.json","w"))
+log3=open(shots+"/smooth.log","w");c=S.Popen([exe],env=dict(env,BLOOD_IPTV_AUTOPLAY="1"),stderr=log3,stdout=log3);time.sleep(12);h=window(c.pid);front(h);key(0x49);time.sleep(16);shot("50-fifty");key(0x28);time.sleep(28);shot("51-interlaced");c.kill();smooth.kill()
+print(open(shots+"/smooth.log",encoding="utf-8",errors="replace").read())
 json.dump({"port":8080,"username":"x","password":"y","country":"PT","buffer_dir":".","providers":[{"name":"T","kind":"m3u","url":"http://127.0.0.1:19001/list.m3u"}]},open(home+"/settings.json","w"))
 log2=open(shots+"/playlist.log","w");b=S.Popen([exe],env=dict(env,BLOOD_IPTV_AUTOPLAY="1"),stderr=log2,stdout=log2);time.sleep(16);h=window(b.pid);front(h);key(0x47);time.sleep(2);shot("30-playlist-guide");b.kill()
 fake.kill();log.close();text=open(shots+"/play.log",encoding="utf-8",errors="replace").read();print(text);print(open(shots+"/setup.log").read())
-n=text.count("picture after");print("still running:",alive,"pictures:",n);sys.exit(not(alive and n>=9 and "playing PT: RTP1 HD" in text))
+n=text.count("picture after");print("still running:",alive,"pictures:",n);sys.exit(not(alive and all(dragged) and n>=9 and "playing PT: RTP1 HD" in text))

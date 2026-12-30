@@ -84,6 +84,7 @@ pub enum Msg {
     Seek(f32)
     GoLive
     Mute
+    Details
     Choose
     Prefer(str)
     Wide
@@ -156,6 +157,17 @@ pub struct Desk {
     pub picture: bool = false
     pub opened_at: u64 = 0
     pub tv: TvState = TvState {}
+    /// Paused by the viewer, rather than stuck.
+    pub held: bool = false
+    /// Where the picture last was, and since when it hasn't moved.
+    pub still_at: f64 = 0.0
+    pub still_since: u64 = 0
+    /// Frames shown and missed at the last count, and the line made from them.
+    pub counted_at: u64 = 0
+    pub shown_then: f64 = 0.0
+    pub missed_then: f64 = 0.0
+    pub details: bool = false
+    pub pace: str = ""
     pub muted: bool = false
     pub wide: bool = false
 }
