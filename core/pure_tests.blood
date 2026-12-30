@@ -171,3 +171,46 @@ test "one entry per channel, whether or not it names its country" {
     assert order_for(c.stations[0].sources, "4K")[0].quality == "Full HD"
     for i in 0..c.stations.len() { assert c.by_id.get_cloned(c.stations[i].id) == Option<u64>.Some(i) }
 }
+
+test "a guide file is read in pieces, keeping only our channels" {
+    let r = GuideReader.new(["RTP1.pt"], 0, 4_000_000_000)
+    let text = "<tv><programme start=\"20261230200000 +0100\" stop=\"20261230210000 +0100\" channel=\"rtp1.PT\"><title lang=\"pt\">Um &amp; Dois</title></programme><programme start=\"20261230190000\" stop=\"20261230200000\" channel=\"x\"><title>No</title></programme><programme channel='rtp1.pt' start='20261230180000 +0000' stop='20261230190000 +0000'><title><![CDATA[Antes]]></title></programme></tv>"
+    let b = std.bytes.of_str(text)
+    // Every possible cut, including through the middle of a tag.
+    for i in 0..b.len() { r.feed(b[i..i + 1]); if i % 7 == 0 { r.drain() } }
+    r.finish()
+    let got = r.guide.of("rtp1.PT")
+    assert got.len() == 2 && got[0].title == "Antes" && got[1].title == "Um & Dois"
+    assert got[1].start == got[0].stop
+    assert r.guide.on_air("RTP1.PT", got[1].start + 5) == "Um & Dois" && r.guide.on_air("RTP1.PT", got[1].stop) == ""
+}
+
+test "film downloads track what has arrived" {
+    let f = Film.new(1, "u", 0)
+    f.got(100, 200)
+    f.got(300, 400)
+    assert f.gap(0) == 0 && f.gap(150) == 200
+    f.got(200, 300)
+    assert f.gap(100) == 400
+    assert parse_range("bytes=0-1", 10) == (0, 2) && parse_range("bytes=4-", 10) == (4, 10) && parse_range("bytes=-3", 10) == (7, 10) && parse_range("bytes=8-99", 10) == (8, 10)
+}
+
+test "the delay counts from the provider's newest picture" {
+    let c = Catalog.empty()
+    c.accounts.push(Account { limit: 1, offset_s: 0, loaded: true, root: "" })
+    let s = State.new(Config { username: "a", password: "b", providers: [Provider { url: "http://h" }] }, move c)
+    let _ = s.join(5, 1, 0)
+    // The first ten seconds arrive at once.
+    for i in 0..5u64 { let _ = s.append(0, Segment { seq: i, at_ms: 1_000_000 - 2000, duration_ms: 2000, bytes: 1, jump: false }, 60_000, 1000) }
+    let first = s.lives[0].segments[0].at_ms
+    assert s.delay(5, first, 1_000_000) == Option<i64>.Some(10_000)
+    assert s.delay(5, first + 10_000, 1_003_000) == Option<i64>.Some(3_000)
+}
+
+test "both shapes of an episode list" {
+    let a = std.json.Value.parse(r#"{"episodes":{"2":[{"id":"9","episode_num":1,"title":"C","container_extension":"mkv","season":2}],"1":[{"id":8,"episode_num":"2","title":"B","container_extension":"MP4","season":1},{"id":"7","episode_num":1,"title":"A","container_extension":"mkv","season":1}]}}"#) ?? std.json.Value.from_i64(0)
+    let e = read_episodes(a)
+    assert e.len() == 3 && e[0].name == "A" && e[1].name == "B" && e[1].ext == "mp4" && e[2].name == "C"
+    let b = std.json.Value.parse(r#"{"episodes":[[{"id":"7","episode_num":1,"title":"A","container_extension":"mkv","season":1}]]}"#) ?? std.json.Value.from_i64(0)
+    assert read_episodes(b).len() == 1
+}

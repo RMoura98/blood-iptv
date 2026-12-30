@@ -1,7 +1,7 @@
 name: build
 on:
   push:
-    branches: [main, app]
+    branches: [main, app, guide]
   pull_request:
   workflow_dispatch:
 permissions:

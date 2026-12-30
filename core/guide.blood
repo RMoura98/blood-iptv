@@ -67,7 +67,8 @@ pub fn GuideReader.finish(mut r: GuideReader) {
     r.guide.loaded = true
 }
 
-priv fn GuideReader.drain(mut r: GuideReader) {
+/// Takes whole programmes out of what has arrived.
+pub fn GuideReader.drain(mut r: GuideReader) {
     let open = std.bytes.of_str("<programme")
     let shut = std.bytes.of_str("</programme>")
     let at: u64 = 0

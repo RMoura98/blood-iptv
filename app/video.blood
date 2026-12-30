@@ -7,6 +7,7 @@ pub struct TvState {
     pub start: f64 = 0.0
     pub end: f64 = 0.0
     pub idle: f64 = 0.0
+    pub date: f64 = 0.0
     pub playing: i32 = 0
     pub waiting: i32 = 0
     pub failed: i32 = 0
@@ -23,5 +24,6 @@ pub extern service Tv {
     fn play(on: i32) = "tv_play"
     fn mute(on: i32) = "tv_mute"
     fn seek(at: f64) = "tv_seek"
+    fn zone(at: f64) -> i32 = "tv_zone"
     fn state(mut out: TvState) = "tv_state"
 }
