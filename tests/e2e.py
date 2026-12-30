@@ -174,12 +174,15 @@ try:
     x=frames(f"{W}/late.mp4","0:v");y=frames(f"{W}/f1.mkv","0:v")[0];ok("skipping ahead lands on the right frames",len(x[0])>90 and x[0]==y[4*144:4*144+len(x[0])] and not x[1],f"{len(x[0])} frames {x[1][:200]}")
     # Films without an index
     def pieces(i):r=urllib.request.urlopen(f"{F}/{i}.mkv.m3u8");return r.url.rsplit("/",1)[0],re.findall(r"#EXTINF:([\d.]+)",r.read().decode())
-    whole=frames(f"{W}/long.mkv","0:v")[0];ctl("freeze","slow");t0=time.time();u,q=pieces(506);first=time.time()-t0
-    ok("a film without an index opens without a full download",first<6 and len(q)==30 and abs(sum(map(float,q))-360)<1,f"{first:.1f}s of about {os.path.getsize(f'{W}/f6.mkv')/3.2e6:.0f}s, {len(q)} pieces, {sum(map(float,q)):.1f}s long")
+    whole=frames(f"{W}/long.mkv","0:v")[0];size=os.path.getsize(f"{W}/f6.mkv");ctl("freeze","slow")
+    # Counted in bytes and connections, since the pretend provider is not equally fast everywhere.
+    def cost(f):a=ctl("stats");t0=time.time();r=f();b=ctl("stats");return r,(b["film_bytes"]-a["film_bytes"])/size,b["films"]-a["films"],time.time()-t0
+    (u,q),part,n,took=cost(lambda:pieces(506))
+    ok("a film without an index opens without a full download",part<.2 and len(q)==30 and abs(sum(map(float,q))-360)<1,f"{part:.0%} of it in {took:.1f}s, {len(q)} pieces, {sum(map(float,q)):.1f}s long")
     head=get(f"{u}/init.mp4?a=0")[1]
     for k in(24,12,14,29,3):
-        t0=time.time();b=get(f"{u}/{k}.m4s?a=0",60)[1];took=time.time()-t0;open(f"{W}/late.mp4","wb").write(head+b);x=frames(f"{W}/late.mp4","0:v");n=k*288//250*250
-        ok(f"skipping to {k*12}s in it lands on the right frames",len(x[0])>30 and x[0]==whole[n:n+len(x[0])] and not x[1] and took<12,f"{len(x[0])} frames in {took:.1f}s {x[1][:200]}")
+        b,part,tries,took=cost(lambda:get(f"{u}/{k}.m4s?a=0",60)[1]);open(f"{W}/late.mp4","wb").write(head+b);x=frames(f"{W}/late.mp4","0:v");n=k*288//250*250
+        ok(f"skipping to {k*12}s in it lands on the right frames",len(x[0])>30 and x[0]==whole[n:n+len(x[0])] and not x[1] and part<.35 and tries<=5,f"{len(x[0])} frames for {part:.0%} of the film, {tries} connections, {took:.1f}s {x[1][:200]}")
     ctl("revive","slow")
     for i,like in((506,"long"),(507,"f1"),(508,"f8")):
         x=frames(f"{F}/{i}.mkv.m3u8","0:v");y=frames(f"{W}/{like}.mkv","0:v");d=len(y[0])-len(x[0])
