@@ -10,6 +10,7 @@ for n,src,hz in(("a","testsrc2",440),("b","smptebars",880)):
     ff("-f","lavfi","-i",src+"=s=1280x720:r=25,format=yuv420p","-f","lavfi","-i",f"sine={hz}","-t","300","-c:v","libx264","-preset","ultrafast","-g","50","-c:a","aac",*(["-output_ts_offset","5000"] if n=="b" else []),"-f","mpegts",f"{w}/{n}.ts")
 def film(*a):ff("-f","lavfi","-i","testsrc2=s=1280x720:r=24,format=yuv420p","-f","lavfi","-i","sine=440:r=48000","-t","600","-c:v","libx264","-preset","ultrafast","-g","48","-bf","3",*a)
 film("-c:a","aac",f"{w}/f1.mkv");film("-c:a","ac3",f"{w}/f3.mkv");ff("-i",f"{w}/f1.mkv","-c","copy",f"{w}/f2.mp4")
+film("-c:a","libmp3lame",f"{w}/f4.avi");ff("-i",f"{w}/f4.avi","-t","60","-c:v","mpeg4","-vtag","XVID","-bf","2","-c:a","copy",f"{w}/f5.avi")
 shutil.copy(here+"/fake_provider.py",w)
 fake=S.Popen([sys.executable,w+"/fake_provider.py","19001"],stdout=S.DEVNULL,stderr=S.DEVNULL);time.sleep(2)
 home=w+"/home";os.makedirs(home);env=dict(os.environ,BLOOD_IPTV_HOME=home)
@@ -63,6 +64,7 @@ key(0x47);time.sleep(1);click(75,26);time.sleep(3);shot("22-movies");click(120,1
 click(650,614);time.sleep(6);shot("24-film-skipped")
 click(145,26);time.sleep(3);click(120,150);time.sleep(3);shot("25-episodes");click(120,190);time.sleep(6);shot("26-episode-mp4")
 click(75,26);time.sleep(1);click(120,230);time.sleep(8);shot("27-dolby")
+click(75,26);time.sleep(1);click(120,270);time.sleep(8);shot("29-avi");click(650,614);time.sleep(6);shot("30-avi-skipped");click(120,310);time.sleep(8);shot("31-xvid")
 click(25,26);time.sleep(1);click(120,202);time.sleep(8);shot("28-tv-again")
 # Record what is on, stop, and watch it.
 key(0x52);time.sleep(9);shot("40-recording");key(0x52);time.sleep(2);click(235,26);time.sleep(2);shot("41-recordings");click(120,110);time.sleep(7);shot("42-watching-it")

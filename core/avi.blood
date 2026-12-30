@@ -1,0 +1,690 @@
+/// Repackages AVI films with H.264 video for the Mac's player, which doesn't open AVI. The picture
+/// and sound are copied as they are into MPEG-TS pieces. Windows opens AVI by itself.
+namespace blood_iptv
+
+/// One stretch of the film. `len` runs on past `body`, for the end of the last frame of sound.
+@derive(Copy)
+priv struct Stretch { at: u64, body: u64, len: u64, first: u64, count: u64, heard: u64 }
+
+/// One stream, from its header. `units` of it last `units * scale / rate` seconds.
+@derive(Copy)
+priv struct Strand { id: u64, scale: u64, rate: u64, unit: u64, begin: u64, kind: u64 }
+
+pub struct Avi {
+    parts: Vec<Stretch>
+    video: Strand
+    sounds: Vec<Strand>
+    /// Frames.
+    total: u64
+    /// Bytes in the length before each unit of video, or zero when start codes divide them.
+    sized: u64
+    /// The decoder's settings with start codes, when the film keeps them in its header.
+    setup: Vec<u8>
+    order: Order
+    /// How many frames the picture is held back, so that none is shown before it is decoded.
+    late: u64
+    pub trouble: str
+}
+
+/// What a frame's header needs from the stream's settings, to tell where the frame is shown.
+@derive(Copy)
+priv struct Order { frame_bits: u64, way: u64, bits: u64, whole: bool, planes: bool }
+
+@derive(Copy)
+priv struct Chunk { at: u64, len: u64, stream: u64, key: bool }
+
+@derive(Copy)
+priv struct Shot { at: u64, len: u64, dts: u64, pts: u64, key: bool }
+
+/// No film reaches this far, so a place beyond it is damage.
+priv const FAR: u64 = 1 << 48
+priv const MP3: u64 = 0x55
+priv const AC3: u64 = 0x2000
+
+priv fn no_avi(why: str) -> Avi {
+    let s = Strand { id: 0, scale: 1, rate: 25, unit: 0, begin: 0, kind: 0 }
+    Avi { parts: [], video: s, sounds: [], total: 0, sized: 0, setup: [], order: Order { frame_bits: 4, way: 2, bits: 4, whole: true, planes: false }, late: 0, trouble: why.clone() }
+}
+
+priv fn le(b: [u8], at: u64, n: u64) -> u64 {
+    let v: u64 = 0
+    if at + n > b.len() { return 0 }
+    for i in 0..n { v = v | b[at + i].to_u64() << (8 * i) }
+    v
+}
+
+priv fn tag(b: [u8], at: u64) -> str { if at + 4 > b.len() { "" } else { std.text.from_utf8_lossy(b[at..at + 4]) } }
+
+/// The stream a chunk such as `01wb` belongs to.
+priv fn stream_of(b: [u8], at: u64) -> Option<u64> {
+    if at + 4 > b.len() || b[at] < 48 || b[at] > 57 || b[at + 1] < 48 || b[at + 1] > 57 { return .None }
+    let kind = tag(b, at)
+    if !(kind.ends_with("dc") || kind.ends_with("db") || kind.ends_with("wb")) { return .None }
+    .Some((b[at].to_u64() - 48) * 10 + b[at + 1].to_u64() - 48)
+}
+
+pub fn is_avi(top: [u8]) -> bool { tag(top, 0) == "RIFF" && tag(top, 8) == "AVI " }
+
+pub fn open_avi(read: |u64, u64| -> Option<std.bytes.Bytes>) -> Avi {
+    let gone = "The film could not be read."
+    let head: Option<std.bytes.Bytes> = .None
+    let movi: u64 = 0
+    let old: Vec<Chunk> = []
+    let at: u64 = 12
+    for _i in 0..64u64 {
+        let h = read(at, 12) ?? break
+        if h.len() < 8 { break }
+        let v = h.view_of()
+        let size = le(v, 4, 4)
+        if tag(v, 0) == "LIST" && tag(v, 8) == "hdrl" {
+            if size > 16 * 1024 * 1024 { return no_avi(gone) }
+            head = .Some(read(at + 12, size - std.num.min(size, 4)) ?? return no_avi(gone))
+        }
+        if tag(v, 0) == "LIST" && tag(v, 8) == "movi" { movi = at + 8 }
+        if tag(v, 0) == "idx1" && movi > 0 {
+            if size > 64 * 1024 * 1024 { return no_avi(gone) }
+            let b = read(at + 8, size) ?? return no_avi(gone)
+            old = read_old_index(b.view_of(), movi, read)
+            break
+        }
+        // Without this, a film whose index is in its header would be read to its end for nothing.
+        if movi > 0 && head is .Some(x) && x.view_of().len() > 0 && has_new_index(x.view_of()) { break }
+        at += 8 + size + size % 2
+    }
+    let .Some(hd) = head else { return no_avi(gone) }
+    let b = hd.view_of()
+    let out = no_avi("")
+    let picture = false
+    let codec = ""
+    let extra: Vec<u8> = []
+    let maps: Vec<(u64, u64)> = []
+    let n: u64 = 0
+    for l in riffs(b, 0, b.len()) {
+        if tag(b, l.0 - 8) != "LIST" || tag(b, l.0) != "strl" { continue }
+        let s = Strand { id: n, scale: 1, rate: 25, unit: 0, begin: 0, kind: 0 }
+        n += 1
+        let kind = ""
+        for x in riffs(b, l.0 + 4, l.1) {
+            let name = tag(b, x.0 - 8)
+            if name == "strh" {
+                kind = tag(b, x.0)
+                s.scale = std.num.max(le(b, x.0 + 20, 4), 1)
+                s.rate = std.num.max(le(b, x.0 + 24, 4), 1)
+                s.begin = std.num.min(le(b, x.0 + 28, 4), 1_000_000)
+                // Only the ratio matters; smaller numbers leave room to multiply.
+                while s.scale > (if kind == "vids" { 1_000_000 } else { 4096 }) { s.scale = s.scale / 2; s.rate = std.num.max(s.rate / 2, 1) }
+                s.unit = le(b, x.0 + 44, 4)
+            }
+            if name == "strf" && kind == "vids" && !picture {
+                codec = std.text.ascii_lower_str(tag(b, x.0 + 16))
+                if x.1 > x.0 + 40 { extra = b[x.0 + 40..x.1].to_vec() }
+            }
+            if name == "strf" && kind == "auds" { s.kind = le(b, x.0, 2) }
+            if name == "indx" { for m in read_new_map(b[x.0..x.1]) { maps.push(m) } }
+        }
+        if kind == "vids" && !picture { picture = true; out.video = s }
+        if kind == "auds" && (s.kind == MP3 || s.kind == AC3) { out.sounds.push(s) }
+    }
+    if !picture { return no_avi("This film has no picture.") }
+    if codec != "h264" && codec != "x264" && codec != "avc1" && codec != "davc" { return no_avi(old_picture(codec)) }
+    // Films of more than a gigabyte or two have a newer index, in parts.
+    let all: Vec<Chunk> = []
+    for m in maps {
+        if m.1 > 64 * 1024 * 1024 { return no_avi(gone) }
+        let x = read(m.0, m.1) ?? return no_avi(gone)
+        read_new_index(x.view_of(), mut all)
+    }
+    if all.len() == 0 { all = move old }
+    else { all.sort_by { a, c => a.at.cmp(c.at) } }
+    out.divide(all)
+    if out.parts.len() == 0 { return no_avi("This film has no index, so it can't be played yet.") }
+
+    for p in out.parts { if p.len > 256 * 1024 * 1024 { return no_avi("This film's index is damaged, so it can't be played.") } }
+
+    // The first few seconds show how the frames are ordered.
+    let first = read(out.parts[0].at, out.parts[0].len) ?? return no_avi(gone)
+    let v = first.view_of()
+    if extra.len() > 7 && extra[0] == 1 {
+        out.sized = (extra[4] & 3).to_u64() + 1
+        out.setup = plain_setup(extra)
+    } else if extra.len() > 4 && units(extra, 0, extra.len(), 0).len() > 0 { out.setup = extra.clone() }
+    let found = false
+    for u in units(out.setup, 0, out.setup.len(), 0) { if out.setup[u.0] & 31 == 7 && !found { found = true; out.order = read_order(out.setup[u.0..u.1]) } }
+    for c in walk(v, 0, out.parts[0].body) {
+        if found { break }
+        if c.stream != out.video.id { continue }
+        for u in units(v, c.at, c.at + c.len, out.sized) { if v[u.0] & 31 == 7 && !found { found = true; out.order = read_order(v[u.0..u.1]) } }
+    }
+    if !found { return no_avi("This film's picture is stored in a way that can't be played yet.") }
+    for s in out.shots(v, 0) { if s.dts > s.pts { out.late = std.num.max(out.late, s.dts - s.pts) } }
+    out
+}
+
+/// Why a film's picture can't be played, in words that name the format when it is a known one.
+priv fn old_picture(codec: str) -> str {
+    let name = match codec {
+        "xvid" => "Xvid"
+        "divx" | "dx50" | "div3" | "div4" | "div5" | "mp43" => "DivX"
+        "fmp4" | "mp4v" | "mp42" => "MPEG-4"
+        "mjpg" => "Motion JPEG"
+        _ => ""
+    }
+    if name.len() > 0 { "This film uses $name, an old video format this player doesn't have." } else { "This film uses an old video format this player doesn't have." }
+}
+
+/// `(start, end)` of what is inside each chunk between `from` and `to`.
+priv fn riffs(b: [u8], from: u64, to: u64) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let at = from
+    while at + 8 <= to {
+        let size = le(b, at + 4, 4)
+        if at + 8 + size > to { break }
+        out.push((at + 8, at + 8 + size))
+        at += 8 + size + size % 2
+    }
+    out
+}
+
+priv fn has_new_index(b: [u8]) -> bool {
+    for l in riffs(b, 0, b.len()) {
+        if tag(b, l.0) != "strl" { continue }
+        for x in riffs(b, l.0 + 4, l.1) { if tag(b, x.0 - 8) == "indx" && read_new_map(b[x.0..x.1]).len() > 0 { return true } }
+    }
+    false
+}
+
+priv fn read_old_index(b: [u8], movi: u64, read: |u64, u64| -> Option<std.bytes.Bytes>) -> Vec<Chunk> {
+    let out: Vec<Chunk> = []
+    // Places are counted from the picture data in most films, and from the file's start in others.
+    let base: Option<u64> = .None
+    let at: u64 = 0
+    while at + 16 <= b.len() {
+        if stream_of(b, at) is .Some(n) {
+            let place = le(b, at + 8, 4)
+            if base is .None {
+                base = .Some(movi)
+                if read(place, 4) is .Some(x) && place > movi && tag(x.view_of(), 0) == tag(b, at) { base = .Some(0) }
+            }
+            out.push(Chunk { at: (base ?? 0) + place, len: le(b, at + 12, 4), stream: n, key: b[at + 4] & 0x10 != 0 })
+        }
+        at += 16
+    }
+    out
+}
+
+/// Where the parts of a newer index are: `(place, length)`.
+priv fn read_new_map(b: [u8]) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    if b.len() < 24 || b[3] != 0 { return out }
+    for i in 0..std.num.min(le(b, 4, 4), (b.len() - 24) / 16) {
+        let place = le(b, 24 + 16 * i, 8)
+        if place > 0 && place < FAR { out.push((place, le(b, 32 + 16 * i, 4))) }
+    }
+    out
+}
+
+priv fn read_new_index(b: [u8], mut out: Vec<Chunk>) {
+    if b.len() < 32 || b[11] != 1 || le(b, 8, 2) != 2 { return }
+    let stream = stream_of(b, 16) ?? return
+    let base = le(b, 20, 8)
+    if base > FAR { return }
+    for i in 0..std.num.min(le(b, 12, 4), (b.len() - 32) / 8) {
+        let size = le(b, 36 + 8 * i, 4)
+        let place = base + le(b, 32 + 8 * i, 4)
+        if place >= 8 { out.push(Chunk { at: place - 8, len: size & 0x7fff_ffff, stream, key: size >> 31 == 0 }) }
+    }
+}
+
+/// Cuts at least every six seconds, always where a picture can start.
+priv fn Avi.divide(mut a: Avi, all: Vec<Chunk>) {
+    let six = 6 * a.video.rate / a.video.scale
+    let sound = if a.sounds.len() > 0 { a.sounds[0] } else { a.video }
+    let heard: u64 = 0
+    let last: u64 = 0
+    let starts: Vec<u64> = []
+    for i in 0..all.len() {
+        let c = all[i]
+        if c.stream == a.video.id {
+            let n = a.parts.len()
+            if c.key && c.len > 0 && (n == 0 || c.at > a.parts[n - 1].at && a.total >= a.parts[n - 1].first + six) {
+                // Sound often comes a little before the first picture.
+                let at = if n == 0 { std.num.min(all[0].at, c.at) } else { c.at }
+                a.parts.push(Stretch { at, body: 0, len: 0, first: a.total, count: 0, heard: if n == 0 { 0 } else { heard } })
+                starts.push(i)
+            }
+            a.total += 1
+        } else if a.sounds.len() > 0 && c.stream == sound.id { heard += sound.units(c.len) }
+        last = std.num.max(last, c.at + 8 + c.len)
+    }
+    for k in 0..a.parts.len() {
+        let more = k + 1 < a.parts.len()
+        let end = if more { a.parts[k + 1].at } else { last }
+        a.parts[k].body = end - a.parts[k].at
+        a.parts[k].count = (if more { a.parts[k + 1].first } else { a.total }) - a.parts[k].first
+        let tail: u64 = 0
+        if more && a.sounds.len() > 0 {
+            let i = starts[k + 1]
+            while i < all.len() && tail < 4096 {
+                if all[i].stream == sound.id { tail += all[i].len; end = std.num.max(end, all[i].at + 8 + all[i].len) }
+                i += 1
+            }
+        }
+        a.parts[k].len = end - a.parts[k].at
+    }
+}
+
+/// How far a chunk of `len` bytes moves its stream on.
+priv fn Strand.units(s: Strand, len: u64) -> u64 { if s.unit == 0 { if len > 0 { 1 } else { 0 } } else { len / s.unit } }
+
+/// The chunks in some raw bytes of the film.
+priv fn walk(b: [u8], from: u64, to: u64) -> Vec<Chunk> {
+    let out: Vec<Chunk> = []
+    let at = from
+    while at + 8 <= to {
+        let name = tag(b, at)
+        if name == "LIST" || name == "RIFF" { at += 12; continue }
+        let len = le(b, at + 4, 4)
+        if at + 8 + len > b.len() { break }
+        if stream_of(b, at) is .Some(stream) { out.push(Chunk { at: at + 8, len, stream, key: false }) }
+        at += 8 + len
+        // Chunks should begin at even places, but not every program kept to that.
+        if len % 2 == 1 && !(stream_of(b, at) is .Some(_)) { at += 1 }
+    }
+    out
+}
+
+/// The units of H.264 between `from` and `to`, without what divides them.
+priv fn units(b: [u8], from: u64, to: u64, sized: u64) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let at = from
+    if sized > 0 {
+        while at + sized < to {
+            let n: u64 = 0
+            for i in 0..sized { n = n << 8 | b[at + i].to_u64() }
+            at += sized
+            if n == 0 || at + n > to { break }
+            out.push((at, at + n))
+            at += n
+        }
+        return out
+    }
+    let open: Option<u64> = .None
+    while at + 3 <= to {
+        if b[at + 2] > 1 { at += 3; continue }
+        if b[at] == 0 && b[at + 1] == 0 && b[at + 2] == 1 {
+            if open is .Some(s) && at > s { out.push((s, at)) }
+            open = if at + 3 < to { .Some(at + 3) } else { .None }
+            at += 3
+            continue
+        }
+        at += 1
+    }
+    if open is .Some(s) { out.push((s, to)) }
+    out
+}
+
+/// The settings in an `avcC` box, with start codes.
+priv fn plain_setup(b: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let at: u64 = 5
+    for round in 0..2u64 {
+        if at >= b.len() { break }
+        let n = if round == 0 { b[at] & 31 } else { b[at] }
+        at += 1
+        for _i in 0..n {
+            if at + 2 > b.len() { return out }
+            let len = be16(b, at)
+            at += 2
+            if at + len > b.len() { return out }
+            for x in [0u8, 0u8, 0u8, 1u8] { out.push(x) }
+            for x in b[at..at + len] { out.push(x) }
+            at += len
+        }
+    }
+    out
+}
+
+/// Reads bits, leaving out the bytes H.264 adds so that no start code appears by accident.
+priv struct Bits { b: Vec<u8>, at: u64 }
+
+priv fn Bits.of(b: [u8]) -> Bits {
+    let out: Vec<u8> = []
+    let zeros: u64 = 0
+    for x in b[0..std.num.min(b.len(), 512)] {
+        if zeros >= 2 && x == 3 { zeros = 0; continue }
+        zeros = if x == 0 { zeros + 1 } else { 0 }
+        out.push(x)
+    }
+    Bits { b: out, at: 8 }
+}
+
+priv fn Bits.take(mut r: Bits, n: u64) -> u64 {
+    let v: u64 = 0
+    for _i in 0..n {
+        let bit: u64 = if r.at / 8 < r.b.len() { r.b[r.at / 8].to_u64() >> (7 - r.at % 8) & 1 } else { 0 }
+        v = v << 1 | bit
+        r.at += 1
+    }
+    v
+}
+
+priv fn Bits.count(mut r: Bits) -> u64 {
+    let zeros: u64 = 0
+    while zeros < 32 && r.at / 8 < r.b.len() && r.take(1) == 0 { zeros += 1 }
+    (1u64 << zeros) - 1 + r.take(zeros)
+}
+
+priv fn read_order(sps: [u8]) -> Order {
+    let r = Bits.of(sps)
+    let profile = r.take(8)
+    let _ = r.take(16)
+    let _ = r.count()
+    let planes = false
+    if profile == 100 || profile == 110 || profile == 122 || profile == 244 || profile == 44 || profile == 83 || profile == 86 || profile == 118 || profile == 128 {
+        let chroma = r.count()
+        if chroma == 3 { planes = r.take(1) == 1 }
+        let _ = r.count()
+        let _ = r.count()
+        let _ = r.take(1)
+        if r.take(1) == 1 {
+            for i in 0..(if chroma == 3 { 12u64 } else { 8u64 }) {
+                if r.take(1) == 0 { continue }
+                let last: i64 = 8
+                let next: i64 = 8
+                for _j in 0..(if i < 6 { 16u64 } else { 64u64 }) {
+                    if next != 0 {
+                        let k = r.count().to_i64()
+                        next = (last + (if k % 2 == 1 { (k + 1) / 2 } else { 0 - k / 2 }) + 256) % 256
+                    }
+                    if next != 0 { last = next }
+                }
+            }
+        }
+    }
+    let frame_bits = r.count() + 4
+    let way = r.count()
+    let bits: u64 = 4
+    if way == 0 { bits = r.count() + 4 }
+    else if way == 1 {
+        let _ = r.take(1)
+        let _ = r.count()
+        let _ = r.count()
+        for _i in 0..std.num.min(r.count(), 255) { let _ = r.count() }
+    }
+    let _ = r.count()
+    let _ = r.take(1)
+    let _ = r.count()
+    let _ = r.count()
+    Order { frame_bits: std.num.min(frame_bits, 16), way, bits: std.num.min(bits, 16), whole: r.take(1) == 1, planes }
+}
+
+/// `(starts afresh, place in the showing order)` of the frame a slice belongs to.
+priv fn Order.read(o: Order, slice: [u8]) -> (bool, u64) {
+    let fresh = slice[0] & 31 == 5
+    let r = Bits.of(slice[0..std.num.min(slice.len(), 64)])
+    let _ = r.count()
+    let _ = r.count()
+    let _ = r.count()
+    if o.planes { let _ = r.take(2) }
+    let _ = r.take(o.frame_bits)
+    if !o.whole && r.take(1) == 1 { let _ = r.take(1) }
+    if fresh { let _ = r.count() }
+    (fresh, if o.way == 0 { r.take(o.bits) } else { 0 })
+}
+
+/// The frames of part `k`, with their times counted in frames. AVI keeps no times: frames are in
+/// the order they are decoded, so the order they are shown in comes from the picture itself.
+priv fn Avi.shots(a: Avi, raw: [u8], k: u64) -> Vec<Shot> {
+    let out: Vec<Shot> = []
+    let places: Vec<i64> = []
+    let n = a.parts[k].first
+    let begun: u64 = 0
+    let high: i64 = 0
+    let before: i64 = 0
+    let span = 1i64 << a.order.bits.to_i64()
+    for c in walk(raw, 0, a.parts[k].body) {
+        if c.stream != a.video.id { continue }
+        n += 1
+        if c.len == 0 { continue }
+        let one: Option<(bool, u64)> = .None
+        for u in units(raw, c.at, c.at + c.len, a.sized) {
+            let kind = raw[u.0] & 31
+            if kind == 1 || kind == 5 { one = .Some(a.order.read(raw[u.0..u.1])); break }
+        }
+        // Nothing to show, such as settings on their own.
+        let .Some(o) = one else { continue }
+        if o.0 { settle(mut out, places, begun); begun = out.len(); places.clear(); high = 0; before = 0 }
+        let low = o.1.to_i64()
+        if places.len() == 0 { before = low }
+        if low < before && before - low >= span / 2 { high += span } else if low > before && low - before > span / 2 { high -= span }
+        before = low
+        places.push(if a.order.way == 0 { high + low } else { places.len().to_i64() })
+        out.push(Shot { at: c.at, len: c.len, dts: n - 1, pts: n - 1, key: o.0 || out.len() == 0 })
+    }
+    settle(mut out, places, begun)
+    out
+}
+
+/// Gives the frames from `begun` on their showing times: the same times, in the order of `places`.
+priv fn settle(mut out: Vec<Shot>, places: Vec<i64>, begun: u64) {
+    let order: Vec<(i64, u64)> = []
+    for i in 0..places.len() { order.push((places[i], begun + i)) }
+    order.sort_by { a, b => if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) } }
+    for i in 0..order.len() { out[order[i].1].pts = out[begun + i].dts }
+}
+
+/// `(bytes, samples, samples a second)` of the frame of sound whose header is at `at`.
+priv fn sound_frame(b: [u8], at: u64, kind: u64) -> Option<(u64, u64, u64)> {
+    if at + 6 > b.len() { return .None }
+    if kind == AC3 {
+        if b[at] != 0x0b || b[at + 1] != 0x77 { return .None }
+        let code = (b[at + 4] & 63).to_u64()
+        let rate = (b[at + 4] >> 6).to_u64()
+        if code > 37 || rate > 2 || b[at + 5] >> 3 > 10 { return .None }
+        let kbps = [32u64, 40u64, 48u64, 56u64, 64u64, 80u64, 96u64, 112u64, 128u64, 160u64, 192u64, 224u64, 256u64, 320u64, 384u64, 448u64, 512u64, 576u64, 640u64][code / 2]
+        let words = match rate { 0 => kbps * 2, 1 => kbps * 96_000 / 44_100 + code % 2, _ => kbps * 3 }
+        return .Some((words * 2, 1536, match rate { 0 => 48_000, 1 => 44_100, _ => 32_000 }))
+    }
+    if b[at] != 0xff || b[at + 1] & 0xe6 != 0xe2 { return .None }
+    let version = (b[at + 1] >> 3 & 3).to_u64()
+    let speed = (b[at + 2] >> 4).to_u64()
+    let pace = (b[at + 2] >> 2 & 3).to_u64()
+    if version == 1 || speed == 0 || speed == 15 || pace == 3 { return .None }
+    let first = version == 3
+    let kbps = if first { [0u64, 32u64, 40u64, 48u64, 56u64, 64u64, 80u64, 96u64, 112u64, 128u64, 160u64, 192u64, 224u64, 256u64, 320u64][speed] }
+        else { [0u64, 8u64, 16u64, 24u64, 32u64, 40u64, 48u64, 56u64, 64u64, 80u64, 96u64, 112u64, 128u64, 144u64, 160u64][speed] }
+    let rate = [44_100u64, 48_000u64, 32_000u64][pace] / (match version { 3 => 1, 2 => 2, _ => 4 })
+    let samples: u64 = if first { 1152 } else { 576 }
+    .Some((samples / 8 * kbps * 1000 / rate + (b[at + 2] >> 1 & 1).to_u64(), samples, rate))
+}
+
+/// The pieces, for a player. Only the first soundtrack is offered.
+pub fn Avi.playlist(a: Avi, root: str) -> str {
+    let ms: Vec<u64> = []
+    let longest: u64 = 1
+    for p in a.parts {
+        let t = std.num.max(p.count * 1000 * a.video.scale / a.video.rate, 1)
+        longest = std.num.max(longest, (t + 999) / 1000)
+        ms.push(t)
+    }
+    let out = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:$longest\n#EXT-X-PLAYLIST-TYPE:VOD\n"
+    for i in 0..ms.len() {
+        let part = "${1000 + ms[i] % 1000}"
+        out.push("#EXTINF:${ms[i] / 1000}.${part[1..4]},\n$root$i.ts\n")
+    }
+    out.push("#EXT-X-ENDLIST\n")
+    out
+}
+
+/// Counts the packets of each kind, which a player checks for losses.
+priv struct Reeler { out: std.bytes.Bytes, seen: Vec<u8> }
+
+priv const PICTURE: u64 = 1
+priv const SOUND: u64 = 2
+
+/// One packet's header. `n` bytes follow it; anything short of a full packet is padded.
+priv fn Reeler.head(mut w: Reeler, lane: u64, start: bool, clock: Option<u64>, key: bool, n: u64) {
+    let pid: u64 = match lane { 1 => 0x100, 2 => 0x101, 3 => 0x1000, _ => 0 }
+    let extra = 184 - n
+    w.out.push_byte(0x47)
+    w.out.push_u16_be((pid | (if start { 0x4000 } else { 0 })).to_u16())
+    w.out.push_byte((if extra > 0 { 0x30u8 } else { 0x10u8 }) | w.seen[lane])
+    w.seen[lane] = (w.seen[lane] + 1) & 15
+    if extra == 0 { return }
+    w.out.push_byte((extra - 1).to_u8())
+    if extra == 1 { return }
+    let used: u64 = 2
+    w.out.push_byte((if key { 0x40u8 } else { 0u8 }) | (if clock is .Some(_) { 0x10u8 } else { 0u8 }))
+    if clock is .Some(t) {
+        w.out.push_u32_be((t >> 1 & 0xffff_ffff).to_u32())
+        w.out.push_u16_be(((t & 1) << 15 | 0x7e00).to_u16())
+        used += 6
+    }
+    for _i in used..extra { w.out.push_byte(0xff) }
+}
+
+priv fn Reeler.table(mut w: Reeler, lane: u64, body: [u8]) {
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(body)
+    b.push_u32_be(crc32_mpeg(body))
+    w.head(lane, true, .None, false, 184)
+    w.out.push_byte(0)
+    w.out.push_bytes(b)
+    for _i in 0..183 - b.len() { w.out.push_byte(0xff) }
+}
+
+priv fn crc32_mpeg(b: [u8]) -> u32 {
+    let c: u64 = 0xffff_ffff
+    for x in b {
+        c = c ^ x.to_u64() << 24
+        for _i in 0..8u64 { c = (if c & 0x8000_0000 != 0 { c << 1 ^ 0x04c1_1db7 } else { c << 1 }) & 0xffff_ffff }
+    }
+    c.to_u32()
+}
+
+priv fn push_time(mut b: std.bytes.Bytes, mark: u64, t: u64) {
+    b.push_byte((mark << 4 | (t >> 30 & 7) << 1 | 1).to_u8())
+    b.push_u16_be(((t >> 15 & 0x7fff) << 1 | 1).to_u16())
+    b.push_u16_be(((t & 0x7fff) << 1 | 1).to_u16())
+}
+
+/// Writes one frame, or a run of sound, spread over as many packets as it takes. Players expect the
+/// packet counts to run on from one piece to the next, which are made separately. So every piece
+/// starts at zero, and its `last` write uses up what is left of a round of sixteen.
+priv fn Reeler.write(mut w: Reeler, lane: u64, data: [u8], pts: u64, dts: u64, key: bool, last: bool) {
+    let b = std.bytes.Bytes.with_capacity(data.len() + 32)
+    let both = pts != dts
+    let more: u64 = if both { 10 } else { 5 }
+    // Dolby sound travels as private data.
+    b.push_bytes([0u8, 0u8, 1u8, if lane == PICTURE { 0xe0u8 } else if data[0] == 0x0b { 0xbdu8 } else { 0xc0u8 }])
+    let size = data.len() + 3 + more
+    b.push_u16_be(if lane == PICTURE || size > 0xffff { 0 } else { size.to_u16() })
+    b.push_byte(0x84); b.push_byte(if both { 0xc0 } else { 0x80 }); b.push_byte(more.to_u8())
+    push_time(mut b, if both { 3 } else { 2 }, pts)
+    if both { push_time(mut b, 1, dts) }
+    b.push_bytes(data)
+    let v = b.view_of()
+    let at: u64 = 0
+    let end = if last && v.len() > 200 { v.len() - 16 } else { v.len() }
+    while at < end {
+        let first = at == 0
+        let clock: Option<u64> = if first && lane == PICTURE { .Some(dts) } else { .None }
+        let n = std.num.min(end - at, if clock is .Some(_) { 176 } else { 184 })
+        w.head(lane, first, clock, key && first, n)
+        w.out.push_bytes(v[at..at + n])
+        at += n
+    }
+    while at < v.len() {
+        let n: u64 = if w.seen[lane] == 15 { v.len() - at } else { 1 }
+        w.head(lane, false, .None, false, n)
+        w.out.push_byte(v[at])
+        for i in 1..n { w.out.push_byte(v[at + i]) }
+        at += n
+    }
+}
+
+/// `n` frames on the player's 90 kHz clock.
+priv fn Avi.ticks(a: Avi, n: u64) -> u64 { n * 90_000 * a.video.scale / a.video.rate }
+
+/// Rewraps part `k`, whose raw bytes are `raw`.
+pub fn Avi.piece(a: Avi, raw: [u8], k: u64) -> std.bytes.Bytes {
+    let w = Reeler { out: std.bytes.Bytes.with_capacity(raw.len() + raw.len() / 20 + 4096), seen: Vec.filled(4, 0u8) }
+    let p = a.parts[k].clone()
+    let shots = a.shots(raw, k)
+    // A little room, so that no time falls before zero.
+    let room: u64 = 90_000
+    let held = room + a.ticks(a.late + a.video.begin)
+
+    // All of the part's sound in a row: its frames start and end anywhere in the chunks.
+    let sound = std.bytes.Bytes.new()
+    let runs: Vec<(u64, u64, u64)> = []
+    let kind: u64 = 0
+    let slow = false
+    if a.sounds.len() > 0 {
+        let s = a.sounds[0]
+        kind = s.kind
+        let own: u64 = 0
+        for c in walk(raw, 0, p.len) {
+            if c.stream != s.id { continue }
+            if c.at < p.body { own += c.len }
+            sound.push_bytes(raw[c.at..c.at + c.len])
+        }
+        let v = sound.view_of()
+        let at: u64 = 0
+        let began: Option<u64> = .None
+        let nth: u64 = 0
+        while at < own {
+            let f = sound_frame(v, at, kind) ?? { at += 1; continue }
+            // Two in a row, so that chance bytes aren't taken for a frame.
+            if at + f.0 > v.len() || (began is .None && at + f.0 + 6 <= v.len() && sound_frame(v, at + f.0, kind) is .None) { at += 1; continue }
+            if began is .None {
+                let units = p.heard + (if s.unit > 0 { at / s.unit } else { 0 }) + s.begin
+                // Whole frames from the start of the film, so that parts meet exactly.
+                began = .Some((2 * units * s.scale * f.2 / s.rate + f.1) / (2 * f.1))
+            }
+            slow = f.1 == 576
+            runs.push((at, f.0, held + ((began ?? 0) + nth) * f.1 * 90_000 / f.2))
+            nth += 1
+            at += f.0
+        }
+    }
+
+    w.table(0, [0x00u8, 0xb0u8, 13u8, 0u8, 1u8, 0xc1u8, 0u8, 0u8, 0u8, 1u8, 0xf0u8, 0u8])
+    let has = runs.len() > 0
+    let pmt = std.bytes.Bytes.new()
+    pmt.push_bytes([0x02u8, 0xb0u8, if has { 23u8 } else { 18u8 }, 0u8, 1u8, 0xc1u8, 0u8, 0u8, 0xe1u8, 0u8, 0xf0u8, 0u8, 0x1bu8, 0xe1u8, 0u8, 0xf0u8, 0u8])
+    if has { pmt.push_bytes([if kind == AC3 { 0x81u8 } else if slow { 0x04u8 } else { 0x03u8 }, 0xe1u8, 1u8, 0xf0u8, 0u8]) }
+    w.table(3, pmt)
+
+    let next: u64 = 0
+    for i in 0..shots.len() {
+        let s = shots[i]
+        let shown = held + a.ticks(s.pts)
+        let made = std.num.min(room + a.ticks(s.dts + a.video.begin), shown)
+        while next < runs.len() && runs[next].2 <= shown { next = w.sounds(sound, runs, next) }
+        let b = std.bytes.Bytes.with_capacity(s.len + 256)
+        // A mark that a new frame begins, then the settings if the frame doesn't bring its own.
+        b.push_bytes([0u8, 0u8, 0u8, 1u8, 9u8, 0xf0u8])
+        let parts = units(raw, s.at, s.at + s.len, a.sized)
+        let own = false
+        for u in parts { if raw[u.0] & 31 == 7 { own = true } }
+        if s.key && !own { b.push_bytes(a.setup) }
+        for u in parts {
+            if raw[u.0] & 31 == 9 { continue }
+            b.push_bytes([0u8, 0u8, 0u8, 1u8])
+            b.push_bytes(raw[u.0..u.1])
+        }
+        w.write(PICTURE, b, shown, made, s.key, i + 1 == shots.len())
+    }
+    while next < runs.len() { next = w.sounds(sound, runs, next) }
+    w.out.clone()
+}
+
+/// Writes a few frames of sound together, and says which comes next.
+priv fn Reeler.sounds(mut w: Reeler, sound: std.bytes.Bytes, runs: Vec<(u64, u64, u64)>, from: u64) -> u64 {
+    let to = from + 1
+    // Only frames that lie side by side.
+    while to < runs.len() && to < from + 6 && runs[to].0 == runs[to - 1].0 + runs[to - 1].1 { to += 1 }
+    w.write(SOUND, sound.view_of()[runs[from].0..runs[to - 1].0 + runs[to - 1].1], runs[from].2, runs[from].2, true, to == runs.len())
+    to
+}
