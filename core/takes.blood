@@ -244,3 +244,25 @@ priv fn read_part(path: str, p: TakePart) -> Option<Vec<u8>> needs { Outside } {
     } catch { std.sys.IoError { .. } => return .None }
     .Some(std.bytes.Bytes.into_vec(move out))
 }
+
+/// A recording as one stream from piece `next` on. One still being made goes on as it grows.
+priv fn stream_take(cfg: Config, hub: Shared<Mutex<State>>, fd: std.os.Fd, id: u64, first: u64) needs { Outside } {
+    let next = first
+    let begun = false
+    loop {
+        let found: Option<Take> = Shared.with_mutex(hub, { mut s => let i = s.take(id) ?? return .None; .Some(s.takes[i].clone()) })
+        let .Some(t) = found else { if !begun { not_found(fd) }; return }
+        if !begun { begun = true; if !send_head(fd, "200 OK", "video/mp2t", .None) { return } }
+        while next < t.parts.len() {
+            let part = read_part(std.path.join(cfg.recordings_dir, t.file), t.parts[next]) ?? return
+            next += 1
+            if !((try std.sys.Net.send(fd, part)) is .Ok(_)) { return }
+        }
+        if t.over { return }
+        // A player that has hung up shows as readable with nothing to read.
+        if readable_within(fd, 200) {
+            let junk = std.bytes.Bytes.new()
+            if (std.sys.Net.recv_upto(fd, mut junk, 1024) ?? 0) == 0 { return }
+        }
+    }
+}

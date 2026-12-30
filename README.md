@@ -38,6 +38,14 @@
 2. Open `Blood IPTV.exe`. The app isn't signed, so Windows warns the first time: choose **More info**, then **Run anyway**.
 3. Fill in your provider's login, or a playlist link.
 
+**Linux app** (Ubuntu 24.04, Debian 13 or newer, and systems based on them)
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/RMoura98/blood-iptv/main/install-app.sh | sh
+```
+
+Then open **Blood IPTV** from your apps. Run the same line again to update. To do it by hand, download `Blood-IPTV-linux-x64.deb` (or `-arm64`) from the [latest release](https://github.com/RMoura98/blood-iptv/releases/latest) and open it with your software installer, or run `sudo apt install ./Blood-IPTV-linux-x64.deb`.
+
 **Server**, for a home server, TV or another player (Linux, macOS, Windows)
 
 ```sh
@@ -124,8 +132,8 @@ A provider's `kind` is `xtream` or `m3u` (a web address or a file). `backup_urls
 
 It's early. Not there yet:
 
-- **There is no Linux app yet.** Linux has the server.
-- **Some old films on a Mac.** AVI films with H.264 video play, but ones with Xvid or DivX video, and WMV, only play on Windows. An MKV without an index doesn't play on either.
+- **The Linux app is new.** It comes as a package for Ubuntu and Debian only, and has been tested less than the others.
+- **Some old films on a Mac.** AVI films with H.264 video play, but ones with Xvid or DivX video, and WMV, only play on Windows and Linux. An MKV without an index doesn't play on a Mac or Windows.
 - **HEVC channels** need the HEVC Video Extensions from the Microsoft Store on Windows. Auto still tries 4K last.
 - **MPEG-2 channels** don't play in the app, because the Mac and Windows players don't take them. It uses another copy when there is one, and says so when there isn't.
 - **HLS channels with DRM** don't play.
@@ -151,6 +159,7 @@ Needs [Blood](https://blood-lang.org) 0.0.28 and Clang 16 or newer.
 ```sh
 blood test
 tools/make_app.sh dist                                  # the Mac app, on a Mac
+tools/linux_deps.sh && tools/make_deb.sh dist           # the Linux app, on Ubuntu or Debian
 blood build blood_iptv.server.main -o blood-iptv         # the server
 python3 tests/e2e.py ./blood-iptv   # needs ffmpeg; cuts, freezes and pauses pretend streams
 ```
@@ -160,6 +169,8 @@ python3 tests/e2e.py ./blood-iptv   # needs ffmpeg; cuts, freezes and pauses pre
 If this saved your match, you can [sponsor the project](https://github.com/sponsors/RMoura98). Stars and bug reports help too.
 
 ## Thanks
+
+The Linux app plays with [mpv](https://mpv.io)'s library and draws with [wgpu-native](https://github.com/gfx-rs/wgpu-native).
 
 Ideas came from studying [pvr.iptvsimple](https://github.com/kodi-pvr/pvr.iptvsimple), [inputstream.ffmpegdirect](https://github.com/xbmc/inputstream.ffmpegdirect) and [IPTVnator](https://github.com/4gray/iptvnator). No code was copied. The tone of this page owes a lot to [Blood Browser](https://github.com/context-dot-dev/blood-browser).
 

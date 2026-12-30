@@ -347,7 +347,7 @@ void tv_state(TvState *out) {
     SetThreadExecutionState(out->playing ? ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED : rest());
 }
 
-// This computer's time zone at a moment, in seconds ahead of UTC.
+// Opens a page in the browser.
 void tv_browse(const uint8_t *url, size_t n) {
     wchar_t w[512];
     int k = MultiByteToWideChar(CP_UTF8, 0, (const char *)url, (int)n, w, 511);
@@ -368,6 +368,8 @@ int32_t tv_plays(int32_t kind) {
     CoTaskMemFree(found);
     return n > 0;
 }
+uint64_t tv_picture(uint64_t, int32_t, int32_t) { return 0; } // only Linux needs it
+// This computer's time zone at a moment, in seconds ahead of UTC.
 int32_t tv_zone(double at) {
     ULONGLONG n = (ULONGLONG)((at + 11644473600.0) * 1e7);
     FILETIME f = { (DWORD)n, (DWORD)(n >> 32) }, g;
