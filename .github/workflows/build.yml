@@ -85,6 +85,9 @@ jobs:
           ./install.ps1 -Version $env:BLOOD_VERSION
           Add-Content $env:GITHUB_PATH "$env:LOCALAPPDATA\Programs\Blood\bin"
       - run: mkdir dist; blood build blood_iptv.app.main -o "dist/Blood IPTV.exe"
+      # Before the tests, so that a build can be tried on a real computer meanwhile.
+      - uses: actions/upload-artifact@v4
+        with: { name: windows-app-untested, path: "dist/Blood IPTV.exe" }
       - run: choco install ffmpeg -y --no-progress | Select-Object -Last 2; pip install pillow
       - run: python tests/formats.py "dist/Blood IPTV.exe" shots
         env: { PYTHONIOENCODING: utf-8 }

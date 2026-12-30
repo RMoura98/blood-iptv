@@ -433,7 +433,8 @@ static DWORD WINAPI show_pictures(void *p) {
     LONG wide = 0, high = 0;
     Splitter split = {};
     bool can_split = start_split(split), own = false;
-    double torn_at = -1e9;
+    double torn_at = -1e9, judged = 0;
+    LONG lost_then = 0;
     while (!me->stop) {
         double t = clock_ms();
         if (t - looked > 1000) {
@@ -495,7 +496,13 @@ static DWORD WINAPI show_pictures(void *p) {
             if (own) {
                 split.lock->Enter();
                 double part = tears(c, split);
-                if (part > .001) torn_at = v;
+                if (part > .0004) torn_at = v;
+                // A computer too slow for this shows whole pictures instead.
+                if (v - judged > 3000) {
+                    if (judged && me->halves && me->lost - lost_then > 15) { can_split = false; fprintf(stderr, "video: too slow to split pictures\n"); fflush(stderr); }
+                    judged = v;
+                    lost_then = me->lost;
+                }
                 // A still scene has no torn edges, so remember for a while.
                 bool halves = v - torn_at < 10000;
                 InterlockedExchange(&me->halves, halves);
