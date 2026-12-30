@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Runs a real Blood IPTV against pretend providers. Usage: python3 tests/e2e.py path/to/blood-iptv
-Needs ffmpeg and ffprobe."""
+Needs ffmpeg, ffprobe and openssl."""
 import json,os,re,socket,subprocess,sys,tempfile,time,urllib.request,urllib.error,threading
 import xml.etree.ElementTree as ET
 BIN=os.path.abspath(sys.argv[1]);HERE=os.path.dirname(os.path.abspath(__file__));W=tempfile.mkdtemp()
@@ -59,12 +59,13 @@ json.dump({"port":PB,"username":"home","password":"tv","country":"PT","buffer_di
  {"name":"One","url":"http://127.0.0.1:9","backup_urls":[f"127.0.0.1:{P1}/"],"username":"bob","password":"pw"},
  {"name":"Late","url":f"http://127.0.0.1:{P1}","username":"late","password":"pw"},
  {"name":"Down","url":"http://127.0.0.1:9","username":"x","password":"y"},
- {"name":"List","kind":"m3u","url":f"http://127.0.0.1:{P2}/list.m3u"}]},open(f"{W}/c.json","w"))
+ {"name":"List","kind":"m3u","url":f"http://127.0.0.1:{P2}/list.m3u"},
+ {"name":"Locks","kind":"m3u","url":f"http://127.0.0.1:{P2}/locked.m3u"}]},open(f"{W}/c.json","w"))
 time.sleep(1);by=subprocess.Popen([BIN,f"{W}/c.json"],stderr=open(f"{W}/log","w"))
 try:
     ok("starts even with a provider down",until(lambda:not socket.socket().connect_ex(("127.0.0.1",PB)),30))
     ch={c["name"]:c["stream_id"] for c in json.loads(get(f"{B}/player_api.php?{A}&action=get_live_streams")[1])}
-    ok("copies merge into one channel",set(ch)=={"RTP 1","SIC","HLS One"},str(list(ch)))
+    ok("copies merge into one channel",set(ch)=={"RTP 1","SIC","HLS One","Locked One","Sealed One"},str(list(ch)))
     rtp,sic,web=ch["RTP 1"],ch["SIC"],ch["HLS One"]
     ok("a backup address takes over",rtp>0 and "Expired" not in open(f"{W}/log").read() and "expired" in open(f"{W}/log").read(),"and an expired account is named")
     ok("wrong password is refused",get(f"{B}/live/home/no/{rtp}.ts")[0]==403 and get(f"{B}/get.php?username=home&password=x")[0]==403 and get(f"{B}/live/x/y/{rtp}/1/0.ts")[0]==403)
@@ -88,6 +89,10 @@ try:
     c.close();s,b=get(f"{B}/live/home/tv/{web}.m3u8");ok("HLS sources work",s==200 and b"#EXTINF" in b)
     ok("a channel's own headers are sent",ctl("stats",p=P2)["agents"]["live.m3u8"]=="Special/1")
     c=Client(f"/live/home/tv/{web}.ts");time.sleep(14);c.close();d,hi,lo=probe(c.save(f"{W}/web.ts"));ok("HLS sources play without gaps",len(d)>200 and hi<1 and lo>-0.001,f"{len(d)} frames, gap {hi:.2f}s")
+    c=Client(f"/live/home/tv/{ch['Locked One']}.ts");time.sleep(22);c.close();d,hi,lo=probe(c.save(f"{W}/locked.ts"));k=ctl("stats",p=P2)["keys"];y=set(frames(f"{W}/a.ts","0:v")[0]);x=frames(f"{W}/locked.ts","0:v")
+    ok("encrypted HLS plays across key changes",len(d)>500 and hi<1 and lo>-0.001 and len({a[0] for a in k})>2 and set(x[0])<=y and not x[1],f"{len(d)} frames, gap {hi:.2f}s, {len({a[0] for a in k})} keys {x[1][:200]}")
+    ok("each key is fetched once, with the channel's own headers",len(k)==len({a[0] for a in k}) and all(a[1:]==["Special/1","http://ref/"] for a in k),str(k[:2]))
+    ok("DRM is refused in plain words",get(f"{B}/live/home/tv/{ch['Sealed One']}.ts",60)[0]==503 and "a kind of encryption that isn't supported" in open(f"{W}/log").read())
     c=Client(f"/timeshift/home/tv/60/2026-12-29:20-00/{rtp}.ts");time.sleep(7);c.close();l=[x for x in ctl("stats")["log"] if "timeshift" in x]
     ok("catch-up reaches the provider in its own time zone",len(c.data)>50000 and l and "/60/2026-12-29:21-00/101.ts" in l[-2] and "timeshift.php" in l[-1] and "start=2026-12-29:21-00" in l[-1],"and falls back to the older address")
     ok("catch-up is refused where there is none",get(f"{B}/timeshift/home/tv/60/2026-12-29:20-00/{sic}.ts")[0]==404)

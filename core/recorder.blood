@@ -217,19 +217,34 @@ priv fn play(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, mut t: T
     ending
 }
 
+/// How a part is encrypted: AES-128, with a key to fetch.
+@derive(Eq)
+pub struct HlsKey {
+    pub url: str
+    /// The starting block. Empty when the playlist gives none, and the part's number is used.
+    pub iv: Vec<u8>
+}
+
 pub struct HlsList {
     pub variant: str
     pub target_s: u64
     pub first: u64
     pub parts: Vec<str>
+    /// One for each part; `.None` when it isn't encrypted.
+    pub keys: Vec<Option<HlsKey>>
     pub ended: bool
     pub unsupported: str
 }
 
 pub fn parse_hls(text: str) -> HlsList {
-    let out = HlsList { variant: "", target_s: 6, first: 0, parts: [], ended: false, unsupported: "" }
+    let out = HlsList { variant: "", target_s: 6, first: 0, parts: [], keys: [], ended: false, unsupported: "" }
     let best: u64 = 0
     let bandwidth: Option<u64> = .None
+    // A key line holds for every part after it. Several in a row are different ways to open the
+    // same parts, and one that works is enough.
+    let key: Option<HlsKey> = .None
+    let refusal = ""
+    let in_keys = false
     for raw in text.lines() {
         let line = raw.trim().clone()
         if line.starts_with("#EXT-X-STREAM-INF:") {
@@ -241,16 +256,81 @@ pub fn parse_hls(text: str) -> HlsList {
         } else if line.starts_with("#EXT-X-TARGETDURATION:") { out.target_s = std.num.clamp(leading_number(line[22..line.len()]), 1, 30) }
         else if line.starts_with("#EXT-X-MEDIA-SEQUENCE:") { out.first = leading_number(line[22..line.len()]) }
         else if line.starts_with("#EXT-X-ENDLIST") { out.ended = true }
-        else if line.starts_with("#EXT-X-KEY:") && !line.contains("METHOD=NONE") { out.unsupported = "this channel is encrypted" }
+        else if line.starts_with("#EXT-X-KEY:") {
+            if !in_keys { key = .None; refusal = "" }
+            in_keys = true
+            let method = hls_value(line, "METHOD")
+            let format = hls_value(line, "KEYFORMAT")
+            let address = hls_value(line, "URI")
+            let iv = hls_value(line, "IV")
+            let start = hex_block(iv)
+            if method == "NONE" { key = .None; refusal = "" }
+            else if method != "AES-128" || (format.len() > 0 && format != "identity") { refusal = "this channel uses a kind of encryption that isn't supported" }
+            else if address.len() == 0 || (iv.len() > 0 && start.len() == 0) { refusal = "the playlist's key line makes no sense" }
+            else { key = .Some(HlsKey { url: address.clone(), iv: start.clone() }) }
+        }
         else if line.starts_with("#EXT-X-MAP:") { out.unsupported = "this channel uses fragmented MP4, which isn't supported yet" }
         else if line.len() > 0 && !line.starts_with("#") {
             if bandwidth is .Some(n) {
                 if out.variant.len() == 0 || n > best { out.variant = line.clone(); best = n }
                 bandwidth = .None
-            } else { out.parts.push(line.clone()) }
+            } else {
+                out.parts.push(line.clone())
+                out.keys.push(key.clone())
+                if key is .None && refusal.len() > 0 { out.unsupported = refusal.clone() }
+                in_keys = false
+            }
         }
     }
     out
+}
+
+/// The value of `name` in a tag like `#EXT-X-KEY:METHOD=AES-128,URI="a,b"`, without its quotes.
+priv fn hls_value(line: str, name: str) -> str {
+    let from = (line.find(":") ?? line.len()) + 1
+    let quoted = false
+    for i in from..line.len() + 1 {
+        if i < line.len() && line.byte(i) == '"' { quoted = !quoted }
+        if i < line.len() && (quoted || line.byte(i) != ',') { continue }
+        let pair = line[from..i].trim().clone()
+        from = i + 1
+        if pair.starts_with("$name=") {
+            let value = pair[name.len() + 1..pair.len()].clone()
+            return value.replace("\"", "")
+        }
+    }
+    ""
+}
+
+/// Reads `0x` and up to 32 hex digits as 16 bytes. Empty when it is anything else.
+priv fn hex_block(text: str) -> Vec<u8> {
+    if text.len() < 3 || text.len() > 34 || !(text.starts_with("0x") || text.starts_with("0X")) { return [] }
+    let out: Vec<u8> = Vec.filled(16, 0)
+    for i in 0..text.len() - 2 {
+        let n = std.enc.hex_nibble(text.byte(text.len() - 1 - i)) ?? return []
+        let at = 15 - i / 2
+        out[at] = if i % 2 == 0 { n } else { out[at] | (n << 4) }
+    }
+    out
+}
+
+/// The starting block for a part whose playlist gives none: its number.
+pub fn part_block(n: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(16, 0)
+    for i in 0..8u64 { out[15 - i] = (n >> (i * 8) & 0xff).to_u8() }
+    out
+}
+
+/// Fetches a part's key. The reason for a failure never holds the address.
+priv fn pull_key(url: str, via: Via) -> Vec<u8> needs { Outside } fails { PullError } {
+    let all = std.bytes.Bytes.new()
+    let ending = pull(url, via) { part =>
+        all.push_bytes(part)
+        all.len() <= 16
+    }
+    if ending is .Failed(reason) { fail PullError { reason: "couldn't get the channel's key: $reason" } }
+    if all.len() != 16 { fail PullError { reason: "the channel's key isn't 16 bytes long" } }
+    all.view_of().to_vec()
 }
 
 priv fn leading_number(s: str) -> u64 {
@@ -267,6 +347,9 @@ priv fn play_hls(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, mut 
     let url = start.clone()
     let next: Option<u64> = .None
     let fresh = std.sys.Clock.now()
+    // The key in use. It rarely changes, so it is only fetched when its address does.
+    let key_url = ""
+    let key: Vec<u8> = []
     while wanted(cfg, hub, id, run) {
         let text = pull_text(url, via, 4 * 1024 * 1024) catch { PullError { reason } => return .Failed(reason.clone()) }
         let list = parse_hls(text)
@@ -277,11 +360,29 @@ priv fn play_hls(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, mut 
         // The server restarted its numbering, or we fell behind what it still keeps.
         if from > end + 5 || from < list.first { from = end - std.num.min(3, list.parts.len()) }
         for n in from..std.num.max(end, from) {
-            let ending = pull(resolve_url(url, list.parts[n - list.first]), via) { bytes =>
-                let done = t.cutter.feed(bytes)
-                wanted(cfg, hub, id, run) && keep(cfg, hub, id, run, mut t, done)
+            let address = resolve_url(url, list.parts[n - list.first])
+            if list.keys[n - list.first] is .Some(k) {
+                let from_url = resolve_url(url, k.url)
+                if from_url != key_url {
+                    key = pull_key(from_url, via) catch { PullError { reason } => return .Failed(reason.clone()) }
+                    key_url = from_url.clone()
+                }
+                let .Some(lock) = Unlocker.new(key, if k.iv.len() > 0 { k.iv.clone() } else { part_block(n) }) else { return .Failed("the channel's key makes no sense") }
+                let ending = pull(address, via) { bytes =>
+                    let done = t.cutter.feed(lock.feed(bytes))
+                    wanted(cfg, hub, id, run) && keep(cfg, hub, id, run, mut t, done)
+                }
+                if !(ending is .Done) { return ending }
+                let .Some(rest) = lock.finish() else { return .Failed("the key doesn't open this channel") }
+                let done = t.cutter.feed(rest)
+                if !keep(cfg, hub, id, run, mut t, done) { return .Stopped }
+            } else {
+                let ending = pull(address, via) { bytes =>
+                    let done = t.cutter.feed(bytes)
+                    wanted(cfg, hub, id, run) && keep(cfg, hub, id, run, mut t, done)
+                }
+                if !(ending is .Done) { return ending }
             }
-            if !(ending is .Done) { return ending }
             fresh = std.sys.Clock.now()
         }
         next = .Some(std.num.max(end, from))
