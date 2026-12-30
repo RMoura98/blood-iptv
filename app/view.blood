@@ -3,6 +3,11 @@ namespace blood_iptv.app
 
 pub const SIDE: f32 = 320.0
 pub const BAR: f32 = 104.0
+/// The picture is a rounded panel this far from the window's edges.
+pub const GAP: f32 = 10.0
+pub const ROUND: f32 = 18.0
+/// The colour around it.
+pub const FRAME: i32 = 0x1a171d
 
 @derive(Copy)
 priv struct Paint {
@@ -19,10 +24,10 @@ priv fn paint() -> Paint {
     Paint {
         ink: ui.Color.from_rgb(0xf4f1f3, 1.0)
         dim: ui.Color.from_rgb(0xa39ba4, 1.0)
-        faint: ui.Color.from_rgb(0x6d6670, 1.0)
-        ground: ui.Color.from_rgb(0x0f0d11, 1.0)
-        raised: ui.Color.from_rgb(0x1b181e, 1.0)
-        line: ui.Color.from_rgb(0x2b2730, 1.0)
+        faint: ui.Color.from_rgb(0x857d89, 1.0)
+        ground: ui.Color.from_rgb(0x1a171d, 1.0)
+        raised: ui.Color.from_rgb(0x2a262e, 1.0)
+        line: ui.Color.from_rgb(0x3a353f, 1.0)
         blood: ui.Color.from_rgb(0xe0263c, 1.0)
     }
 }
@@ -61,7 +66,7 @@ priv fn entry(mut v: ui.View<Msg>, key: str, label: str, value: str, hint: str, 
     let name = v.style(words(c.dim, 12.0, ui.FACE_MEDIUM))
     let small = v.style(words(c.faint, 12.0, ui.FACE_REGULAR))
     let box_style = v.style(ui.Style {
-        bg: .Some(c.raised), border: .Some(c.line), border_w: 1.0, radius: 8.0
+        bg: .Some(c.raised), border: .Some(c.line), border_w: 1.0, radius: 12.0
         pad: ui.Insets.xy(10.0, 7.0), color: .Some(if value.len() > 0 { c.ink } else { c.faint })
     })
     v.col(key, ui.Box { gap: 6.0 }) { mut v =>
@@ -104,7 +109,7 @@ priv fn setup(s: Desk, mut v: ui.View<Msg>) {
 priv fn primary(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
     let c = paint()
     let st = v.style(ui.Style {
-        bg: .Some(c.blood), color: .Some(c.ink), radius: 8.0
+        bg: .Some(c.blood), color: .Some(c.ink), radius: 19.0
         hover_bg: .Some(ui.Color.over_srgb(c.blood, c.ink, 0.12)), pressed_bg: .Some(ui.Color.over_srgb(c.blood, c.ground, 0.2))
         font: ui.Font.aligned(14.0, ui.FACE_SEMIBOLD, .Center)
     })
@@ -114,7 +119,7 @@ priv fn primary(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
 priv fn quiet(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
     let c = paint()
     let st = v.style(ui.Style {
-        color: .Some(c.dim), hover_color: .Some(c.ink), radius: 6.0, pad: ui.Insets.xy(8.0, 5.0)
+        color: .Some(c.dim), hover_color: .Some(c.ink), radius: 13.0, pad: ui.Insets.xy(10.0, 5.0)
         font: ui.Font.sized(12.5, ui.FACE_MEDIUM), hover_bg: .Some(c.raised)
     })
     v.button_styled(key, label, st, move msg)
@@ -123,7 +128,7 @@ priv fn quiet(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
 priv fn tab(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg) {
     let c = paint()
     let st = v.style(ui.Style {
-        color: .Some(if on { c.ink } else { c.dim }), hover_color: .Some(c.ink), radius: 6.0
+        color: .Some(if on { c.ink } else { c.dim }), hover_color: .Some(c.ink), radius: 14.0
         bg: .Some(if on { c.raised } else { c.ground }), hover_bg: .Some(c.raised)
         font: ui.Font.aligned(12.5, ui.FACE_MEDIUM, .Center)
     })
@@ -153,7 +158,7 @@ priv fn ready(s: Desk, mut v: ui.View<Msg>) {
 priv fn sidebar(s: Desk, mut v: ui.View<Msg>) {
     let c = paint()
     let side = v.style(ui.Style { bg: .Some(c.ground) })
-    let find = v.style(ui.Style { bg: .Some(c.raised), border: .Some(c.line), border_w: 1.0, radius: 8.0, pad: ui.Insets.xy(10.0, 7.0), color: .Some(if s.query.len() > 0 { c.ink } else { c.faint }) })
+    let find = v.style(ui.Style { bg: .Some(c.raised), border: .Some(c.line), border_w: 1.0, radius: 16.0, pad: ui.Insets.xy(14.0, 7.0), color: .Some(if s.query.len() > 0 { c.ink } else { c.faint }) })
     let note = v.style(words(c.faint, 12.0, ui.FACE_REGULAR))
     let group = v.style(words(c.ink, 13.0, ui.FACE_SEMIBOLD))
     v.col("side", ui.Box { w: .Fixed(SIDE), h: .Fill, style: side }) { mut v =>
@@ -209,7 +214,7 @@ priv fn sidebar(s: Desk, mut v: ui.View<Msg>) {
 priv fn section(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg) {
     let c = paint()
     let st = v.style(ui.Style {
-        color: .Some(if on { c.ink } else { c.faint }), hover_color: .Some(c.ink), radius: 6.0, pad: ui.Insets.xy(6.0, 3.0)
+        color: .Some(if on { c.ink } else { c.faint }), hover_color: .Some(c.ink), radius: 13.0, pad: ui.Insets.xy(6.0, 3.0)
         font: ui.Font.sized(17.0, ui.FACE_SEMIBOLD)
     })
     v.button_styled(key, label, st, move msg)
@@ -226,7 +231,7 @@ priv fn guide(s: Desk, r: Row, mut v: ui.View<Msg>) {
     let dull = v.style(words(c.faint, 13.5, ui.FACE_REGULAR))
     let note = v.style(words(c.faint, 12.5, ui.FACE_REGULAR))
     let play = v.style(words(c.blood, 11.0, ui.FACE_REGULAR))
-    let still = v.style(ui.Style { radius: 7.0 })
+    let still = v.style(ui.Style { radius: 12.0 })
     let lively = v.style(row_style(false))
     let lit = v.style(row_style(true))
     v.col("ghead", ui.Box { gap: 10.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
@@ -278,7 +283,7 @@ priv fn guide(s: Desk, r: Row, mut v: ui.View<Msg>) {
 priv fn row_style(on: bool) -> ui.Style {
     let c = paint()
     ui.Style {
-        radius: 7.0, bg: if on { .Some(c.raised) } else { .None }
+        radius: 12.0, bg: if on { .Some(ui.Color.over_srgb(c.ground, c.blood, 0.24)) } else { .None }
         hover_bg: .Some(ui.Color.over_srgb(c.ground, c.ink, 0.06)), pressed_bg: .Some(c.raised)
     }
 }
@@ -306,17 +311,14 @@ priv fn channels(s: Desk, mut v: ui.View<Msg>) {
     let note = v.style(words(c.faint, 11.5, ui.FACE_REGULAR))
     let star_off = v.style(ui.Style { color: .Some(c.faint), hover_color: .Some(c.ink), font: ui.Font.aligned(14.0, ui.FACE_REGULAR, .Center) })
     let star_on = v.style(ui.Style { color: .Some(c.blood), font: ui.Font.aligned(14.0, ui.FACE_REGULAR, .Center) })
-    let mark = v.style(ui.Style { bg: .Some(c.blood), radius: 1.5 })
-    let tile = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x35303a, 1.0)), radius: 6.0 })
+    let tile = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x35303a, 1.0)), radius: 9.0 })
     let letters = v.style(words(c.dim, 12.0, ui.FACE_SEMIBOLD))
-    let blank = v.style(ui.Style {})
     for n in 0..std.num.min(s.shown.len(), LIST_MAX) {
         let r = s.rows[s.shown[n]].clone()
         let on = s.current is .Some(id) && id == r.id
         let line = s.second_line(r)
-        v.row_ix(r.id, ui.Box { h: .Fixed(if line.len() > 0 { 48.0 } else { 40.0 }), align: .Center, gap: 8.0, pad: ui.Insets.xy(6.0, 0.0), style: if on { lit } else { plain } }) { mut v =>
+        v.row_ix(r.id, ui.Box { h: .Fixed(if line.len() > 0 { 48.0 } else { 40.0 }), align: .Center, gap: 10.0, pad: ui.Insets.xy(8.0, 0.0), style: if on { lit } else { plain } }) { mut v =>
             v.on_click(.Play(r.id))
-            v.rect("mark", ui.Box { w: .Fixed(3.0), h: .Fixed(18.0), style: if on { mark } else { blank } })
             if s.section is .Tv {
                 let art = s.logos.get_cloned(r.logo) ?? ui.ImageId.none()
                 v.row("logo", ui.Box { w: .Fixed(LOGO_W + 6.0), h: .Fixed(LOGO_H + 4.0), align: .Center, justify: .Center, style: tile }) { mut v =>
@@ -350,14 +352,15 @@ priv fn channels(s: Desk, mut v: ui.View<Msg>) {
 
 priv fn stage(s: Desk, mut v: ui.View<Msg>) {
     let c = paint()
-    let dark = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, 1.0)) })
+    let dark = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, 1.0)), radius: if s.wide { 0.0 } else { ROUND } })
     let hole = v.style(ui.Style {})
     let big = v.style(words(c.ink, 20.0, ui.FACE_SEMIBOLD))
     let small = v.style(words(c.dim, 13.0, ui.FACE_REGULAR))
-    let toast = v.style(ui.Style { bg: .Some(c.raised), border: .Some(c.line), border_w: 1.0, radius: 9.0, pad: ui.Insets.xy(14.0, 9.0) })
+    let toast = v.style(ui.Style { bg: .Some(c.raised), border: .Some(c.line), border_w: 1.0, radius: 18.0, pad: ui.Insets.xy(16.0, 9.0) })
     let toast_words = v.style(words(c.ink, 13.0, ui.FACE_MEDIUM))
     let showing = s.current is .Some(_)
-    v.col("stage", ui.Box { h: .Fill }) { mut v =>
+    let edge: f32 = if s.wide { 0.0 } else { GAP }
+    v.col("stage", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: edge, right: edge, bottom: if showing { 0.0 } else { edge } } }) { mut v =>
         // While something plays this stays unpainted, and the video below shows through.
         v.col("picture", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 8.0, style: if showing && s.picture && !s.lost { hole } else { dark } }) { mut v =>
             v.on_click(if showing { .Toggle } else { .Nothing })
@@ -385,7 +388,7 @@ priv fn dash(s: str) -> str { if s.len() > 0 { " ($s)" } else { "" } }
 priv fn chip(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg) {
     let c = paint()
     let st = v.style(ui.Style {
-        color: .Some(if on { c.ink } else { c.dim }), hover_color: .Some(c.ink), radius: 6.0, pad: ui.Insets.xy(10.0, 5.0)
+        color: .Some(if on { c.ink } else { c.dim }), hover_color: .Some(c.ink), radius: 13.0, pad: ui.Insets.xy(11.0, 5.0)
         bg: .Some(if on { c.blood } else { c.raised }), hover_bg: .Some(if on { c.blood } else { c.line })
         font: ui.Font.sized(12.5, ui.FACE_MEDIUM)
     })
@@ -405,11 +408,11 @@ priv fn bar(s: Desk, mut v: ui.View<Msg>) {
     let small = v.style(words(c.dim, 12.5, ui.FACE_REGULAR))
     let live = s.kind is .Live && s.is_live()
     let live_style = v.style(ui.Style {
-        color: .Some(if live { c.ink } else { c.dim }), bg: .Some(if live { c.blood } else { c.raised }), radius: 5.0
+        color: .Some(if live { c.ink } else { c.dim }), bg: .Some(if live { c.blood } else { c.raised }), radius: 11.0
         hover_bg: .Some(if live { c.blood } else { c.line }), font: ui.Font.aligned(11.5, ui.FACE_BOLD, .Center)
     })
     let time = v.style(ui.Style { color: .Some(c.dim), font: ui.Font.aligned(12.0, ui.FACE_TABULAR_MONO, .Right) })
-    let room = v.vp().w - (if s.wide { 0.0 } else { SIDE })
+    let room = v.vp().w - (if s.wide { 0.0 } else { SIDE + GAP })
     v.col("controls", ui.Box { h: .Fixed(BAR), pad: ui.Insets.xy(18.0, 12.0), gap: 10.0, style: panel }) { mut v =>
         v.row("about", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
             v.text("title", s.title, title)

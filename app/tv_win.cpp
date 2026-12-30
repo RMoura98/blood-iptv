@@ -60,12 +60,14 @@ static IMFDXGIDeviceManager *manager;
 static IMFMediaEngineClassFactory *factory;
 static IDCompositionDevice *comp;
 static IDCompositionTarget *target;
-static IDCompositionVisual *root, *back, *screen;
-static IDXGISwapChain1 *black;
+static IDCompositionVisual *root, *base, *panel, *back, *screen;
+static IDCompositionRectangleClip *edge; // rounds the panel's corners
+static IDXGISwapChain1 *black, *around;
 static IMFMediaEngine *engine;
 static IMFMediaEngineEx *engine_ex;
 static Ears *ears;
-static double in_l, in_t, in_r, in_b;
+static double in_l, in_t, in_r, in_b, round_by;
+static int32_t frame_rgb;
 static RECT placed;
 static bool muted, told, broken, awake;
 static POINT mouse;
@@ -101,8 +103,8 @@ static BOOL CALLBACK pick(HWND h, LPARAM out) {
     return FALSE;
 }
 
-// A black sheet behind the picture, for the bars beside it.
-static bool make_black(void) {
+// A sheet of one colour: black behind the picture, and the window's own colour around it.
+static bool make_sheet(int32_t rgb, IDXGISwapChain1 **out) {
     IDXGIDevice *dx = nullptr;
     IDXGIAdapter *card = nullptr;
     IDXGIFactory2 *maker = nullptr;
@@ -116,17 +118,17 @@ static bool make_black(void) {
     d.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
     d.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
     bool good = ok(gpu->QueryInterface(__uuidof(IDXGIDevice), (void **)&dx), "graphics device") && ok(dx->GetAdapter(&card), "graphics card") &&
-                ok(card->GetParent(__uuidof(IDXGIFactory2), (void **)&maker), "graphics factory") && ok(maker->CreateSwapChainForComposition(gpu, &d, nullptr, &black), "backdrop");
+                ok(card->GetParent(__uuidof(IDXGIFactory2), (void **)&maker), "graphics factory") && ok(maker->CreateSwapChainForComposition(gpu, &d, nullptr, out), "backdrop");
     if (good) {
         ID3D11Texture2D *t = nullptr;
         ID3D11RenderTargetView *v = nullptr;
         ID3D11DeviceContext *c = nullptr;
         gpu->GetImmediateContext(&c);
-        if (SUCCEEDED(black->GetBuffer(0, __uuidof(ID3D11Texture2D), (void **)&t)) && SUCCEEDED(gpu->CreateRenderTargetView(t, nullptr, &v))) {
-            const float none[4] = { 0, 0, 0, 1 };
+        if (SUCCEEDED((*out)->GetBuffer(0, __uuidof(ID3D11Texture2D), (void **)&t)) && SUCCEEDED(gpu->CreateRenderTargetView(t, nullptr, &v))) {
+            const float none[4] = { (rgb >> 16 & 255) / 255.0f, (rgb >> 8 & 255) / 255.0f, (rgb & 255) / 255.0f, 1 };
             c->ClearRenderTargetView(v, none);
         }
-        black->Present(0, 0);
+        (*out)->Present(0, 0);
         drop(v); drop(t); drop(c);
     }
     drop(maker); drop(card); drop(dx);
@@ -153,10 +155,19 @@ static bool make_player_parts(void) {
     drop(dx);
     // `FALSE`: under the interface, which Blood draws in the window's top layer.
     if (!ok(hr, "layers") || !ok(comp->CreateTargetForHwnd(window, FALSE, &target), "video layer")) return false;
-    if (!ok(comp->CreateVisual(&root), "layer") || !ok(comp->CreateVisual(&back), "layer") || !make_black()) return false;
+    if (!ok(comp->CreateVisual(&root), "layer") || !ok(comp->CreateVisual(&back), "layer") || !ok(comp->CreateVisual(&base), "layer") ||
+        !ok(comp->CreateVisual(&panel), "layer") || !ok(comp->CreateRectangleClip(&edge), "corners") || !make_sheet(0, &black)) return false;
     back->SetContent(black);
     back->SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
-    root->AddVisual(back, FALSE, nullptr);
+    base->SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+    // Larger than any screen, so it never has to follow the window's size.
+    D2D_MATRIX_3X2_F huge = {};
+    huge._11 = huge._22 = 1000;
+    base->SetTransform(huge);
+    panel->SetClip(edge);
+    panel->AddVisual(back, FALSE, nullptr);
+    root->AddVisual(base, FALSE, nullptr);
+    target->SetRoot(root);
     comp->Commit();
     return true;
 }
@@ -184,6 +195,10 @@ static void place(void) {
     m._11 = (float)(w / 16);
     m._22 = (float)(h / 16);
     back->SetTransform(m);
+    float curve = (float)(round_by * s);
+    edge->SetLeft((float)x); edge->SetTop((float)y); edge->SetRight((float)(x + w)); edge->SetBottom((float)(y + h));
+    edge->SetTopLeftRadiusX(curve); edge->SetTopLeftRadiusY(curve); edge->SetTopRightRadiusX(curve); edge->SetTopRightRadiusY(curve);
+    edge->SetBottomLeftRadiusX(curve); edge->SetBottomLeftRadiusY(curve); edge->SetBottomRightRadiusX(curve); edge->SetBottomRightRadiusY(curve);
     screen->SetOffsetX((float)want.left);
     screen->SetOffsetY((float)want.top);
     if (engine_ex && !EqualRect(&want, &placed)) {
@@ -196,8 +211,7 @@ static void place(void) {
 }
 
 static void stop(void) {
-    if (target) target->SetRoot(nullptr);
-    if (root && screen) root->RemoveVisual(screen);
+    if (panel && screen) { root->RemoveVisual(panel); panel->RemoveVisual(screen); }
     if (engine) engine->Shutdown();
     drop(engine_ex);
     drop(engine);
@@ -220,8 +234,14 @@ int32_t tv_attach(void) {
     return 1;
 }
 
-void tv_inset(double l, double t, double r, double b) {
-    in_l = l; in_t = t; in_r = r; in_b = b;
+void tv_inset(double l, double t, double r, double b, double radius, int32_t rgb) {
+    in_l = l; in_t = t; in_r = r; in_b = b; round_by = radius;
+    if (base && !broken && (!around || frame_rgb != rgb)) {
+        frame_rgb = rgb;
+        drop(around);
+        if (make_sheet(rgb, &around)) base->SetContent(around);
+        comp->Commit();
+    }
     if (window) place();
 }
 
@@ -245,8 +265,8 @@ void tv_open(const uint8_t *url, size_t n) {
     BSTR address = SysAllocStringLen(nullptr, (UINT)wide);
     if (!address) return;
     MultiByteToWideChar(CP_UTF8, 0, (const char *)url, (int)n, address, wide);
-    root->AddVisual(screen, TRUE, back);
-    target->SetRoot(root);
+    panel->AddVisual(screen, TRUE, back);
+    root->AddVisual(panel, TRUE, base);
     engine->SetMuted(muted);
     engine->SetAutoPlay(TRUE);
     ok(engine->SetSource(address), "opening");

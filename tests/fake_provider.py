@@ -2,7 +2,7 @@
 import json,sys,time,threading,os,select,socket,zlib,struct,gzip
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from urllib.parse import urlparse,parse_qs
-T0=time.time();closed=[0];agents={};PORT=int(sys.argv[1]);OLD='old' in sys.argv;dead=set();frozen=set();open_n={};peak=[0];lock=threading.Lock();log=[]
+T0=time.time();closed=[0];films=[0];agents={};PORT=int(sys.argv[1]);OLD='old' in sys.argv;dead=set();frozen=set();open_n={};peak=[0];lock=threading.Lock();log=[]
 D=os.path.dirname(os.path.abspath(__file__))
 CH=[dict(num=1,name="PT: RTP 1 FHD",stream_type="live",stream_id=101,stream_icon="http://127.0.0.1:%d/logo/1.png"%PORT,epg_channel_id="rtp1.pt",category_id="1",tv_archive=1,tv_archive_duration="3"),
     dict(num=2,name="PT: RTP1 HD",stream_type="live",stream_id="102",stream_icon="",epg_channel_id=None,category_id=1,tv_archive=0,tv_archive_duration=0),
@@ -20,7 +20,7 @@ class H(BaseHTTPRequestHandler):
         if p[0]=="ctl":
             i=p[2] if len(p)>2 else ""
             {"kill":lambda:dead.add(i),"revive":lambda:(dead.discard(i),frozen.discard(i)),"freeze":lambda:frozen.add(i),"stats":lambda:0}[p[1]]()
-            return s.j(dict(open=open_n,peak=peak[0],log=log[-30:],agents=agents))
+            return s.j(dict(films=films[0],open=open_n,peak=peak[0],log=log[-30:],agents=agents))
         if p[0]=="player_api.php":
             if q.get("username")=="late":return s.j({"user_info":{"auth":1,"status":"Expired"}})
             if q.get("password")!="pw":return s.j({"user_info":{"auth":0}})
@@ -66,7 +66,7 @@ class H(BaseHTTPRequestHandler):
             s.send_response(206 if r else 200);s.send_header("Content-Length",str(size-at))
             if r:s.send_header("Content-Range","bytes %d-%d/%d"%(at,size-1,size))
             s.end_headers()
-            with lock:open_n["film"]=open_n.get("film",0)+1;peak[0]=max(peak[0],sum(open_n.values()))
+            with lock:films[0]+=1;open_n["film"]=open_n.get("film",0)+1;peak[0]=max(peak[0],sum(open_n.values()))
             try:
                 with open(f,"rb") as h:
                     h.seek(at)
@@ -75,6 +75,7 @@ class H(BaseHTTPRequestHandler):
                         d=h.read(65536)
                         if not d:break
                         s.wfile.write(d)
+                        if "slow" in frozen:time.sleep(.02)
             except OSError:pass
             finally:
                 with lock:open_n["film"]-=1;closed[0]=time.time()

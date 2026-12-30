@@ -115,6 +115,10 @@ try:
     ok("a film's pieces are spelled out in full, for Windows",b"\n/film/home/tv/" in get(f"{F}/501.mkv.m3u8")[1])
     u=urllib.request.urlopen(f"{F}/501.mkv.m3u8").url.rsplit("/",1)[0];open(f"{W}/late.mp4","wb").write(get(f"{u}/init.mp4?a=0")[1]+get(f"{u}/4.m4s?a=0")[1])
     x=frames(f"{W}/late.mp4","0:v");y=frames(f"{W}/f1.mkv","0:v")[0];ok("skipping ahead lands on the right frames",len(x[0])>90 and x[0]==y[4*144:4*144+len(x[0])] and not x[1],f"{len(x[0])} frames {x[1][:200]}")
+    # Windows asks for four pieces at once. They should come over one download.
+    ctl("freeze","slow");before=ctl("stats")["films"];u=urllib.request.urlopen(f"{F}/501.mkv.m3u8").url.rsplit("/",1)[0];got=[];t0=time.time()
+    q=[threading.Thread(target=lambda k=k:got.append(len(get(f"{u}/{k}.m4s?a=0",60)[1]))) for k in range(4)];[x.start() for x in q];[x.join() for x in q];ctl("revive","slow")
+    ok("four pieces at once arrive over one download",len(got)==4 and min(got)>10000 and ctl("stats")["films"]-before<=4,f"{ctl('stats')['films']-before} downloads, {time.time()-t0:.1f}s")
     b=get(f"{F}/502.mp4")[1];ok("an MP4 arrives byte for byte",b==open(f"{W}/f2.mp4","rb").read(),f"{len(b)} bytes")
     q=urllib.request.Request(f"{F}/502.mp4",headers={"Range":"bytes=1000-1999"})
     with urllib.request.urlopen(q) as r:ok("and in parts",r.status==206 and r.read()==b[1000:2000] and r.headers["Content-Range"].startswith("bytes 1000-1999/"))

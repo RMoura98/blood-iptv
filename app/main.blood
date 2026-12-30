@@ -437,8 +437,8 @@ priv fn watch(mut d: Desk, start: i64, hub: Shared<Mutex<blood_iptv.State>>, bla
 
 /// Brings the window up to date, four times a second.
 priv fn tick(mut d: Desk, hub: Shared<Mutex<blood_iptv.State>>, post: Shared<Mutex<Desktop>>, now: u64) needs { Tv, blood_iptv.Outside } {
-    let side: f64 = if d.wide || !(d.phase is .Ready) { 0.0 } else { SIDE.to_f64() }
-    Tv.inset(side, 0.0, 0.0, if d.wide { 0.0 } else { BAR.to_f64() })
+    if d.wide || !(d.phase is .Ready) { Tv.inset(0.0, 0.0, 0.0, 0.0, 0.0, FRAME) }
+    else { Tv.inset(SIDE.to_f64(), GAP.to_f64(), GAP.to_f64(), (if d.current is .Some(_) { BAR } else { GAP }).to_f64(), ROUND.to_f64(), FRAME) }
     Tv.state(mut d.tv)
     if d.toast.len() > 0 && now > d.toast_until { d.toast = "" }
     let .Some(id) = d.current else { return }

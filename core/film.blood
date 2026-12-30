@@ -6,6 +6,8 @@ namespace blood_iptv
 priv const AHEAD: u64 = 300 * 1024 * 1024
 /// A skip shorter than this waits for the running download instead of starting another.
 priv const NEAR: u64 = 6 * 1024 * 1024
+/// Windows asks for several pieces at once. Those up to this far on wait their turn.
+priv const QUEUE: u64 = 64 * 1024 * 1024
 
 pub struct Film {
     pub id: u64
@@ -17,6 +19,8 @@ pub struct Film {
     have: Vec<(u64, u64)>
     want: u64
     want_ns: u64
+    /// When someone was last waiting for the very next byte to arrive.
+    fed_ns: u64
     /// The server can't start in the middle.
     whole: bool
     /// Where the running download began.
@@ -32,7 +36,7 @@ pub struct Film {
 }
 
 pub fn Film.new(id: u64, url: str, provider: u64) -> Film {
-    Film { id, url: url.clone(), provider, size: 0, have: [], want: 0, want_ns: 0, whole: false, begun: 0, stop: false, peer: 0, seen_ns: 0, taken: false, trouble: "", reel: .None }
+    Film { id, url: url.clone(), provider, size: 0, have: [], want: 0, want_ns: 0, fed_ns: 0, whole: false, begun: 0, stop: false, peer: 0, seen_ns: 0, taken: false, trouble: "", reel: .None }
 }
 
 /// The first byte at or after `at` that isn't here yet.
@@ -73,7 +77,12 @@ pub fn film_read(cfg: Config, hub: Shared<Mutex<State>>, id: u64, at: u64, len: 
             if at >= end { return .Some(.Some(0)) }
             let gap = s.films[i].gap(at)
             if gap >= end { return .Some(.Some(end - at)) }
-            // Two readers must not pull the download back and forth.
+            // Several readers must not pull the download back and forth: those further on wait for
+            // the one being served, and one left behind by a skip gives way for a while.
+            let next = s.films[i].gap(s.films[i].want)
+            if gap <= next && next < end { s.films[i].fed_ns = now }
+            else if gap > next && gap < next + QUEUE && now - std.num.min(s.films[i].fed_ns, now) < SECOND_NS / 2 { return .Some(.None) }
+            if began < s.films[i].want_ns && at != s.films[i].want && now - s.films[i].want_ns < 12 * SECOND_NS && !(gap <= next && next < end) { return .Some(.None) }
             let settled = s.films[i].gap(s.films[i].want) > s.films[i].want + 65_536
             if settled || s.films[i].want == 0 || now - s.films[i].want_ns > 4 * SECOND_NS || at == s.films[i].want {
                 if s.films[i].want != at { s.films[i].want_ns = now }
