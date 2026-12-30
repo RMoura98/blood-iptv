@@ -60,7 +60,7 @@ jobs:
         with: { ref: main }
       - run: |
           python3 site/release.py > /tmp/release.json && mv /tmp/release.json site/release.json
-          rm -rf site/shots site/release.py
+          rm -rf site/camera site/release.py
         env: { GH_TOKEN: "${{ github.token }}" }
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3

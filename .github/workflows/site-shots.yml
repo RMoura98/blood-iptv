@@ -3,7 +3,7 @@ name: site-shots
 on:
   push:
     branches: ["claude/project-thread-fcjdab"]
-    paths: ["site/shots/**", ".github/workflows/site-shots.yml"]
+    paths: ["site/camera/**", ".github/workflows/site-shots.yml"]
   workflow_dispatch:
     inputs:
       ref: { description: "Branch or tag of the app", default: main }
@@ -25,8 +25,8 @@ jobs:
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: app-source/tools/make_app.sh dist
       - run: brew install ffmpeg && npm install --prefix /tmp/pw playwright@1.56
-      - run: node site/shots/render.js /tmp/drawn
+      - run: node site/camera/render.js /tmp/drawn
         env: { NODE_PATH: /tmp/pw/node_modules, CHROME_CHANNEL: chrome }
-      - run: site/shots/mac.sh "app-source/dist/Blood IPTV.app" /tmp/drawn shots
+      - run: site/camera/mac.sh "app-source/dist/Blood IPTV.app" /tmp/drawn shots
       - run: tools/push_shots.sh shots-site
         env: { TOKEN: "${{ github.token }}" }
