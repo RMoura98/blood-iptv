@@ -278,3 +278,35 @@ test "raised letters are read as plain ones" {
     assert label("Sport TV 2 ᴸᴼᵂ", "", "PT").key != plain.key && label("Não ᴴᴰ", "", "PT").title == "Não"
     assert label("⚡ Sport Tv 👶🏽", "", "PT").title == "Sport Tv" && label("Кино 日本", "", "").title == "Кино 日本"
 }
+
+test "only HEVC pieces go to the app as MP4" {
+    let s = State.new(Config { username: "u", password: "p", providers: [] }, Catalog.empty())
+    let _ = s.join(1, 0, 0)
+    for i in 0..6u64 { let _ = s.append(0, Segment { seq: i, at_ms: 0, duration_ms: 2000, bytes: 1, jump: i == 2 || i == 4, head: if i == 2 || i == 3 { 1 } else { 0 } }, 60_000, 1000) }
+    let a = playlist(s.lives[0], "/x", 1, true)
+    assert a.contains("VERSION:7") && a.contains("/0.ts\n") && a.contains("/3.m4s\n") && a.contains("/4.ts\n") && !a.contains("/2.ts\n")
+    assert a.split("#EXT-X-MAP:URI=\"/x/1/1.mp4\"\n").len() == 2
+    let b = playlist(s.lives[0], "/x", 1, false)
+    assert b.contains("VERSION:3") && !b.contains("MAP") && !b.contains("m4s")
+}
+
+test "pieces that aren't HEVC are left alone" {
+    assert wrap_head([]).len() == 0
+    let junk: Vec<u8> = Vec.filled(1880, 0x47)
+    assert wrap_head(junk).len() == 0
+    let _ = wrap_piece(junk, junk, 0, 0)
+}
+
+test "sound frames give their length" {
+    let mp2 = beat_head([0xff, 0xfd, 0xa4, 0x00, 0, 0, 0, 0], "A_MPEG/L3") ?? (0, 0, 0, 0)
+    assert mp2.0 == 576 && mp2.1 == 1152 && mp2.2 == 48_000
+    let ac3 = beat_head([0x0b, 0x77, 0, 0, 0x1c, 0x40, 0, 0], "A_AC3") ?? (0, 0, 0, 0)
+    assert ac3.0 == 1536 && ac3.1 == 1536
+    assert beat_head([0, 0, 0, 0, 0, 0, 0, 0], "A_AAC") is .None
+}
+
+test "times carry on when the stream's clock wraps" {
+    let top: u64 = 8_589_934_592
+    assert straight(100, 50, 0) == 100 && straight(50, 100, 0) == 50
+    assert straight(10, top - 10, 0) == top + 10 && straight(top - 10, 10, 1) == top - 10
+}
