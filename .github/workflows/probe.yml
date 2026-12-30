@@ -1,0 +1,10 @@
+on: { push: { branches: [probe-seek] } }
+jobs:
+  probe:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: choco install ffmpeg -y --no-progress | Select-Object -Last 1
+      - run: clang++ -std=c++17 -O1 -DUNICODE -DNOMINMAX probe/probe.cpp -o probe.exe -ld3d11 -ldxgi -ldcomp -lmfplat -lmfuuid -lole32 -loleaut32 -luser32 -lcomctl32 -lshell32 -luuid
+      - run: python probe/run.py
