@@ -71,7 +71,7 @@ pub fn main() -> u8 {
             let engine = fork { blood_iptv.serve_on(hub, listener) }
             let desk = fork { connect_all(hub, post, logins, settings) }
             let guide = fork { guide_all(hub, post, asks) }
-            window(mut d, hub, post, logins, asks, blank, base, stars)
+            window(mut d, hub, post, logins, asks, blank, base, stars, settings)
             // Recordings and downloads would otherwise keep the scope open.
             Tv.close()
             let _ = blood_iptv.clear_buffer(blood_iptv.buffer_path(blank))
@@ -98,7 +98,7 @@ priv fn fill_form(mut d: Desk, c: blood_iptv.Config) {
     d.address = c.providers[0].url.clone()
     d.username = c.providers[0].username.clone()
     d.password = c.providers[0].password.clone()
-    d.country = c.country.clone()
+    d.quality = c.quality.clone()
 }
 
 /// Tries each login sent from the window. A good one replaces the current provider and is saved.
@@ -129,7 +129,7 @@ priv fn guide_all(hub: Shared<Mutex<blood_iptv.State>>, post: Shared<Mutex<Deskt
 priv fn window(
     mut d: Desk, hub: Shared<Mutex<blood_iptv.State>>, post: Shared<Mutex<Desktop>>,
     logins: std.sync.Channel<blood_iptv.Config>, asks: std.sync.Channel<u64>,
-    blank: blood_iptv.Config, base: str, stars: str,
+    blank: blood_iptv.Config, base: str, stars: str, settings: str,
 ) needs { blood_iptv.Outside, std.sys.Env, ui.WindowHost, Tv } {
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
@@ -142,7 +142,7 @@ priv fn window(
     while r.next(mut d,
         { _, mut sh => sh.window(ui.app.MAIN, "Blood IPTV", 1180.0, 720.0) },
         { _, s, mut v => draw(s, mut v) },
-        { mut s, move m, mut cmds => act(mut s, move m, mut cmds, logins, asks, blank, base, stars) },
+        { mut s, move m, mut cmds => act(mut s, move m, mut cmds, logins, asks, blank, base, stars, hub, settings) },
     ) {
         let now = std.sys.Clock.now()
         if now < due { continue }
@@ -180,7 +180,7 @@ priv fn load_rows(mut d: Desk, hub: Shared<Mutex<blood_iptv.State>>) {
         for i in 0..s.catalog.stations.len() {
             let x = s.catalog.stations[i].clone()
             sizes[x.group] += 1
-            rows.push(Row { id: x.id, title: x.title.clone(), folded: fold(x.title), group: x.group, copies: x.sources.len() })
+            rows.push(Row { id: x.id, title: x.title.clone(), folded: fold(x.title), group: x.group, qualities: x.qualities() })
         }
         (rows, s.catalog.groups.clone(), sizes)
     })
@@ -195,11 +195,14 @@ priv fn load_rows(mut d: Desk, hub: Shared<Mutex<blood_iptv.State>>) {
 
 priv fn play(mut d: Desk, id: u64, asks: std.sync.Channel<u64>, base: str) needs { Tv, std.sys.Clock } {
     let title = ""
-    for r in d.rows { if r.id == id { title = r.title.clone() } }
+    let qualities: Vec<str> = []
+    for r in d.rows { if r.id == id { title = r.title.clone(); qualities = r.qualities.clone() } }
+    d.qualities = move qualities
+    d.choosing = false
+    d.showing = ""
     d.current = .Some(id)
     d.title = move title
     d.now_on = ""
-    d.copy_line = ""
     d.trouble = ""
     d.toast = ""
     d.switches = 0
@@ -218,17 +221,15 @@ priv fn tick(mut d: Desk, hub: Shared<Mutex<blood_iptv.State>>, post: Shared<Mut
     if d.toast.len() > 0 && now > d.toast_until { d.toast = "" }
     let .Some(id) = d.current else { return }
 
-    let live: Option<(str, u64, str, u64)> = Shared.with_mutex(hub, { mut s =>
+    let live: Option<(str, u64, str)> = Shared.with_mutex(hub, { mut s =>
         let i = s.live(id) ?? return .None
-        .Some((s.lives[i].source.clone(), s.lives[i].switches, s.lives[i].trouble.clone(), s.lives[i].next_seq))
+        .Some((s.lives[i].quality.clone(), s.lives[i].switches, s.lives[i].trouble.clone()))
     })
-    let copies: u64 = 1
-    for r in d.rows { if r.id == id { copies = r.copies } }
     if live is .Some(l) {
         d.trouble = l.2.clone()
-        d.copy_line = if copies > 1 { "${l.0} · 1 of $copies copies" } else { l.0.clone() }
+        d.showing = l.0.clone()
         if l.1 > d.switches {
-            d.toast = "That stream died. Now playing ${l.0}."
+            d.toast = if l.0.len() > 0 { "That stream died. Switched to another in ${l.0}." } else { "That stream died. Switched to another." }
             d.toast_until = now + 6 * blood_iptv.SECOND_NS
         }
         d.switches = l.1
@@ -255,6 +256,7 @@ priv fn tick(mut d: Desk, hub: Shared<Mutex<blood_iptv.State>>, post: Shared<Mut
 priv fn act(
     mut d: Desk, move m: Msg, mut cmds: ui.Cmds<Msg>, logins: std.sync.Channel<blood_iptv.Config>,
     asks: std.sync.Channel<u64>, blank: blood_iptv.Config, base: str, stars: str,
+    hub: Shared<Mutex<blood_iptv.State>>, settings: str,
 ) needs { Tv, blood_iptv.Outside } {
     match move m {
         .Nothing => ()
@@ -262,12 +264,11 @@ priv fn act(
             .Address => d.address = text.clone()
             .Username => d.username = text.clone()
             .Password => d.password = text.clone()
-            .Country => d.country = text.clone()
         }
         .SwapKind => { d.by_link = !d.by_link; d.problem = "" }
         .Connect => {
             let c = blank.clone()
-            c.country = d.country.trim().clone()
+            c.quality = d.quality.clone()
             c.providers = [blood_iptv.Provider {
                 name: "My provider", kind: if d.by_link { "m3u" } else { "xtream" }, url: d.address.trim().clone()
                 username: if d.by_link { "" } else { d.username.trim().clone() }, password: if d.by_link { "" } else { d.password.trim().clone() }
@@ -294,7 +295,17 @@ priv fn act(
         .Toggle => { let on = d.tv.playing == 0; d.tv.playing = if on { 1 } else { 0 }; Tv.play(d.tv.playing) }
         .Skip(by) => jump(mut d, d.tv.pos + by.to_f64())
         .Seek(part) => jump(mut d, d.tv.start + (d.tv.end - d.tv.start) * part.to_f64())
-        .GoLive => { jump(mut d, d.tv.end - 6.0); d.tv.playing = 1; Tv.play(1) }
+        .GoLive => { jump(mut d, d.tv.end - 1.0); d.tv.playing = 1; Tv.play(1) }
+        .Choose => d.choosing = !d.choosing
+        .Prefer(q) => {
+            d.choosing = false
+            if q != d.quality {
+                d.quality = q.clone()
+                Shared.with_mutex(hub, { mut s => s.prefer(q) })
+                save(settings, std.json.encode<blood_iptv.Config>(Shared.with_mutex(hub, { mut s => s.cfg.clone() })))
+                if d.current is .Some(id) { play(mut d, id, asks, base) }
+            }
+        }
         .Mute => { d.muted = !d.muted; Tv.mute(if d.muted { 1 } else { 0 }) }
         .Wide => { d.wide = !d.wide; cmds.fullscreen() }
         .Narrow => if d.wide { d.wide = false; cmds.fullscreen() }

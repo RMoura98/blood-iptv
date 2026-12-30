@@ -3,12 +3,12 @@ namespace blood_iptv.app
 
 /// Rows drawn at once; longer lists are narrowed by searching or by group.
 pub const LIST_MAX: u64 = 300
-/// Players sit a few pieces behind the newest one, which still counts as live.
-pub const LIVE_SLACK: f64 = 25.0
+/// This close to the newest moment still counts as live, in seconds.
+pub const LIVE_SLACK: f64 = 8.0
 
 @derive(Copy, Eq) pub enum Phase { Setup, Loading, Ready }
 @derive(Copy, Eq) pub enum Tab { All, Groups, Favourites }
-@derive(Copy, Eq) pub enum Entry { Address, Username, Password, Country }
+@derive(Copy, Eq) pub enum Entry { Address, Username, Password }
 
 pub struct Row {
     pub id: u64
@@ -16,7 +16,7 @@ pub struct Row {
     /// The title in capitals, for searching.
     pub folded: str
     pub group: u64
-    pub copies: u64
+    pub qualities: Vec<str>
 }
 
 pub enum Msg {
@@ -38,6 +38,8 @@ pub enum Msg {
     Seek(f32)
     GoLive
     Mute
+    Choose
+    Prefer(str)
     Wide
     Narrow
 }
@@ -48,7 +50,6 @@ pub struct Desk {
     pub address: str = ""
     pub username: str = ""
     pub password: str = ""
-    pub country: str = ""
     pub problem: str = ""
 
     pub rows: Vec<Row> = []
@@ -64,7 +65,12 @@ pub struct Desk {
     pub current: Option<u64> = .None
     pub title: str = ""
     pub now_on: str = ""
-    pub copy_line: str = ""
+    /// The quality asked for, or empty for automatic.
+    pub quality: str = ""
+    /// The quality on screen.
+    pub showing: str = ""
+    pub qualities: Vec<str> = []
+    pub choosing: bool = false
     pub trouble: str = ""
     pub toast: str = ""
     pub toast_until: u64 = 0

@@ -23,6 +23,8 @@ pub struct Config {
     pub password: str
     /// Country assumed for channels that don't say, such as `PT`.
     pub country: str = ""
+    /// `4K`, `Full HD`, `HD` or `SD` to prefer that, or empty to pick the best that plays well.
+    pub quality: str = ""
     pub buffer_dir: str = "."
     /// How far back you can rewind.
     pub buffer_minutes: u64 = 60

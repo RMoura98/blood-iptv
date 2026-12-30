@@ -7,6 +7,7 @@ pub struct Source {
     pub stream: str
     pub url: str
     pub rank: u64
+    pub quality: str
     /// Days of catch-up the provider keeps for this copy.
     pub archive_days: u64
     /// How a playlist channel replays the past; Xtream channels have a fixed way.
@@ -62,6 +63,7 @@ pub fn Catalog.add(mut c: Catalog, move o: Offer, home: str) {
     let l = label(o.name, o.group, home)
     let src = o.source.clone()
     src.rank = l.rank
+    src.quality = l.quality.clone()
     if c.by_key.get_cloned(l.key) is .Some(i) {
         if c.stations[i].logo.len() == 0 { c.stations[i].logo = o.logo.clone() }
         if c.stations[i].epg_id.len() == 0 { c.stations[i].epg_id = o.epg_id.clone() }
@@ -82,8 +84,61 @@ pub fn Catalog.add(mut c: Catalog, move o: Offer, home: str) {
     c.stations.push(Station { id, title: l.title.clone(), group, logo: o.logo.clone(), epg_id: o.epg_id.clone(), sources: [move src] })
 }
 
+/// Channels that don't name a country join the one country that has the same channel. With two
+/// countries to choose from, they stay apart rather than guess.
+priv fn Catalog.adopt(mut c: Catalog) {
+    let owner: Map<str, u64> = Map.new()
+    let clash: Set<str> = Set.new()
+    let keys: Vec<str> = Vec.filled(c.stations.len(), "")
+    for k in c.by_key.keys() { if c.by_key.get_cloned(k) is .Some(i) { keys[i] = k.clone() } }
+    for i in 0..keys.len() {
+        let cut = keys[i].find("/") ?? 0
+        if cut == 0 { continue }
+        let bare = keys[i][cut..keys[i].len()].clone()
+        if owner.contains(bare) { let _ = clash.insert(bare.clone()) } else { owner.insert(bare.clone(), i) }
+    }
+    let gone: Vec<bool> = Vec.filled(keys.len(), false)
+    for i in 0..keys.len() {
+        if !keys[i].starts_with("/") || clash.contains(keys[i]) { continue }
+        let .Some(to) = owner.get_cloned(keys[i]) else { continue }
+        for x in c.stations[i].sources.clone() { c.stations[to].sources.push(x.clone()) }
+        if c.stations[to].logo.len() == 0 { c.stations[to].logo = c.stations[i].logo.clone() }
+        if c.stations[to].epg_id.len() == 0 { c.stations[to].epg_id = c.stations[i].epg_id.clone() }
+        gone[i] = true
+    }
+    let left: Vec<Station> = []
+    c.by_id = Map.new()
+    for i in 0..keys.len() {
+        if gone[i] { continue }
+        c.by_id.insert(c.stations[i].id, left.len())
+        left.push(c.stations[i].clone())
+    }
+    c.stations = move left
+    // Positions have moved, and nothing is added after this.
+    c.by_key = Map.new()
+}
+
+/// The qualities a channel comes in, best first.
+pub fn Station.qualities(s: Station) -> Vec<str> {
+    let out: Vec<str> = []
+    for q in ["4K", "Full HD", "HD", "SD"] {
+        for x in s.sources { if x.quality == q && !out.contains(q) { out.push(q.clone()) } }
+    }
+    out
+}
+
+/// Copies in the order to try them: the wanted quality first, then the usual order.
+pub fn order_for(sources: Vec<Source>, wanted: str) -> Vec<Source> {
+    if wanted.len() == 0 { return sources.clone() }
+    let out: Vec<Source> = []
+    for x in sources { if x.quality == wanted { out.push(x.clone()) } }
+    for x in sources { if x.quality != wanted { out.push(x.clone()) } }
+    out
+}
+
 /// Puts the best copy of every channel first. Equal copies keep the provider's order.
 pub fn Catalog.settle(mut c: Catalog) {
+    c.adopt()
     for i in 0..c.stations.len() {
         c.stations[i].sources.sort_by { a, b => b.rank.cmp(a.rank) }
     }
@@ -196,7 +251,7 @@ priv fn load_xtream(mut c: Catalog, at: u64, p: Provider, home: str) -> Account 
                 logo: loose_text(v, "stream_icon"),
                 epg_id: loose_text(v, "epg_channel_id"),
                 source: Source {
-                    provider: at, stream: stream.clone(), url: "$base/live/${login_path(p)}/$stream.ts", rank: 0,
+                    provider: at, stream: stream.clone(), url: "$base/live/${login_path(p)}/$stream.ts", rank: 0, quality: "",
                     archive_days: days.to_u64(), replay: "", via: Via {}, base: base.clone(), name: name.clone(),
                 },
             }, home)
@@ -224,7 +279,7 @@ priv fn load_m3u(mut c: Catalog, at: u64, p: Provider, home: str) -> Account nee
             logo: e.logo.clone(),
             epg_id: e.epg_id.clone(),
             source: Source {
-                provider: at, stream: "", url: e.url.clone(), rank: 0, archive_days: e.replay_days,
+                provider: at, stream: "", url: e.url.clone(), rank: 0, quality: "", archive_days: e.replay_days,
                 replay: e.replay.clone(), via: e.via.clone(), base: "", name: e.name.clone(),
             },
         }, home)

@@ -4,6 +4,7 @@ test "copies of a channel share a key" {
     let a = label("PT: RTP 1 FHD", "", "PT")
     let b = label("RTP1 HD", "Generalistas", "pt")
     let c = label("|PT| RTP 1 (Backup)", "", "UK")
+    assert a.quality == "Full HD" && b.quality == "HD" && c.quality == ""
     assert a.key == b.key && b.key == c.key
     assert a.rank > b.rank && b.rank > c.rank
     assert a.title == "RTP 1"
@@ -142,4 +143,31 @@ test "addresses are tidied" {
 
 test "a bare number is part of the name" {
     assert label("Channel 720", "", "").key != label("Channel 1080", "", "").key
+}
+
+test "every way of writing the quality is understood" {
+    let want = label("PT: SPORT TV 1", "", "").key
+    let same: Vec<(str, str)> = [
+        ("PT: SPORT TV 1 ᶠᴴᴰ", "Full HD"), ("PT | Sport TV1 Full HD", "Full HD"), ("PT: SPORT TV 1 HD ★", "HD"), ("PT: SPORT.TV 1 4K HEVC", "4K"),
+        ("PT: SPORT TV 1 Ultra HD", "4K"), ("[PT] Sport TV 1 SD", "SD"), ("PT: SPORT TV 1 FHD H265 50FPS", "Full HD"),
+    ]
+    for x in same { assert label(x.0, "", "").key == want && label(x.0, "", "").quality == x.1 }
+}
+
+priv fn offer(name: str) -> Offer {
+    Offer { name: name.clone(), group: "g", logo: "", epg_id: "", source: Source { provider: 0, stream: "1", url: "http://h/1", rank: 0, quality: "", archive_days: 0, replay: "", via: Via {}, base: "", name: name.clone() } }
+}
+
+test "one entry per channel, whether or not it names its country" {
+    let c = Catalog.empty()
+    for n in ["SIC HD", "PT: SIC FHD", "PT: SIC SD", "ITV", "UK: E4", "IE: E4 HD", "E4 SD"] { c.add(offer(n), "") }
+    c.settle()
+    let titles: Vec<str> = []
+    for s in c.stations { titles.push("${s.title}${s.sources.len()}") }
+    assert titles == ["SIC3", "ITV1", "E41", "E41", "E41"]
+    assert c.stations[0].qualities() == ["Full HD", "HD", "SD"]
+    assert c.stations[0].sources[0].quality == "Full HD"
+    assert order_for(c.stations[0].sources, "SD")[0].quality == "SD"
+    assert order_for(c.stations[0].sources, "4K")[0].quality == "Full HD"
+    for i in 0..c.stations.len() { assert c.by_id.get_cloned(c.stations[i].id) == Option<u64>.Some(i) }
 }

@@ -26,7 +26,10 @@ key 'keystroke " "'; sleep 7; shot 5-paused
 key 'keystroke " "'; key 'key code 123'; key 'key code 123'; sleep 4; shot 6-behind
 key 'key code 125'; sleep 7; shot 7-next-channel
 key 'keystroke "f"'; sleep 7; shot 8-full-screen
-key 'key code 53'; sleep 3; shot 9-back
+key 'key code 53'; sleep 3
+curl -s http://127.0.0.1:19001/ctl/revive/101 >/dev/null
+key 'key code 126'; sleep 7
+osascript -e 'tell application "System Events" to click at {940, 626}'; sleep 1; shot 9-choosing
 ps -o rss=,pcpu= -p $pid
 ls "$BLOOD_IPTV_HOME" "$BLOOD_IPTV_HOME/blood-iptv-buffer"
 cat "$shots/play.log"

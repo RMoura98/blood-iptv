@@ -28,6 +28,7 @@ pub struct Live {
     pub peer: u32
     pub provider: Option<u64>
     pub source: str
+    pub quality: str
     pub switches: u64
     pub stop: bool
     pub trouble: str
@@ -60,6 +61,12 @@ pub fn State.replace(mut s: State, cfg: Config, move catalog: Catalog) {
     for i in 0..s.lives.len() { s.lives[i].stop = true }
 }
 
+/// Prefers another quality from now on, and restarts what is playing to use it.
+pub fn State.prefer(mut s: State, quality: str) {
+    s.cfg.quality = quality.clone()
+    for i in 0..s.lives.len() { s.lives[i].stop = true }
+}
+
 pub fn State.live(s: State, id: u64) -> Option<u64> { s.lives.find_index({ l => l.id == id }) }
 
 pub fn State.running(s: State, id: u64, run: u64) -> Option<u64> {
@@ -82,7 +89,7 @@ pub fn State.join(mut s: State, id: u64, peer: u32, now: u64) -> (u64, bool) {
     s.next_run += 1
     s.lives.push(Live {
         id, run, segments: [], next_seq: 0, jumps_gone: 0, bytes: 0, clients: 0, seen_ns: now, peer,
-        provider: .None, source: "", switches: 0, stop: false, trouble: "",
+        provider: .None, source: "", quality: "", switches: 0, stop: false, trouble: "",
     })
     (run, true)
 }
