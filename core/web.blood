@@ -201,7 +201,10 @@ priv fn hls(cfg: Config, hub: Shared<Mutex<State>>, starts: std.sync.Channel<(u6
     let run = open_channel(hub, starts, id, peer) ?? { unavailable(fd); return }
     let prefix = "/live/${cfg.username}/${cfg.password}/$id"
     let text = Shared.with_mutex(hub, { mut s =>
-        if s.running(id, run) is .Some(i) { playlist(s.lives[i], prefix) } else { "" }
+        let i = s.running(id, run) ?? return ""
+        let n = s.lives[i].segments.len()
+        if n > 0 { s.lives[i].told_ms = s.lives[i].segments[n - 1].at_ms + s.lives[i].segments[n - 1].duration_ms.to_i64() }
+        playlist(s.lives[i], prefix)
     })
     if text.len() == 0 { unavailable(fd); return }
     reply(fd, "200 OK", "application/vnd.apple.mpegurl", text)

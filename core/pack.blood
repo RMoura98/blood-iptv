@@ -1,0 +1,236 @@
+/// The other wrapping for MKV films: MPEG-TS pieces, the way live channels come. Windows' player
+/// takes these but not MP4 pieces. As in `mkv.blood`, picture and sound are copied as they are.
+namespace blood_iptv
+
+priv const VIDEO_PID: u64 = 0x100
+priv const SOUND_PID: u64 = 0x101
+priv const TABLE_PID: u64 = 0x1000
+/// Every time is moved on by this, in 90 kHz ticks, so that nothing starts before zero.
+priv const LATE: u64 = 135_000
+/// How long before it is shown a picture may have to be decoded.
+priv const AHEAD_TICKS: u64 = 45_000
+
+/// The film's playlist for players that want MPEG-TS.
+pub fn Reel.ts_playlist(m: Reel, track: u64) -> str {
+    let longest: u64 = 1
+    for p in m.parts { longest = std.num.max(longest, (p.long_ns + SECOND_NS - 1) / SECOND_NS) }
+    let out = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:$longest\n#EXT-X-PLAYLIST-TYPE:VOD\n"
+    for i in 0..m.parts.len() {
+        let ms = m.parts[i].long_ns / 1_000_000
+        let part = "${1000 + ms % 1000}"
+        out.push("#EXTINF:${ms / 1000}.${part[1..4]},\n$i.ts?a=$track\n")
+    }
+    out.push("#EXT-X-ENDLIST\n")
+    out
+}
+
+/// The checksum at the end of each table.
+priv fn table_sum(b: [u8]) -> u32 {
+    let c: u64 = 0xffff_ffff
+    for i in 0..b.len() {
+        c = c ^ (b[i].to_u64() << 24)
+        for _k in 0..8u64 { c = (if c & 0x8000_0000 != 0 { (c << 1) ^ 0x04c1_1db7 } else { c << 1 }) & 0xffff_ffff }
+    }
+    c.to_u32()
+}
+
+/// One packet holding a table, whose bytes run from its id up to its checksum.
+priv fn put_table(mut b: std.bytes.Bytes, pid: u64, turn: u64, table: std.bytes.Bytes) {
+    let from = b.len()
+    b.push_byte(0x47); b.push_byte((0x40 | pid >> 8).to_u8()); b.push_byte((pid & 255).to_u8()); b.push_byte((0x10 | turn & 15).to_u8()); b.push_byte(0)
+    b.push_bytes(table.view_of())
+    b.push_u32_be(table_sum(table.view_of()))
+    while b.len() < from + PACKET { b.push_byte(0xff) }
+}
+
+/// What the stream calls each kind of picture and sound.
+priv fn stream_type(codec: str, rate: u64) -> u8 {
+    match codec {
+        "V_MPEGH/ISO/HEVC" => 0x24
+        "A_AAC" => 0x0f
+        "A_AC3" => 0x81
+        "A_EAC3" => 0x87
+        "A_MPEG/L3" => if rate < 32_000 { 0x04 } else { 0x03 }
+        _ => 0x1b
+    }
+}
+
+priv fn put_tables(mut b: std.bytes.Bytes, m: Reel, turn: u64, track: u64) {
+    let pat = std.bytes.Bytes.new()
+    pat.push_byte(0); pat.push_u16_be(0xb00d); pat.push_u16_be(1); pat.push_byte(0xc1); pat.push_u16_be(0)
+    pat.push_u16_be(1); pat.push_u16_be((0xe000 | TABLE_PID).to_u16())
+    put_table(mut b, 0, turn, pat)
+    let pmt = std.bytes.Bytes.new()
+    pmt.push_byte(2); pmt.push_u16_be(0); pmt.push_u16_be(1); pmt.push_byte(0xc1); pmt.push_u16_be(0)
+    pmt.push_u16_be((0xe000 | VIDEO_PID).to_u16()); pmt.push_u16_be(0xf000)
+    pmt.push_byte(stream_type(m.video.codec, 0)); pmt.push_u16_be((0xe000 | VIDEO_PID).to_u16()); pmt.push_u16_be(0xf000)
+    if track < m.sounds.len() {
+        let t = m.sounds[track].clone()
+        let name = match t.codec { "A_AC3" => "AC-3", "A_EAC3" => "EAC3", _ => "" }
+        pmt.push_byte(stream_type(t.codec, t.rate)); pmt.push_u16_be((0xe000 | SOUND_PID).to_u16()); pmt.push_u16_be(if name.len() > 0 { 0xf006 } else { 0xf000 })
+        if name.len() > 0 { pmt.push_byte(5); pmt.push_byte(4); pmt.push_str(name) }
+    }
+    // The size counts everything after itself, checksum included.
+    pmt.put_u16_be(1, (0xb000 | (pmt.len() - 3 + 4)).to_u16())
+    put_table(mut b, TABLE_PID, turn, pmt)
+}
+
+priv fn put_stamp(mut b: std.bytes.Bytes, mark: u64, t: u64) {
+    b.push_byte((mark << 4 | (t >> 30 & 7) << 1 | 1).to_u8())
+    b.push_byte((t >> 22 & 255).to_u8())
+    b.push_byte(((t >> 15 & 127) << 1 | 1).to_u8())
+    b.push_byte((t >> 7 & 255).to_u8())
+    b.push_byte(((t & 127) << 1 | 1).to_u8())
+}
+
+/// Splits one frame, with its header, into packets. `turn` counts the packets of this stream.
+priv fn put_packets(mut b: std.bytes.Bytes, body: [u8], pid: u64, mut turn: u64, clock: Option<u64>, key: bool) {
+    let at: u64 = 0
+    while at < body.len() {
+        let first = at == 0
+        // Each piece counts from zero again, which has to be said.
+        let flags: u64 = if first { (if turn == 0 { 0x80 } else { 0 }) | (if key { 0x40 } else { 0 }) | (if clock is .Some(_) { 0x10 } else { 0 }) } else { 0 }
+        // Size of the optional part, counting its own size byte.
+        let extra: u64 = if flags == 0 { 0 } else if flags & 0x10 != 0 { 8 } else { 2 }
+        let n = std.num.min(PACKET - 4 - extra, body.len() - at)
+        let wide = PACKET - 4 - n
+        b.push_byte(0x47)
+        b.push_byte(((if first { 0x40u64 } else { 0u64 }) | pid >> 8).to_u8())
+        b.push_byte((pid & 255).to_u8())
+        b.push_byte(((if wide > 0 { 0x30u64 } else { 0x10u64 }) | turn & 15).to_u8())
+        if wide > 0 {
+            b.push_byte((wide - 1).to_u8())
+            let used: u64 = 1
+            if wide > 1 { b.push_byte(flags.to_u8()); used = 2 }
+            if flags & 0x10 != 0 && clock is .Some(t) {
+                b.push_byte((t >> 25 & 255).to_u8()); b.push_byte((t >> 17 & 255).to_u8()); b.push_byte((t >> 9 & 255).to_u8()); b.push_byte((t >> 1 & 255).to_u8())
+                b.push_byte(((t & 1) << 7 | 0x7e).to_u8()); b.push_byte(0)
+                used = 8
+            }
+            for _i in used..wide { b.push_byte(0xff) }
+        }
+        b.push_bytes(body[at..at + n])
+        at += n
+        turn += 1
+    }
+}
+
+/// The settings pictures need before the first of them, each with a start code.
+priv fn picture_setup(t: Track) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let s = t.setup.clone()
+    let hevc = t.codec == "V_MPEGH/ISO/HEVC"
+    let at: u64 = if hevc { 23 } else { 5 }
+    if s.len() <= at { return out }
+    let lists: u64 = if hevc { s[22].to_u64() } else { 2 }
+    for _i in 0..lists {
+        if at + 3 > s.len() { break }
+        let count = if hevc { s[at + 1].to_u64() << 8 | s[at + 2].to_u64() } else { s[at].to_u64() & 31 }
+        at += if hevc { 3 } else { 1 }
+        for _k in 0..count {
+            if at + 2 > s.len() { return out }
+            let n = s[at].to_u64() << 8 | s[at + 1].to_u64()
+            if at + 2 + n > s.len() { return out }
+            out.push_u32_be(1)
+            out.push_bytes(s.view_of()[at + 2..at + 2 + n])
+            at += 2 + n
+        }
+    }
+    out
+}
+
+/// A picture with start codes in place of sizes. Says whether playing can begin at it.
+priv fn put_picture(mut b: std.bytes.Bytes, f: [u8], t: Track, setup: std.bytes.Bytes, opening: bool) -> bool {
+    let hevc = t.codec == "V_MPEGH/ISO/HEVC"
+    let spot: u64 = if hevc { 21 } else { 4 }
+    let wide: u64 = if t.setup.len() > spot { (t.setup[spot].to_u64() & 3) + 1 } else { 4 }
+    let nals: Vec<(u64, u64)> = []
+    let key = opening
+    let at: u64 = 0
+    while at + wide <= f.len() {
+        let n: u64 = 0
+        for i in 0..wide { n = n << 8 | f[at + i].to_u64() }
+        at += wide
+        if n == 0 { continue }
+        if at + n > f.len() { break }
+        let kind = if hevc { f[at].to_u64() >> 1 & 63 } else { f[at].to_u64() & 31 }
+        if kind == (if hevc { 19u64 } else { 5u64 }) || (hevc && kind == 20) { key = true }
+        // The marker between pictures is written below.
+        if kind != (if hevc { 35u64 } else { 9u64 }) { nals.push((at, n)) }
+        at += n
+    }
+    b.push_u32_be(1)
+    if hevc { b.push_byte(0x46); b.push_byte(1); b.push_byte(0x50) } else { b.push_byte(9); b.push_byte(0xf0) }
+    if key { b.push_bytes(setup.view_of()) }
+    for n in nals { b.push_u32_be(1); b.push_bytes(f[n.0..n.0 + n.1]) }
+    key
+}
+
+/// The seven bytes AAC needs before every frame of `len` bytes.
+priv fn put_aac_head(mut b: std.bytes.Bytes, t: Track, len: u64) {
+    let a = t.setup[0].to_u64()
+    let c = t.setup[1].to_u64()
+    let speed = (a & 7) << 1 | c >> 7
+    let channels = c >> 3 & 15
+    let whole = len + 7
+    b.push_byte(0xff); b.push_byte(0xf1)
+    b.push_byte((1u64 << 6 | speed << 2 | channels >> 2).to_u8())
+    b.push_byte(((channels & 3) << 6 | whole >> 11).to_u8())
+    b.push_byte((whole >> 3 & 255).to_u8())
+    b.push_byte(((whole & 7) << 5 | 0x1f).to_u8())
+    b.push_byte(0xfc)
+}
+
+/// Rewraps part `k`, whose raw bytes are `raw`.
+pub fn Reel.ts_piece(m: Reel, raw: [u8], k: u64, track: u64) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    put_tables(mut b, m, k, track)
+    let pictures = frames(raw, m.video.number, m.scale)
+    let sound: Vec<Frame> = []
+    let voice = blank_track()
+    if track < m.sounds.len() { voice = m.sounds[track].clone(); sound = frames(raw, voice.number, m.scale) }
+    let order: Vec<u64> = []
+    for f in pictures { order.push(f.ns / 1000 * 9 / 100) }
+    order.sort_by { x, y => x.cmp(y) }
+    let setup = picture_setup(m.video)
+    let turn_v: u64 = 0
+    let turn_s: u64 = 0
+    let heard: u64 = 0
+    for i in 0..pictures.len() + 1 {
+        // Sound goes in just before the picture it belongs with, and what is left at the end.
+        while heard < sound.len() {
+            let t = sound[0].ns / 1000 * 9 / 100 + heard * voice.samples() * 90_000 / voice.rate
+            if i < pictures.len() && t > order[i] { break }
+            let f = sound[heard]
+            let aac = voice.codec == "A_AAC"
+            let len = voice.prefix.len() + f.len
+            let p = std.bytes.Bytes.new()
+            let dolby = voice.codec == "A_AC3" || voice.codec == "A_EAC3"
+            p.push_byte(0); p.push_byte(0); p.push_byte(1); p.push_byte(if dolby { 0xbd } else { 0xc0 })
+            p.push_u16_be((len + 8 + (if aac { 7 } else { 0 })).to_u16()); p.push_byte(0x84); p.push_byte(0x80); p.push_byte(5)
+            put_stamp(mut p, 2, t + LATE)
+            if aac { put_aac_head(mut p, voice, len) }
+            p.push_bytes(voice.prefix)
+            p.push_bytes(raw[f.at..f.at + f.len])
+            put_packets(mut b, p.view_of(), SOUND_PID, mut turn_s, .None, true)
+            heard += 1
+        }
+        if i == pictures.len() { break }
+        let f = pictures[i]
+        let shown = f.ns / 1000 * 9 / 100 + LATE
+        // The film doesn't say when to decode a picture. Early enough, and in order, is all it takes.
+        let ready = std.num.min(order[i] + LATE - AHEAD_TICKS, shown)
+        let p = std.bytes.Bytes.new()
+        p.push_byte(0); p.push_byte(0); p.push_byte(1); p.push_byte(0xe0); p.push_u16_be(0); p.push_byte(0x84); p.push_byte(0xc0); p.push_byte(10)
+        put_stamp(mut p, 3, shown)
+        put_stamp(mut p, 1, ready)
+        let key = if m.video.prefix.len() == 0 { put_picture(mut p, raw[f.at..f.at + f.len], m.video, setup, i == 0) } else {
+            let whole = std.bytes.Bytes.new()
+            whole.push_bytes(m.video.prefix)
+            whole.push_bytes(raw[f.at..f.at + f.len])
+            put_picture(mut p, whole.view_of(), m.video, setup, i == 0)
+        }
+        put_packets(mut b, p.view_of(), VIDEO_PID, mut turn_v, .Some(ready - 9_000), key)
+    }
+    b
+}

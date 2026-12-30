@@ -233,6 +233,7 @@ priv fn serve_film(cfg: Config, hub: Shared<Mutex<State>>, fd: std.os.Fd, a: Ask
     }
     let .Some(m) = reel else { return }
     if name == "index.m3u8" { reply(fd, "200 OK", "application/vnd.apple.mpegurl", m.playlist(track)); return }
+    if name == "ts.m3u8" { reply(fd, "200 OK", "application/vnd.apple.mpegurl", m.ts_playlist(track)); return }
     if name == "init.mp4" {
         let b = m.init(track)
         if send_head(fd, "200 OK", "video/mp4", .Some(b.len())) { std.sys.Net.send(fd, b) ?? () }
@@ -241,6 +242,7 @@ priv fn serve_film(cfg: Config, hub: Shared<Mutex<State>>, fd: std.os.Fd, a: Ask
     let k = digits(stem(name)) ?? { not_found(fd); return }
     if k >= m.parts.len() { not_found(fd); return }
     let raw = film_read(cfg, hub, id, m.parts[k].at, m.parts[k].len) ?? { unavailable(fd); return }
-    let b = m.piece(raw.view_of(), k, track)
-    if send_head(fd, "200 OK", "video/iso.segment", .Some(b.len())) { std.sys.Net.send(fd, b) ?? () }
+    let ts = name.ends_with(".ts")
+    let b = if ts { m.ts_piece(raw.view_of(), k, track) } else { m.piece(raw.view_of(), k, track) }
+    if send_head(fd, "200 OK", if ts { "video/mp2t" } else { "video/iso.segment" }, .Some(b.len())) { std.sys.Net.send(fd, b) ?? () }
 }

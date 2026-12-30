@@ -26,10 +26,13 @@ priv fn number_of(id: str, provider: u64, from: u64) -> u64 {
     from + provider * 0x10_0000_0000 + (std.num.parse_u64(id) ?? blood_iptv.stable_id(id)) % 0x10_0000_0000
 }
 
+pub fn on_windows() -> bool { std.os.target() is .Windows }
+
 priv const TICK_NS: u64 = 250_000_000
 
 priv fn home() -> str needs { std.sys.Env } {
     if std.sys.Env.var("BLOOD_IPTV_HOME") is .Some(p) { return p.clone() }
+    if on_windows() { return std.path.join(std.sys.Env.var("LOCALAPPDATA") ?? ".", "Blood IPTV") }
     let base = std.sys.Env.var("HOME") ?? "."
     std.path.join(base, ".blood-iptv")
 }
@@ -359,12 +362,12 @@ priv fn play(mut d: Desk, id: u64, asks: std.sync.Channel<u64>, blank: blood_ipt
         Tv.close()
         open(mut d, .Film, id, title, "")
         d.playing = 0
-        d.trouble = "It's ${if ext.len() > 1 { "a ${ext[1..ext.len()]} file" } else { "in an unknown format" }}, which macOS can't play."
+        d.trouble = "It's ${if ext.len() > 1 { "a ${ext[1..ext.len()]} file" } else { "in an unknown format" }}, which can't be played here."
         d.lost = true
         return
     }
     let wrap = if r.file.ends_with(".mkv") { ".m3u8" } else { "" }
-    open(mut d, .Film, id, title, "$base/${if d.series.len() > 0 { "series" } else { "movie" }}/$login/${r.file}$wrap?p=${r.provider}")
+    open(mut d, .Film, id, title, "$base/${if d.series.len() > 0 { "series" } else { "movie" }}/$login/${r.file}$wrap?p=${r.provider}${if on_windows() { "&as=ts" } else { "" }}")
     d.guide = false
     d.playing = 0
     d.now_on = ""
@@ -381,6 +384,8 @@ priv fn watch(mut d: Desk, start: i64, hub: Shared<Mutex<blood_iptv.State>>, bla
     open(mut d, .Past, r.id, r.title, "$base/live/${blank.username}/${blank.password}/$id.m3u8")
     d.playing = id
     d.now_on = x.title.clone()
+    // Windows would begin at the newest piece.
+    if on_windows() { d.resume = 0.1 }
 }
 
 /// Brings the window up to date, four times a second.
@@ -402,6 +407,8 @@ priv fn tick(mut d: Desk, hub: Shared<Mutex<blood_iptv.State>>, post: Shared<Mut
         }
         s.touch(d.playing, now)
         let i = s.live(d.playing) ?? return .None
+        // Windows doesn't pass on the stream's clock, but its last playlist ended at a known time.
+        if d.tv.date == 0.0 && d.tv.end > 0.0 && s.lives[i].told_ms > 0 { d.tv.date = s.lives[i].told_ms.to_f64() / 1000.0 - (d.tv.end - d.tv.pos) }
         let late: Option<i64> = if d.kind is .Live && d.tv.date > 0.0 { s.delay(d.playing, (d.tv.date * 1000.0).to_i64(), wall_ms) } else { .None }
         .Some((s.lives[i].quality.clone(), s.lives[i].switches, s.lives[i].trouble.clone(), late))
     })

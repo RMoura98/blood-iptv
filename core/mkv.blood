@@ -134,7 +134,7 @@ pub fn open_reel(read: |u64, u64| -> Option<std.bytes.Bytes>) -> Reel {
     }
     let video = tracks.find_index({ t => t.codec == "V_MPEG4/ISO/AVC" || t.codec == "V_MPEGH/ISO/HEVC" }) ?? {
         let v = tracks.find_index({ t => t.codec.starts_with("V_") }) ?? return no_reel("This film has no picture.")
-        return no_reel("This film uses a video format the Mac player doesn't have (${tracks[v].codec}).")
+        return no_reel("This film uses a video format the player doesn't have (${tracks[v].codec}).")
     }
     if tracks[video].trouble.len() > 0 { return no_reel(tracks[video].trouble) }
     if cues.len() == 0 && cue_at > 0 {
@@ -337,7 +337,7 @@ priv fn take(bits: u64, from: u64, n: u64) -> u64 { bits >> (48 - from - n) & ((
 priv fn Track.order(t: Track) -> u64 { if t.main { 0 } else { 1 } }
 
 /// Samples in one frame of sound.
-priv fn Track.samples(t: Track) -> u64 {
+fn Track.samples(t: Track) -> u64 {
     match t.codec {
         "A_AC3" => 1536
         "A_EAC3" => (if t.setup.len() == 6 { t.setup[5].to_u64() } else { 6 }) * 256

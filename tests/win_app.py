@@ -1,0 +1,60 @@
+"""Opens the real app against a pretend provider and photographs it. Windows only; needs ffmpeg and Pillow.
+Usage: python tests/win_app.py "Blood IPTV.exe" shots"""
+import ctypes as C,json,os,shutil,subprocess as S,sys,tempfile,time,urllib.request
+from ctypes import wintypes as T
+from PIL import ImageGrab
+u=C.windll.user32;u.SetProcessDPIAware()
+exe,shots=map(os.path.abspath,sys.argv[1:3]);here=os.path.dirname(os.path.abspath(__file__));w=tempfile.mkdtemp();os.makedirs(shots,exist_ok=True)
+def ff(*a):S.run(["ffmpeg","-v","error","-y",*a],check=True)
+for n,src,hz in(("a","testsrc2",440),("b","smptebars",880)):
+    ff("-f","lavfi","-i",src+"=s=1280x720:r=25,format=yuv420p","-f","lavfi","-i",f"sine={hz}","-t","300","-c:v","libx264","-preset","ultrafast","-g","50","-c:a","aac",*(["-output_ts_offset","5000"] if n=="b" else []),"-f","mpegts",f"{w}/{n}.ts")
+def film(*a):ff("-f","lavfi","-i","testsrc2=s=1280x720:r=24,format=yuv420p","-f","lavfi","-i","sine=440:r=48000","-t","600","-c:v","libx264","-preset","ultrafast","-g","48","-bf","3",*a)
+film("-c:a","aac",f"{w}/f1.mkv");film("-c:a","ac3",f"{w}/f3.mkv");ff("-i",f"{w}/f1.mkv","-c","copy",f"{w}/f2.mp4")
+shutil.copy(here+"/fake_provider.py",w)
+fake=S.Popen([sys.executable,w+"/fake_provider.py","19001"],stdout=S.DEVNULL,stderr=S.DEVNULL);time.sleep(2)
+home=w+"/home";os.makedirs(home);env=dict(os.environ,BLOOD_IPTV_HOME=home)
+def ctl(p):urllib.request.urlopen("http://127.0.0.1:19001/ctl/"+p).read()
+def shot(n):
+    try:ImageGrab.grab().save(f"{shots}/{n}.png")
+    except OSError as e:print("no screenshot",n,e)
+def window(pid):
+    out=[]
+    @C.WINFUNCTYPE(T.BOOL,T.HWND,T.LPARAM)
+    def f(h,_):
+        p=T.DWORD();u.GetWindowThreadProcessId(h,C.byref(p))
+        if p.value==pid and u.IsWindowVisible(h):out.append(h)
+        return True
+    u.EnumWindows(f,0);return out[0] if out else 0
+def front(h):
+    # Windows lets a program take the front only after some input, so tap Alt first.
+    u.keybd_event(0x12,0,0,0);u.keybd_event(0x12,0,2,0);u.SetForegroundWindow(h);time.sleep(.3)
+def key(vk):
+    u.keybd_event(vk,0,0,0);time.sleep(.05);u.keybd_event(vk,0,2,0);time.sleep(.1)
+def click(x,y):
+    p=T.POINT(x,y);u.ClientToScreen(h,C.byref(p));u.SetCursorPos(p.x,p.y);time.sleep(.15);u.mouse_event(2,0,0,0,0);time.sleep(.1);u.mouse_event(4,0,0,0,0);time.sleep(.1)
+log=open(shots+"/setup.log","w");a=S.Popen([exe],env=env,stderr=log,stdout=log);time.sleep(8);shot("1-setup");print("setup running:",a.poll() is None,"window",window(a.pid));a.kill();a.wait()
+json.dump({"port":8080,"username":"x","password":"y","country":"PT","buffer_dir":".","providers":[{"name":"T","kind":"xtream","url":"http://127.0.0.1:19001","username":"bob","password":"pw","max_connections":1}]},open(home+"/settings.json","w"))
+log=open(shots+"/play.log","w");a=S.Popen([exe],env=dict(env,BLOOD_IPTV_AUTOPLAY="1"),stderr=log,stdout=log)
+for _ in range(40):
+    time.sleep(.25);h=window(a.pid)
+    if h:break
+r=T.RECT(0,0,1000,650);u.AdjustWindowRect(C.byref(r),0xCF0000,0);u.SetWindowPos(h,0,0,0,r.right-r.left,r.bottom-r.top,0x4);front(h)
+time.sleep(1);shot("1-drop");time.sleep(11);shot("2-playing")
+ctl("kill/101");time.sleep(5);shot("3-switching");time.sleep(14);shot("4-switched")
+key(0x20);time.sleep(7);shot("5-paused")
+key(0x20);key(0x25);key(0x25);time.sleep(4);shot("6-behind")
+key(0x28);time.sleep(12);shot("7-next-channel")
+key(0x46);time.sleep(6);shot("8-full-screen");key(0x1B);time.sleep(3)
+ctl("revive/101");key(0x26);time.sleep(12);shot("9-back")
+key(0x47);time.sleep(2);shot("20-guide");click(150,133);time.sleep(9);shot("21-from-start")
+key(0x47);time.sleep(1);click(75,26);time.sleep(3);shot("22-movies");click(120,150);time.sleep(8);shot("23-film")
+click(650,614);time.sleep(6);shot("24-film-skipped")
+click(145,26);time.sleep(3);click(120,150);time.sleep(3);shot("25-episodes");click(120,190);time.sleep(6);shot("26-episode-mp4")
+click(75,26);time.sleep(1);click(120,230);time.sleep(8);shot("27-dolby")
+click(25,26);time.sleep(1);click(120,202);time.sleep(8);shot("28-tv-again")
+alive=a.poll() is None
+u.PostMessageW(h,0x10,0,0)
+try:print("closed by its own button:",a.wait(10))
+except S.TimeoutExpired:print("did not close");a.kill()
+fake.kill();log.close();text=open(shots+"/play.log",encoding="utf-8",errors="replace").read();print(text);print(open(shots+"/setup.log").read())
+n=text.count("picture after");print("still running:",alive,"pictures:",n);sys.exit(not(alive and n>=8 and "playing PT: RTP1 HD" in text))

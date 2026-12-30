@@ -153,8 +153,8 @@ priv fn sidebar(s: Desk, mut v: ui.View<Msg>) {
     let note = v.style(words(c.faint, 12.0, ui.FACE_REGULAR))
     let group = v.style(words(c.ink, 13.0, ui.FACE_SEMIBOLD))
     v.col("side", ui.Box { w: .Fixed(SIDE), h: .Fill, style: side }) { mut v =>
-        // Room for the window's own buttons.
-        v.spacer("bar", .Fill, .Fixed(40.0))
+        // Room for the Mac window's own buttons. Windows keeps them in a bar of their own.
+        v.spacer("bar", .Fill, .Fixed(if on_windows() { 12.0 } else { 40.0 }))
         if s.guide && s.channel() is .Some(r) { guide(s, r, mut v); return () }
         v.col("top", ui.Box { gap: 10.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
             v.row("sections", ui.Box { gap: 4.0 }) { mut v =>
@@ -404,9 +404,9 @@ priv fn bar(s: Desk, mut v: ui.View<Msg>) {
             } else if s.kind is .Live && s.showing.len() > 0 { v.text("only", s.showing, small) }
         }
         v.row("keys", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-            ui.kit.icon_button(mut v, "back", "Back 10 seconds", "gobackward.10", .Lg, .Ghost, .Dark, .Skip(-10))
+            if on_windows() { quiet(mut v, "back", "−10", .Skip(-10)) } else { ui.kit.icon_button(mut v, "back", "Back 10 seconds", "gobackward.10", .Lg, .Ghost, .Dark, .Skip(-10)) }
             ui.kit.icon_button(mut v, "play", if s.tv.playing != 0 { "Pause" } else { "Play" }, if s.tv.playing != 0 { "pause.fill" } else { "play.fill" }, .Lg, .Ghost, .Dark, .Toggle)
-            ui.kit.icon_button(mut v, "on", "Forward 10 seconds", "goforward.10", .Lg, .Ghost, .Dark, .Skip(10))
+            if on_windows() { quiet(mut v, "on", "+10", .Skip(10)) } else { ui.kit.icon_button(mut v, "on", "Forward 10 seconds", "goforward.10", .Lg, .Ghost, .Dark, .Skip(10)) }
             // A past programme can be ahead of what the player has counted so far.
             let span = std.num.max(s.tv.end, s.tv.pos) - s.tv.start
             let at: f64 = if span > 1.0 { (s.tv.pos - s.tv.start) / span } else { 1.0 }
@@ -417,7 +417,7 @@ priv fn bar(s: Desk, mut v: ui.View<Msg>) {
                 v.button_box("live", "LIVE", .Fixed(46.0), .Fixed(22.0), live_style, .GoLive)
             }
             v.space()
-            ui.kit.icon_button(mut v, "mute", if s.muted { "Unmute" } else { "Mute" }, if s.muted { "speaker.slash.fill" } else { "speaker.wave.2.fill" }, .Md, .Ghost, .Dark, .Mute)
+            ui.kit.icon_button(mut v, "mute", if s.muted { "Unmute" } else { "Mute" }, if s.muted { "speaker.slash" } else { "speaker.wave.2" }, .Md, .Ghost, .Dark, .Mute)
             ui.kit.icon_button(mut v, "wide", "Full screen", "arrow.up.left.and.arrow.down.right", .Md, .Ghost, .Dark, .Wide)
         }
     }
