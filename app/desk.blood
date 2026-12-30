@@ -71,6 +71,8 @@ pub fn disk_for(minutes: u64, weight: u64) -> str {
 
 pub enum Msg {
     Nothing
+    /// A click on the picture: one pauses, two fill the screen.
+    Tap
     Edit(Entry, str)
     SwapKind
     Connect
@@ -208,6 +210,10 @@ pub struct Desk {
     pub missed_then: f64 = 0.0
     pub pos_then: f64 = 0.0
     pub details: bool = false
+    /// Pictures a second, as one says it: 24, 25, 30, 50 or 60.
+    pub pictures: u64 = 0
+    /// When the picture was clicked, until it is clear whether a second click follows.
+    pub tapped: u64 = 0
     pub pace: str = ""
     /// The last few minutes of playback in numbers, one line for each two seconds, for finding out why it stutters.
     pub journal: Vec<str> = []
@@ -278,6 +284,25 @@ pub fn Desk.star(mut d: Desk, id: u64) {
 /// Whether the waiting drop is on screen, which needs a new frame each time.
 pub fn Desk.waiting(d: Desk) -> bool {
     d.phase is .Loading || (d.phase is .Ready && d.fetching && !d.wide) || (d.phase is .Ready && d.current is .Some(_) && (!d.picture || d.lost))
+}
+
+/// Whether the controls lie over a picture that fills the screen.
+pub fn Desk.controls(d: Desk) -> bool { d.wide && (d.tv.idle < 3.0 || d.tv.playing == 0 || !d.picture || d.choosing) }
+
+/// The picture's size and pace, such as `1080p · 50 fps`.
+pub fn Desk.make(d: Desk) -> str {
+    if !d.picture || d.lost || d.tv.high <= 0 { return "" }
+    let size = "${d.tv.high}p"
+    if d.pictures == 0 { size } else { "$size · ${d.pictures} fps" }
+}
+
+/// The usual picture rate closest to a counted one, or 0 when nothing fits.
+pub fn usual_rate(tenths: u64) -> u64 {
+    for r in [24u64, 25, 30, 50, 60] {
+        // 23.976 and 29.97 go by 24 and 30.
+        if tenths + 5 >= r * 10 && tenths <= r * 10 + 5 { return r }
+    }
+    0
 }
 
 /// How wide the left side is.

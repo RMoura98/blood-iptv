@@ -47,5 +47,7 @@ pub extern service Tv {
     /// Linux only: the newest frame, for a space this many pixels large.
     fn picture(window: u64, wide: i32, high: i32) -> u64 = "tv_picture"
     fn zone(at: f64) -> i32 = "tv_zone"
+    /// Shows or hides the mouse pointer.
+    fn pointer(on: i32) = "tv_pointer"
     fn state(mut out: TvState) = "tv_state"
 }

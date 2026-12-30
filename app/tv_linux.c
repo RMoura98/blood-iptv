@@ -324,6 +324,7 @@ void tv_awake(int32_t on) {
 }
 
 // mpv shows every picture format that channels come in.
+void tv_pointer(int32_t on) { (void)on; } // the window code offers no way
 int32_t tv_plays(int32_t kind) { (void)kind; return 1; }
 
 void tv_browse(const uint8_t *url, size_t n) {

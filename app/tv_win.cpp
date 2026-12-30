@@ -97,7 +97,14 @@ static EXECUTION_STATE rest(void) { return awake ? ES_CONTINUOUS | ES_SYSTEM_REQ
 
 static double scale(void) { UINT d = GetDpiForWindow(window); return d ? d / 96.0 : 1.0; }
 
+static bool unseen; // the mouse pointer is hidden
+
 static LRESULT CALLBACK smallest(HWND h, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR) {
+    if (unseen && (msg == WM_SETCURSOR || msg == WM_MOUSEMOVE)) {
+        POINT p;
+        if (GetCursorPos(&p) && p.x == mouse.x && p.y == mouse.y) { if (msg == WM_SETCURSOR) { SetCursor(nullptr); return TRUE; } }
+        else unseen = false;
+    }
     LRESULT r = DefSubclassProc(h, msg, w, l);
     if (msg == WM_GETMINMAXINFO && l) {
         MINMAXINFO *m = (MINMAXINFO *)l;
@@ -537,6 +544,10 @@ void tv_open(const uint8_t *url, size_t n) {
 void tv_close(void) { if (window) stop(); }
 void tv_breathe(void) {} // Blood's own loop already delivers the window's messages.
 void tv_play(int32_t on) { if (engine) { if (on) engine->Play(); else engine->Pause(); } }
+void tv_pointer(int32_t on) {
+    if (on) { unseen = false; return; }
+    if (!unseen && GetForegroundWindow() == window) { unseen = true; SetCursor(nullptr); }
+}
 void tv_mute(int32_t on) { muted = on != 0; if (engine) engine->SetMuted(muted); }
 
 void tv_awake(int32_t on) {

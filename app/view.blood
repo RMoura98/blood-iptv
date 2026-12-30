@@ -5,6 +5,8 @@ pub const SIDE: f32 = 320.0
 /// The left side when folded: just the logos.
 pub const STRIP: f32 = 78.0
 pub const BAR: f32 = 104.0
+/// How far the controls keep from the edges of a full screen.
+const FLOAT: f32 = 28.0
 /// The picture is a rounded panel this far from the window's edges.
 pub const GAP: f32 = 10.0
 pub const ROUND: f32 = 18.0
@@ -425,9 +427,11 @@ priv fn stage(s: Desk, mut v: ui.View<Msg>) {
     let showing = s.current is .Some(_)
     let edge: f32 = if s.wide { 0.0 } else { GAP }
     v.col("stage", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: edge, right: edge, bottom: if showing { 0.0 } else { edge } } }) { mut v =>
+        // Messages sit low, out of the way of the picture.
+        let clear = showing && s.picture && !s.lost
         // While something plays this stays unpainted, and the video below shows through.
-        v.col("picture", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 8.0, style: if showing && s.picture && !s.lost { hole } else { dark } }) { mut v =>
-            v.on_click(if showing { .Toggle } else { .Nothing })
+        v.col("picture", ui.Box { h: .Fill, align: .Center, justify: if clear { .End } else { .Center }, gap: 8.0, pad: ui.Insets.xy(0.0, if clear { 18.0 } else { 0.0 }), style: if showing && s.picture && !s.lost { hole } else { dark } }) { mut v =>
+            v.on_click(if showing { .Tap } else { .Nothing })
             if !showing {
                 v.text("pick", "Pick something to watch", big)
                 v.text("tip", "Space pauses, ← → skip, ↑ ↓ change channel, G opens the guide, R records, F fills the screen.", small)
@@ -449,7 +453,12 @@ priv fn stage(s: Desk, mut v: ui.View<Msg>) {
                 v.row("toast", ui.Box { w: .Hug, style: toast }) { mut v => v.text("t", s.toast, toast_words) }
             }
         }
-        if showing && (!s.wide || s.tv.idle < 3.0 || s.tv.playing == 0) { bar(s, mut v) }
+        if showing && !s.wide { bar(s, mut v) }
+        // Filling the screen, the controls float over the picture and go when the mouse rests.
+        if showing && s.controls() {
+            let room = v.style(ui.Style { fade_enter: true })
+            v.col("float", ui.Box { align: .Center, pad: ui.Insets { left: FLOAT, top: 0.0, right: FLOAT, bottom: FLOAT }, style: room }) { mut v => bar(s, mut v) }
+        }
     }
 }
 
@@ -473,7 +482,7 @@ pub fn clock(secs: f64) -> str {
 
 priv fn bar(s: Desk, mut v: ui.View<Msg>) {
     let c = paint()
-    let panel = v.style(ui.Style { bg: .Some(c.ground) })
+    let panel = v.style(if s.wide { ui.Style { bg: .Some(c.ground.with_alpha(0.94)), radius: ROUND, border: .Some(c.line.with_alpha(0.7)), border_w: 1.0 } } else { ui.Style { bg: .Some(c.ground) } })
     let title = v.style(words(c.ink, 15.0, ui.FACE_SEMIBOLD))
     let small = v.style(words(c.dim, 12.5, ui.FACE_REGULAR))
     let live = s.kind is .Live && s.is_live()
@@ -482,8 +491,8 @@ priv fn bar(s: Desk, mut v: ui.View<Msg>) {
         hover_bg: .Some(if live { c.blood } else { c.line }), font: ui.Font.aligned(11.5, ui.FACE_BOLD, .Center)
     })
     let time = v.style(ui.Style { color: .Some(c.dim), font: ui.Font.aligned(12.0, ui.FACE_TABULAR_MONO, .Right) })
-    let room = v.vp().w - (if s.wide { 0.0 } else { s.side() + GAP })
-    v.col("controls", ui.Box { h: .Fixed(BAR), pad: ui.Insets.xy(18.0, 12.0), gap: 10.0, style: panel }) { mut v =>
+    let room = if s.wide { std.num.min(v.vp().w - 2.0 * FLOAT, 1240.0) } else { v.vp().w - s.side() - GAP }
+    v.col("controls", ui.Box { w: .Fixed(room), h: .Fixed(BAR), pad: ui.Insets.xy(18.0, 12.0), gap: 10.0, style: panel }) { mut v =>
         v.row("about", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
             v.text("title", s.title, title)
             let on_now = s.show_at(s.clock)
@@ -493,13 +502,16 @@ priv fn bar(s: Desk, mut v: ui.View<Msg>) {
             let many = s.kind is .Live && s.qualities.len() > 1
             let best = if s.choosing || !(s.kind is .Live) { "" } else if !many { s.showing.clone() }
                 else if s.quality.len() == 0 { "Quality: Auto${dash(s.showing)}" } else { "Quality: ${if s.showing.len() > 0 { s.showing } else { s.quality }}" }
+            let what = s.make()
             // What the programme's name may take: the row, less its ends, the channel's name and the buttons.
             let left = room - 36.0 - v.measure_text(s.title, ui.Font.sized(15.0, ui.FACE_SEMIBOLD)) - 14.0
-            for b in [begin.clone(), tape.clone(), guide.clone(), best.clone()] { if b.len() > 0 { left -= v.measure_text(b, ui.Font.sized(12.5, ui.FACE_MEDIUM)) + 32.0 } }
+            for b in [begin.clone(), tape.clone(), guide.clone(), best.clone(), what.clone()] { if b.len() > 0 { left -= v.measure_text(b, ui.Font.sized(12.5, ui.FACE_MEDIUM)) + 32.0 } }
             if !s.choosing && left > 40.0 { line(mut v, "now", s.now_on, left, small, ui.Font.sized(12.5, ui.FACE_REGULAR)) } else { v.space() }
             if begin.len() > 0 && on_now is .Some(x) { quiet(mut v, "over", begin, .Watch(x.start)) }
             if tape.len() > 0 { quiet(mut v, "tape", tape, .Tape(0)) }
             if guide.len() > 0 { quiet(mut v, "guide", guide, .Guide) }
+            // What the picture is made of. A click tells more.
+            if what.len() > 0 { if s.details { chip(mut v, "what", what, true, .Details) } else { quiet(mut v, "what", what, .Details) } }
             if s.choosing {
                 chip(mut v, "auto", "Auto", s.quality.len() == 0, .Prefer(""))
                 for q in s.qualities { chip(mut v, q, q, s.quality == q, .Prefer(q.clone())) }
@@ -527,11 +539,11 @@ priv fn bar(s: Desk, mut v: ui.View<Msg>) {
             v.space()
             if on_linux() {
                 sign_button(mut v, "mute", if s.muted { "Unmute" } else { "Mute" }, if s.muted { .Quiet } else { .Sound }, .Mute)
-                sign_button(mut v, "wide", "Full screen", .Wide, .Wide)
+                sign_button(mut v, "wide", if s.wide { "Leave full screen" } else { "Full screen" }, .Wide, .Wide)
                 return ()
             }
             ui.kit.icon_button(mut v, "mute", if s.muted { "Unmute" } else { "Mute" }, if s.muted { "speaker.slash" } else { "speaker.wave.2" }, .Md, .Ghost, .Dark, .Mute)
-            ui.kit.icon_button(mut v, "wide", "Full screen", "arrow.up.left.and.arrow.down.right", .Md, .Ghost, .Dark, .Wide)
+            ui.kit.icon_button(mut v, "wide", if s.wide { "Leave full screen" } else { "Full screen" }, if s.wide { "arrow.down.right.and.arrow.up.left" } else { "arrow.up.left.and.arrow.down.right" }, .Md, .Ghost, .Dark, .Wide)
         }
     }
 }

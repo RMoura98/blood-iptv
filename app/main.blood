@@ -276,7 +276,8 @@ priv fn window(
         let now = std.sys.Clock.now()
         // Smooth while the drop falls, idle the rest of the time. Between frames the loop
         // rests, so macOS can deliver the player's news.
-        r.set_idle_wait_ms(if d.waiting() { 12 } else { 100 })
+        r.set_idle_wait_ms(if d.waiting() || d.tapped > 0 { 12 } else { 100 })
+        if d.tapped > 0 && now > d.tapped + 280_000_000 { d.tapped = 0; toggle(mut d); r.invalidate_all() }
         if d.waiting() && now > drawn + 32_000_000 { drawn = now; Tv.breathe(); r.invalidate_all() }
         if on_linux() && d.phase is .Ready && d.current is .Some(_) {
             cue(mut d, hub, now)
@@ -387,7 +388,7 @@ priv fn window(
         let named = d.headline()
         if named != title { title = named.clone(); let _ = r.with_window(ui.app.MAIN, { mut w => let _ = ui.WindowHost.set_title(w.host_handle(), std.bytes.of_str(named)) }) }
         // While a picture simply runs, the interface is drawn once a second, or when something in it changed.
-        let looks = "$named|${d.toast}|${d.trouble}|${d.picture}|${d.tv.idle < 3.0}|${d.tv.playing}|${d.tv.waiting}|${d.now_on}|${d.showing}|${d.pace.len()}|${d.shows.len()}|${d.rows.len()}|${d.tapes.len()}|${came.len()}|${d.on_air.len()}|${d.lost}|${d.checked}|${d.newest}"
+        let looks = "$named|${d.toast}|${d.trouble}|${d.picture}|${d.tv.idle < 3.0}|${d.wide}|${d.pictures}|${d.tv.playing}|${d.tv.waiting}|${d.now_on}|${d.showing}|${d.pace.len()}|${d.shows.len()}|${d.rows.len()}|${d.tapes.len()}|${came.len()}|${d.on_air.len()}|${d.lost}|${d.checked}|${d.newest}"
         if looks != looked || now > drawn_due || !d.picture || !(d.phase is .Ready) {
             looked = looks
             drawn_due = now + blood_iptv.SECOND_NS - TICK_NS / 2
@@ -427,6 +428,13 @@ priv fn take_shelves(mut d: Desk, hub: Shared<Mutex<blood_iptv.State>>, post: Sh
     }
 }
 
+priv fn toggle(mut d: Desk) needs { Tv } {
+    let on = d.tv.playing == 0
+    d.held = !on
+    d.tv.playing = if on { 1 } else { 0 }
+    Tv.play(d.tv.playing)
+}
+
 /// Opens an address in the player with a clean slate.
 priv fn open(mut d: Desk, kind: Kind, id: u64, title: str, url: str) needs { Tv, std.sys.Clock } {
     d.kind = kind
@@ -448,6 +456,8 @@ priv fn open(mut d: Desk, kind: Kind, id: u64, title: str, url: str) needs { Tv,
     d.still_since = d.opened_at
     d.counted_at = 0
     d.pace = ""
+    d.pictures = 0
+    d.tapped = 0
     d.waits = 0
     d.dry = false
     d.tv = TvState {}
@@ -540,6 +550,7 @@ priv fn tick(mut d: Desk, hub: Shared<Mutex<blood_iptv.State>>, post: Shared<Mut
     else { Tv.inset(d.side().to_f64(), GAP.to_f64(), GAP.to_f64(), (if d.current is .Some(_) { BAR } else { GAP }).to_f64(), ROUND.to_f64(), FRAME) }
     Tv.state(mut d.tv)
     if on_linux() { place(mut d, hub, now) }
+    Tv.pointer(if d.wide && d.phase is .Ready && d.current is .Some(_) && !d.controls() { 0 } else { 1 })
     if d.toast.len() > 0 && now > d.toast_until { d.toast = "" }
     let .Some(id) = d.current else { return }
 
@@ -635,6 +646,9 @@ priv fn tick(mut d: Desk, hub: Shared<Mutex<blood_iptv.State>>, post: Shared<Mut
                 // Small changes aren't worth writing to disk for.
                 if r.1 > 0 && (d.memory.weight == 0 || r.1 * 10 > d.memory.weight * 11 || r.1 * 10 < d.memory.weight * 9) { d.memory.weight = r.1 }
             }
+            let counted = if d.tv.rate > 0.0 { (d.tv.rate * 10.0 + 0.5).to_u64() } else { sent }
+            let usual = usual_rate(counted)
+            if usual > 0 { d.pictures = usual }
             d.pace = "Opened in ${d.opened_ms / 100 / 10}.${d.opened_ms / 100 % 10} s · ${d.tv.wide}×${d.tv.high}${if d.tv.shown > 0.0 { " · ${(n + 0.5).to_u64()} pictures a second" } else { "" }}${if sent > 0 { ", ${(sent + 5) / 10} sent" } else { "" }} · ${gone.to_u64()} skipped${if on_windows() { " · ${d.tv.late.to_u64()} late" } else { "" }}${if d.waits > 0 { " · waited ${d.waits}×" } else { "" }}"
             if std.sys.Clock.wall().ns / 1_000_000_000 % 10 < 2 { std.sys.Stdio.eprintln("${d.title}: ${d.pace} · ${std.num.max(d.tv.end - d.tv.pos, 0.0).to_u64()} s behind") }
         }
@@ -773,7 +787,10 @@ priv fn act(
         }
         // Up and down move through channels, or a series' episodes, but never start a random film.
         .Zap(by) => if d.section is .Tv || d.series.len() > 0 { if d.neighbour(by) is .Some(id) { play(mut d, id, asks, blank, base) } }
-        .Toggle => { let on = d.tv.playing == 0; d.held = !on; d.tv.playing = if on { 1 } else { 0 }; Tv.play(d.tv.playing) }
+        .Toggle => toggle(mut d)
+        .Tap => {
+            if d.tapped > 0 { d.tapped = 0; d.wide = !d.wide; cmds.fullscreen() } else { d.tapped = std.sys.Clock.now() }
+        }
         .Skip(by) => jump(mut d, d.tv.pos + by.to_f64())
         .Seek(part) => jump(mut d, d.tv.start + (d.tv.end - d.tv.start) * part.to_f64())
         .GoLive => {
