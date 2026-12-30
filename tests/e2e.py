@@ -103,7 +103,8 @@ try:
         out=[]
         for k in("0:v","0:a"):
             x,e=frames(f,k);out.append((len(x),len([y for y in x[2:-2] if y not in orig[k]])))
-        return out[0][0]>200 and out[0][1]==0 and out[1][0]>300 and out[1][1]<=2,f"{out} (count, wrong) for picture and sound"
+        s=[float(subprocess.run(["ffprobe","-v","error","-select_streams",k,"-show_entries","stream=start_time","-of","csv=p=0",f],capture_output=True,text=True).stdout.split()[0].strip(",") or 0) for k in "va"]
+        return abs(s[0]-s[1])<.3 and out[0][0]>200 and out[0][1]==0 and out[1][0]>300 and out[1][1]<=2,f"{out} (count, wrong) for picture and sound, which start {abs(s[0]-s[1]):.2f}s apart"
     ok("and not a frame is changed",*same(f"{W}/box.ts"))
     c=Client(f"/live/home/tv/{box}.ts?ago=15");time.sleep(2);c.close();d,_,_=probe(c.save(f"{W}/boxago.ts"));ok("and rewound",d[-1]-d[0]>=13,f"{d[-1]-d[0]:.0f}s arrived at once")
     c=Client(f"/live/home/tv/{box}.ts");time.sleep(4);ctl("kill","mp4",P2);x=until(lambda:"FHD" not in rec(box)["playing"]);time.sleep(6);c.close();ctl("revive","mp4",P2);d,hi,lo=probe(c.save(f"{W}/boxcut.ts"))

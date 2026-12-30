@@ -447,9 +447,11 @@ priv const WRONG_KEY: str = "the key doesn't open this channel"
 /// Downloads the parts of one playlist that are new. Answers only when the channel can't go on.
 priv fn follow(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, mut t: Tape, mut f: Follow, list: HlsList, via: Via, mut mp4: Rewrap) -> Option<Ending> needs { Outside } {
     let end = list.first + list.parts.len()
-    let from = f.next ?? (end - std.num.min(3, list.parts.len()))
+    // Sound starts a part earlier: its playlist is read later, so it can already be a part ahead.
+    let recent = std.num.min(3 + f.slot, list.parts.len())
+    let from = f.next ?? (end - recent)
     // The server restarted its numbering, or we fell behind what it still keeps.
-    if from > end + 5 || from < list.first { from = end - std.num.min(3, list.parts.len()) }
+    if from > end + 5 || from < list.first { from = end - recent }
     for n in from..std.num.max(end, from) {
         let i = n - list.first
         let address = resolve_url(f.url, list.parts[i])

@@ -426,6 +426,8 @@ priv fn Lane.picture(l: Lane, b: [u8], sync: bool, mut out: std.bytes.Bytes) -> 
 /// Sends what is waiting and comes before `until`, in the order it is decoded.
 priv fn Rewrap.send(mut r: Rewrap, until: i64, mut out: std.bytes.Bytes) {
     if r.waiting.len() == 0 || r.lanes.len() == 0 { return }
+    // Sound that got here before its picture waits for it, or it would pass for a radio channel.
+    if r.apart && !r.lanes[0].is_video() { return }
     let all = std.mem.replace(mut r.waiting, [])
     let order: Vec<(i64, u64)> = []
     for i in 0..all.len() { if all[i].order < until { order.push((all[i].order, i)) } }
