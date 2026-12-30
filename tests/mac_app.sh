@@ -48,7 +48,7 @@ for t in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
 S
 }
 click 930 626; sleep 2; shot 10-choosing
-click 960 626; sleep 8; shot 11-chosen
+click 960 626; sleep 5; shot 11-chosen; sleep 4; shot 12-chosen; sleep 6; shot 13-chosen
 grep -o '"quality": *"[^"]*"' "$BLOOD_IPTV_HOME/settings.json"
 ps -o rss=,pcpu= -p $pid
 ls "$BLOOD_IPTV_HOME" "$BLOOD_IPTV_HOME/blood-iptv-buffer"
