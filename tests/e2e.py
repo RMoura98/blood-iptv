@@ -116,8 +116,9 @@ try:
     ok("Dolby sound too",len(y[0])>1000 and abs(len(x[0])-len(y[0]))<=2 and not x[1],f"{len(x[0])}/{len(y[0])} {x[1][:200]}")
     for part in("0:v","0:a"):
         x=frames(f"{F}/504.avi.m3u8",part);y=frames(f"{W}/f4.avi",part);ok("an AVI plays with every frame intact" if part=="0:v" else "and its MP3 sound",x[0]==y[0] and len(x[0])>900 and not x[1],f"{len(x[0])}/{len(y[0])} {x[1][:200]}")
-    u=urllib.request.urlopen(f"{F}/504.avi.m3u8").url.rsplit("/",1)[0];open(f"{W}/late.ts","wb").write(get(f"{u}/4.ts")[1])
-    x=frames(f"{W}/late.ts","0:v");y=frames(f"{W}/f4.avi","0:v")[0];ok("skipping ahead in an AVI lands on the right frames",len(x[0])>90 and x[0][4:]==y[4*144+4:4*144+len(x[0])],f"{len(x[0])} frames")
+    r=urllib.request.urlopen(f"{F}/504.avi.m3u8");u=r.url.rsplit("/",1)[0];open(f"{W}/late.ts","wb").write(get(f"{u}/3.ts")[1]);n=round(sum(float(x) for x in re.findall(r"EXTINF:([\d.]+)",r.read().decode())[:3])*24)
+    # Pictures shown before the first whole one need the piece before, so a player leaves them out.
+    x=frames(f"{W}/late.ts","0:v")[0];y=frames(f"{W}/f4.avi","0:v")[0];k=y.index(x[8])-8;ok("skipping ahead in an AVI lands on the right frames",len(x)>90 and 0<=k-n<=4 and x[8:]==y[k+8:k+len(x)],f"{len(x)} frames from {k}, expected {n}")
     ok("an Xvid film is refused, for the app to explain",get(f"{F}/505.avi.m3u8")[0]==503 and get(f"{F}/505.avi")[1]==open(f"{W}/f5.avi","rb").read())
     ok("a film's pieces are spelled out in full, for Windows",b"\n/film/home/tv/" in get(f"{F}/501.mkv.m3u8")[1])
     u=urllib.request.urlopen(f"{F}/501.mkv.m3u8").url.rsplit("/",1)[0];open(f"{W}/late.mp4","wb").write(get(f"{u}/init.mp4?a=0")[1]+get(f"{u}/4.m4s?a=0")[1])
