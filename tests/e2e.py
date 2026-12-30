@@ -45,6 +45,8 @@ class Client(threading.Thread):
 for n,src,snd in(("a","testsrc2",440),("b","smptebars",880)):
     sh("ffmpeg","-v","error","-y","-f","lavfi","-i",f"{src}=s=640x360:r=25,format=yuv420p","-f","lavfi","-i",f"sine={snd}","-t","300","-c:v","libx264","-preset","ultrafast","-g","50","-bf","2","-c:a","aac",*(["-output_ts_offset","5000"] if n=="b" else []),"-f","mpegts",f"{W}/{n}.ts")
 sh("ffmpeg","-v","error","-y","-i",f"{W}/a.ts","-t","240","-c","copy","-f","segment","-segment_time","4","-segment_format","mpegts",f"{W}/hls%03d.ts")
+for n,sel in(("live",()),("picture",("-map","0:v")),("sound",("-map","0:a"))):
+    sh("ffmpeg","-v","error","-y","-i",f"{W}/a.ts",*sel,"-t","240","-c","copy","-bsf:a","aac_adtstoasc","-f","hls","-hls_time","4","-hls_list_size","0","-hls_segment_type","fmp4","-hls_fmp4_init_filename",f"{n}_init.mp4","-hls_segment_filename",f"{W}/{n}_%03d.m4s",f"{W}/{n}.m3u8")
 L="-v error -y -f lavfi -i testsrc2=s=640x360:r=24 -f lavfi -i sine=440:r=48000 -f lavfi -i sine=880:r=48000 -map 0 -map 1".split()
 sh("ffmpeg",*L,"-c:v","libx264","-preset","ultrafast","-g","48","-bf","3","-pix_fmt","yuv420p","-c:a","aac","-t","40",f"{W}/f1.mkv")
 sh("ffmpeg","-v","error","-y","-i",f"{W}/f1.mkv","-c","copy",f"{W}/f2.mp4")
@@ -65,7 +67,7 @@ time.sleep(1);by=subprocess.Popen([BIN,f"{W}/c.json"],stderr=open(f"{W}/log","w"
 try:
     ok("starts even with a provider down",until(lambda:not socket.socket().connect_ex(("127.0.0.1",PB)),30))
     ch={c["name"]:c["stream_id"] for c in json.loads(get(f"{B}/player_api.php?{A}&action=get_live_streams")[1])}
-    ok("copies merge into one channel",set(ch)=={"RTP 1","SIC","HLS One","Locked One","Sealed One"},str(list(ch)))
+    ok("copies merge into one channel",set(ch)=={"RTP 1","SIC","HLS One","Boxed One","Split One","Locked Box","Locked One","Sealed One"},str(list(ch)))
     rtp,sic,web=ch["RTP 1"],ch["SIC"],ch["HLS One"]
     ok("a backup address takes over",rtp>0 and "Expired" not in open(f"{W}/log").read() and "expired" in open(f"{W}/log").read(),"and an expired account is named")
     ok("wrong password is refused",get(f"{B}/live/home/no/{rtp}.ts")[0]==403 and get(f"{B}/get.php?username=home&password=x")[0]==403 and get(f"{B}/live/x/y/{rtp}/1/0.ts")[0]==403)
@@ -93,6 +95,23 @@ try:
     ok("encrypted HLS plays across key changes",len(d)>500 and hi<1 and lo>-0.001 and len({a[0] for a in k})>2 and set(x[0])<=y and not x[1],f"{len(d)} frames, gap {hi:.2f}s, {len({a[0] for a in k})} keys {x[1][:200]}")
     ok("each key is fetched once, with the channel's own headers",len(k)==len({a[0] for a in k}) and all(a[1:]==["Special/1","http://ref/"] for a in k),str(k[:2]))
     ok("DRM is refused in plain words",get(f"{B}/live/home/tv/{ch['Sealed One']}.ts",60)[0]==503 and "a kind of encryption that isn't supported" in open(f"{W}/log").read())
+    box,split=ch["Boxed One"],ch["Split One"];get(f"{B}/live/home/tv/{box}.m3u8");orig={k:set(frames(f"{W}/a.ts",k)[0]) for k in("0:v","0:a")}
+    ok("fragmented MP4 is the first choice",get(f"{B}/live/home/tv/{box}.m3u8")[0]==200 and "FHD" in rec(box)["playing"],rec(box)["playing"])
+    c=Client(f"/live/home/tv/{box}.ts");time.sleep(6);c.paused=True;time.sleep(8);c.paused=False;time.sleep(3);c.close();d,hi,lo=probe(c.save(f"{W}/box.ts"))
+    ok("fragmented MP4 plays, and can be paused",len(d)>250 and hi<.05 and lo>0,f"{len(d)} frames, gap {hi:.2f}s, smallest step {lo:.3f}s")
+    def same(f):
+        """Whether every picture and sound is one the provider sent. The cut-off end doesn't count."""
+        out=[]
+        for k in("0:v","0:a"):
+            x,e=frames(f,k);out.append((len(x),len([y for y in x[2:-2] if y not in orig[k]])))
+        s=[float(subprocess.run(["ffprobe","-v","error","-select_streams",k,"-show_entries","stream=start_time","-of","csv=p=0",f],capture_output=True,text=True).stdout.split()[0].strip(",") or 0) for k in "va"]
+        return abs(s[0]-s[1])<.3 and out[0][0]>200 and out[0][1]==0 and out[1][0]>300 and out[1][1]<=2,f"{out} (count, wrong) for picture and sound, which start {abs(s[0]-s[1]):.2f}s apart"
+    ok("and not a frame is changed",*same(f"{W}/box.ts"))
+    c=Client(f"/live/home/tv/{box}.ts?ago=15");time.sleep(2);c.close();d,_,_=probe(c.save(f"{W}/boxago.ts"));ok("and rewound",d[-1]-d[0]>=13,f"{d[-1]-d[0]:.0f}s arrived at once")
+    c=Client(f"/live/home/tv/{box}.ts");time.sleep(4);ctl("kill","mp4",P2);x=until(lambda:"FHD" not in rec(box)["playing"]);time.sleep(6);c.close();ctl("revive","mp4",P2);d,hi,lo=probe(c.save(f"{W}/boxcut.ts"))
+    ok("switching from fragmented MP4 to MPEG-TS carries on",x and len(d)>300 and hi<1 and lo>-0.001,f"{len(d)} frames, gap {hi:.2f}s, smallest step {lo:.3f}s")
+    get(f"{B}/live/home/tv/{split}.m3u8",40);c=Client(f"/live/home/tv/{split}.ts");time.sleep(16);c.close();c.save(f"{W}/split.ts");ok("sound sent apart is joined to its picture",*same(f"{W}/split.ts"))
+    get(f"{B}/live/home/tv/{ch['Locked Box']}.m3u8",40);c=Client(f"/live/home/tv/{ch['Locked Box']}.ts");time.sleep(16);c.close();c.save(f"{W}/shut.ts");ok("encrypted fragmented MP4 plays too",*same(f"{W}/shut.ts"))
     c=Client(f"/timeshift/home/tv/60/2026-12-29:20-00/{rtp}.ts");time.sleep(7);c.close();l=[x for x in ctl("stats")["log"] if "timeshift" in x]
     ok("catch-up reaches the provider in its own time zone",len(c.data)>50000 and l and "/60/2026-12-29:21-00/101.ts" in l[-2] and "timeshift.php" in l[-1] and "start=2026-12-29:21-00" in l[-1],"and falls back to the older address")
     ok("catch-up is refused where there is none",get(f"{B}/timeshift/home/tv/60/2026-12-29:20-00/{sic}.ts")[0]==404)

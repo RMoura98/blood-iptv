@@ -42,8 +42,12 @@ class H(BaseHTTPRequestHandler):
             if a=="get_series":return s.j([{"num":1,"name":"A Series","series_id":9,"category_id":"7"}])
             if a=="get_series_info":return s.j({"info":{},"episodes":{"1":[{"id":"501","episode_num":1,"title":"Pilot","container_extension":"mkv","season":1},{"id":"502","episode_num":"2","title":"Second","container_extension":"mp4","season":1}]}})
             return s.j({"epg_listings":[{"id":"9","title":"VGVsZWpvcm5hbA==","stream":q.get("stream_id")}]})
+        if p[0]=="list.m3u" and "boxed" in sys.argv:
+            s.send_response(200);s.end_headers();s.wfile.write(b"#EXTM3U\n#EXTINF:-1,Boxed One FHD\nhttp://127.0.0.1:%d/mp4/live.m3u8\n"%PORT);return
         if p[0]=="list.m3u":
-            b=("#EXTM3U url-tvg=\"http://127.0.0.1:%d/guide.xml.gz\"\n"%PORT+"#EXTINF:-1 tvg-id=\"h\" tvg-logo=\"http://127.0.0.1:%d/logo/1.png\" group-title=\"Web\",HLS One\n#EXTVLCOPT:http-user-agent=Special/1\nhttp://127.0.0.1:%d/hls/master.m3u8\n"%(PORT,PORT)).encode()
+            b=("#EXTM3U url-tvg=\"http://127.0.0.1:%d/guide.xml.gz\"\n"%PORT+"#EXTINF:-1 tvg-id=\"h\" tvg-logo=\"http://127.0.0.1:%d/logo/1.png\" group-title=\"Web\",HLS One\n#EXTVLCOPT:http-user-agent=Special/1\nhttp://127.0.0.1:%d/hls/master.m3u8\n"%(PORT,PORT)
+               # The same channel as fragmented MP4 and as MPEG-TS, and one that sends its sound apart.
+               +"".join("#EXTINF:-1 group-title=\"Web\",%s\nhttp://127.0.0.1:%d/%s\n"%(n,PORT,u) for n,u in (("Boxed One FHD","mp4/live.m3u8"),("Boxed One HD","hls/live.m3u8"),("Split One","mp4/master.m3u8"),("Locked Box","mp4/shut.m3u8")))).encode()
             s.send_response(200);s.end_headers();s.wfile.write(b);return
         if p[0]=="logo":b=png(30,120,200);s.send_response(200);s.send_header("Content-Length",str(len(b)));s.end_headers();s.wfile.write(b);return
         if p[0]=="guide.xml.gz":
@@ -70,6 +74,19 @@ class H(BaseHTTPRequestHandler):
             elif p[1]=="live.m3u8":b=("#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:%d\n"%n+"".join("#EXTINF:4,\nseg%d.ts\n"%(n+k) for k in range(5))).encode()
             else:
                 k=int(p[1][3:-3])%60;b=open(D+"/hls%03d.ts"%k,"rb").read()
+            s.send_response(200);s.end_headers();s.wfile.write(b);return
+        if p[0]=="mp4":
+            if p[0] in dead:s.send_response(404);s.end_headers();return
+            n=int((time.time()-T0)/4);k=p[1].split(".")[0]
+            if k=="master":b=b'#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="x",DEFAULT=YES,URI="sound.m3u8"\n#EXT-X-STREAM-INF:BANDWIDTH=9,AUDIO="a"\npicture.m3u8\n'
+            elif k=="shut":b=("#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:%d\n#EXT-X-KEY:METHOD=AES-128,URI=\"key\",IV=0x%s\n#EXT-X-MAP:URI=\"shut_live_init.mp4\"\n#EXT-X-KEY:METHOD=AES-128,URI=\"key\"\n"%(n,"07"*16)+"".join("#EXTINF:4,\nshut_live_%d.m4s\n"%(n+j) for j in range(5))).encode()
+            elif k=="key":b=b"k"*16
+            elif k.startswith("shut_"):
+                f=k[5:];m=0 if f=="live_init" else int(f[5:]);src=D+("/live_init.mp4" if f=="live_init" else "/live_%03d.m4s"%(m%60))
+                b=subprocess.run(["openssl","enc","-aes-128-cbc","-K",(b"k"*16).hex(),"-iv","07"*16 if f=="live_init" else m.to_bytes(16,"big").hex()],input=open(src,"rb").read(),capture_output=True,check=True).stdout
+            elif p[1].endswith(".m3u8"):b=("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:%d\n#EXT-X-MAP:URI=\"%s_init.mp4\"\n"%(n,k)+"".join("#EXTINF:4,\n%s_%d.m4s\n"%(k,n+j) for j in range(5))).encode()
+            elif k.endswith("_init"):b=open(D+"/%s.mp4"%k,"rb").read()
+            else:b=open(D+"/%s_%03d.m4s"%(k.split("_")[0],int(k.split("_")[1])%60),"rb").read()
             s.send_response(200);s.end_headers();s.wfile.write(b);return
         if p[0]=="xmltv.php":
             if "guide" in dead:s.send_response(500);s.end_headers();return

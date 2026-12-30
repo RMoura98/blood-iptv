@@ -395,3 +395,32 @@ test "a sloppy guide can't spoil the others" {
     assert guide_text([0x4e, 0xe3, 0x6f]) == "Não" && guide_text(std.bytes.of_str("Não")) == "Não"
     assert xml_text("A & \"B\" <c>") == "A &amp; &quot;B&quot; &lt;c&gt;"
 }
+
+test "a fragmented-MP4 playlist says what each part needs" {
+    let l = parse_hls("#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MAP:URI=\"a,1.mp4\"\na.m4s\n#EXT-X-MAP:URI=\"b.mp4\"\nb.m4s\n")
+    assert l.maps == ["a,1.mp4", "b.mp4"] && l.parts.len() == 2 && l.unsupported == ""
+    assert parse_hls("#EXTINF:4,\na.ts\n").maps == [""]
+    assert parse_hls("#EXT-X-MAP:URI=\"a.mp4\",BYTERANGE=\"9@0\"\n#EXT-X-BYTERANGE:9@9\na.mp4\n").unsupported.len() > 0
+}
+
+test "sound that comes apart is found" {
+    let media = "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"lo\",URI=\"lo.m3u8\"\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"hi\",URI=\"en.m3u8\"\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"hi\",DEFAULT=YES,URI=\"pt.m3u8\"\n"
+    let l = parse_hls("#EXTM3U\n$media#EXT-X-STREAM-INF:BANDWIDTH=1,AUDIO=\"lo\"\na.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=9,AUDIO=\"hi\"\nb.m3u8\n")
+    assert l.variant == "b.m3u8" && l.sound == "pt.m3u8"
+    assert parse_hls("#EXTM3U\n$media#EXT-X-STREAM-INF:BANDWIDTH=1\na.m3u8\n").sound == ""
+}
+
+test "broken MP4 is refused, not trusted" {
+    let r = Rewrap.new(false)
+    let out = std.bytes.Bytes.new()
+    assert r.setup(0, [], mut out).len() > 0
+    // A box that claims to be far longer than the file.
+    assert r.setup(0, [0xff, 0xff, 0xff, 0xff, 'm', 'o', 'o', 'v', 0, 0], mut out).len() > 0
+    r.feed(0, [0, 0, 0, 9, 'm', 'o', 'o', 'f', 1], mut out)
+    assert out.len() == 0
+}
+
+test "MPEG-TS tables carry the right checksum" {
+    // The usual table for one programme, as every broadcaster sends it.
+    assert checksum([0x00, 0xb0, 0x0d, 0x00, 0x01, 0xc1, 0x00, 0x00, 0x00, 0x01, 0xf0, 0x00]) == 0x2ab1_04b2
+}
