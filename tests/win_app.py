@@ -56,7 +56,7 @@ def drag(a,b,y=614):
     for k in range(41):at(a+(b-a)*k//40,y);time.sleep(.03)
     u.mouse_event(4,0,0,0,0)
 time.sleep(20);dragged=[]
-for a,b in((715,520),(530,640),(640,490)):drag(a,b);time.sleep(6);dragged.append(moving());shot(f"9-dragged-{len(dragged)}")
+for fr,to in((715,520),(530,640),(640,490)):drag(fr,to);time.sleep(6);dragged.append(moving());shot(f"9-dragged-{len(dragged)}")
 print("moving after each drag:",dragged)
 key(0x47);time.sleep(2);shot("20-guide");click(150,133);time.sleep(9);shot("21-from-start")
 key(0x47);time.sleep(1);click(75,26);time.sleep(3);shot("22-movies");click(120,150);time.sleep(8);shot("23-film")
