@@ -569,6 +569,7 @@ test "a clock that steps back a little moves nothing" {
     // Going back far is another matter: carry on after what was shown.
     tick(mut c, 90_000)
     assert c.shift != 0
+}
 
 test "absurd numbers in a film without an index do no harm" {
     let film = mkv([0x1a, 0x45, 0xdf, 0xa3], [0x42, 0x82, 0x81, 0x61])
