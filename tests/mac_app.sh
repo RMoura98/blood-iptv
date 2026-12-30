@@ -78,7 +78,14 @@ ls "$BLOOD_IPTV_HOME" "$BLOOD_IPTV_HOME/blood-iptv-buffer"
 cat "$shots/play.log"
 alive=0; kill -0 $pid && alive=1
 kill $pid $fake
+# A channel sent as fragmented MP4.
+ffmpeg -v error -y -i "$w/a.ts" -t 240 -c copy -bsf:a aac_adtstoasc -f hls -hls_time 4 -hls_list_size 0 -hls_segment_type fmp4 -hls_fmp4_init_filename live_init.mp4 -hls_segment_filename "$w/live_%03d.m4s" "$w/live.m3u8"
+python3 "$w/fake_provider.py" 19003 boxed & fake=$!
+sleep 2
+echo '{"port":8080,"username":"x","password":"y","buffer_dir":".","providers":[{"name":"T","kind":"m3u","url":"http://127.0.0.1:19003/list.m3u"}]}' > "$BLOOD_IPTV_HOME/settings.json"
+BLOOD_IPTV_AUTOPLAY=1 "$bin" 2>"$shots/boxed.log" & pid=$!
+sleep 16; shot 60-fragmented-mp4; kill $pid $fake; cat "$shots/boxed.log"
 # Every channel opened has to show a picture: at the start, after a zap, back again, after a quality change,
 # from the archive, and for films.
 pictures="$(grep -c "picture after" "$shots/play.log")"; echo "pictures: $pictures"
-grep -q "playing PT: RTP1 HD" "$shots/play.log" && [ $alive = 1 ] && grep -q "No Index: picture after" "$shots/play.log" && [ "$pictures" -ge 10 ]
+grep -q "playing PT: RTP1 HD" "$shots/play.log" && [ $alive = 1 ] && grep -q "No Index: picture after" "$shots/play.log" && [ "$pictures" -ge 10 ] && grep -q "picture after" "$shots/boxed.log"

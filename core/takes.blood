@@ -14,7 +14,7 @@ priv const INDEX: str = ".blood-iptv.json"
 
 /// One piece of the file.
 @derive(std.Json)
-pub struct TakePart { pub at: u64, pub len: u64, pub ms: u64, pub jump: bool }
+pub struct TakePart { pub at: u64, pub len: u64, pub ms: u64, pub jump: bool, pub hevc: bool = false }
 
 @derive(std.Json)
 pub struct Take {
@@ -84,16 +84,23 @@ pub fn State.end_take(mut s: State, id: u64, now: i64) {
     s.takes_due = true
 }
 
-/// The playlist for watching a recording, also while it is still being made.
+/// The playlist for watching a recording, also while it is still being made. HEVC goes out as MP4,
+/// as in `playlist`.
 pub fn take_playlist(t: Take, root: str) -> str {
+    let mp4 = t.parts.find_index({ p => p.hevc }) is .Some(_)
+    let hevc = false
     let longest: u64 = 1
     for p in t.parts { longest = std.num.max(longest, (p.ms + 999) / 1000) }
-    let out = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:$longest\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:${if t.over { "VOD" } else { "EVENT" }}\n#EXT-X-START:TIME-OFFSET=0,PRECISE=YES\n"
+    let out = "#EXTM3U\n#EXT-X-VERSION:${if mp4 { "7" } else { "3" }}\n#EXT-X-TARGETDURATION:$longest\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:${if t.over { "VOD" } else { "EVENT" }}\n#EXT-X-START:TIME-OFFSET=0,PRECISE=YES\n"
     for i in 0..t.parts.len() {
         let p = t.parts[i].clone()
         if p.jump { out.push("#EXT-X-DISCONTINUITY\n") }
         let part = "${1000 + p.ms % 1000}"
-        out.push("#EXTINF:${p.ms / 1000}.${part[1..4]},\n$root$i.ts\n")
+        if mp4 && (p.hevc != hevc || (p.hevc && p.jump)) {
+            hevc = p.hevc
+            if hevc || maps_ts() { out.push("#EXT-X-MAP:URI=\"$root$i.${if hevc { "mp4" } else { "head" }}\"\n") }
+        }
+        out.push("#EXTINF:${p.ms / 1000}.${part[1..4]},\n$root$i.${if p.hevc { "m4s" } else { "ts" }}\n")
     }
     if t.over { out.push("#EXT-X-ENDLIST\n") }
     out
@@ -203,7 +210,7 @@ priv fn copy_take(hub: Shared<Mutex<State>>, starts: std.sync.Channel<(u64, u64)
         let jump = at > 0 && (x.jump || !r.began || x.seq != r.next)
         r.next = x.seq + 1
         r.began = true
-        Shared.with_mutex(hub, { mut s => if s.take(t.id) is .Some(i) { s.takes[i].parts.push(TakePart { at, len: bytes.len(), ms: x.duration_ms, jump }) } })
+        Shared.with_mutex(hub, { mut s => if s.take(t.id) is .Some(i) { s.takes[i].parts.push(TakePart { at, len: bytes.len(), ms: x.duration_ms, jump, hevc: x.head > 0 }) } })
     }
 }
 
@@ -214,12 +221,48 @@ priv fn serve_take(cfg: Config, hub: Shared<Mutex<State>>, fd: std.os.Fd, id: u6
     if name == "index.m3u8" { reply(fd, "200 OK", "application/vnd.apple.mpegurl", take_playlist(t, "/tape/${cfg.username}/${cfg.password}/$id/")); return }
     let k = digits(stem(name)) ?? { not_found(fd); return }
     if k >= t.parts.len() { not_found(fd); return }
-    let p = t.parts[k].clone()
+    let path = std.path.join(cfg.recordings_dir, t.file)
+    let raw = read_part(path, t.parts[k]) ?? { not_found(fd); return }
+    let out: Vec<u8> = if name.ends_with(".mp4") { wrap_head(raw) }
+        else if name.ends_with(".m4s") {
+            let before = if k > 0 && !t.parts[k].jump { read_part(path, t.parts[k - 1]) ?? [] } else { [] }
+            // A clock that wraps can't be told from the file, so it counts as never having done so.
+            std.bytes.Bytes.into_vec(wrap_piece(raw, before, k, 0))
+        }
+        else if name.ends_with(".head") { raw[0..std.num.min(2 * PACKET, raw.len())].to_vec() }
+        else { raw.clone() }
+    let kind = if name.ends_with(".mp4") || name.ends_with(".m4s") { "video/mp4" } else { "video/mp2t" }
+    if send_head(fd, "200 OK", kind, .Some(out.len())) { std.sys.Net.send(fd, out) ?? () }
+}
+
+priv fn read_part(path: str, p: TakePart) -> Option<Vec<u8>> needs { Outside } {
     let out = std.bytes.Bytes.new()
     try {
-        let f = std.sys.Fs.open(std.path.join(cfg.recordings_dir, t.file), .Read)?
+        let f = std.sys.Fs.open(path, .Read)?
         defer std.sys.Fs.close(move f) ?? ()
         while out.len() < p.len { if std.sys.Fs.read_at(f, p.at + out.len(), p.len - out.len(), mut out)? == 0 { break } }
-    } catch { std.sys.IoError { .. } => { not_found(fd); return } }
-    if send_head(fd, "200 OK", "video/mp2t", .Some(out.len())) { std.sys.Net.send(fd, out) ?? () }
+    } catch { std.sys.IoError { .. } => return .None }
+    .Some(std.bytes.Bytes.into_vec(move out))
+}
+
+/// A recording as one stream from piece `next` on. One still being made goes on as it grows.
+priv fn stream_take(cfg: Config, hub: Shared<Mutex<State>>, fd: std.os.Fd, id: u64, first: u64) needs { Outside } {
+    let next = first
+    let begun = false
+    loop {
+        let found: Option<Take> = Shared.with_mutex(hub, { mut s => let i = s.take(id) ?? return .None; .Some(s.takes[i].clone()) })
+        let .Some(t) = found else { if !begun { not_found(fd) }; return }
+        if !begun { begun = true; if !send_head(fd, "200 OK", "video/mp2t", .None) { return } }
+        while next < t.parts.len() {
+            let part = read_part(std.path.join(cfg.recordings_dir, t.file), t.parts[next]) ?? return
+            next += 1
+            if !((try std.sys.Net.send(fd, part)) is .Ok(_)) { return }
+        }
+        if t.over { return }
+        // A player that has hung up shows as readable with nothing to read.
+        if readable_within(fd, 200) {
+            let junk = std.bytes.Bytes.new()
+            if (std.sys.Net.recv_upto(fd, mut junk, 1024) ?? 0) == 0 { return }
+        }
+    }
 }

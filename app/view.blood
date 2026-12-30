@@ -40,7 +40,13 @@ pub fn draw(s: Desk, mut v: ui.View<Msg>) {
     match s.phase {
         .Setup => setup(s, mut v)
         .Loading => loading(mut v)
-        .Ready => ready(s, mut v)
+        .Ready => if s.layered {
+            v.stack("all", ui.Box { h: .Fill }) { mut v =>
+                under(s, mut v)
+                ready(s, mut v)
+                v.on_input_masked(ui.InputMask.of(.Move), { move _e => .Send(.Moved) })
+            }
+        } else { ready(s, mut v) }
         .Settings => settings_page(s, mut v)
     }
 }
@@ -189,7 +195,7 @@ priv fn sidebar(s: Desk, mut v: ui.View<Msg>) {
     let group = v.style(words(c.ink, 13.0, ui.FACE_SEMIBOLD))
     v.col("side", ui.Box { w: .Fixed(SIDE), h: .Fill, style: side }) { mut v =>
         // Room for the Mac window's own buttons. Windows keeps them in a bar of their own.
-        v.spacer("bar", .Fill, .Fixed(if on_windows() { 12.0 } else { 40.0 }))
+        v.spacer("bar", .Fill, .Fixed(if on_windows() || on_linux() { 12.0 } else { 40.0 }))
         if s.guide && s.channel() is .Some(r) { guide(s, r, mut v); return () }
         v.col("top", ui.Box { gap: 10.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
             v.row("sections", ui.Box { gap: 4.0 }) { mut v =>
@@ -350,7 +356,7 @@ priv fn strip(s: Desk, mut v: ui.View<Msg>) {
     let plain = v.style(row_style(false))
     let lit = v.style(row_style(true))
     v.col("strip", ui.Box { w: .Fixed(STRIP), h: .Fill, style: side }) { mut v =>
-        v.spacer("bar", .Fill, .Fixed(if on_windows() { 12.0 } else { 40.0 }))
+        v.spacer("bar", .Fill, .Fixed(if on_windows() || on_linux() { 12.0 } else { 40.0 }))
         v.scroll("logos", ui.Box { h: .Fill, pad: ui.Insets.xy(7.0, 0.0) }) { mut v =>
             for n in 0..std.num.min(s.shown.len(), LIST_MAX) {
                 let r = s.rows[s.shown[n]].clone()
@@ -392,6 +398,7 @@ priv fn channels(s: Desk, mut v: ui.View<Msg>) {
                 return ()
             }
             let kept = s.favourites.contains(r.id)
+            if on_linux() { sign_button(mut v, "star", if kept { "Remove from favourites" } else { "Add to favourites" }, if kept { .Starred } else { .Star }, .Star(r.id)); return () }
             v.button_box("star", if kept { "★" } else { "☆" }, .Fixed(26.0), .Fixed(26.0), if kept { star_on } else { star_off }, .Star(r.id))
         }
     }
@@ -480,21 +487,34 @@ priv fn bar(s: Desk, mut v: ui.View<Msg>) {
         v.row("about", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
             v.text("title", s.title, title)
             let on_now = s.show_at(s.clock)
-            line(mut v, "now", if s.choosing { "" } else { s.now_on }, std.num.max(room - 520.0, 60.0), small, ui.Font.sized(12.5, ui.FACE_REGULAR))
-            if s.kind is .Live && !s.choosing && on_now is .Some(x) && s.channel() is .Some(r) && r.archive { quiet(mut v, "over", "Watch from the start", .Watch(x.start)) }
-            if s.kind is .Live && !s.choosing && s.channel() is .Some(r) { quiet(mut v, "tape", if s.tape_of(r.id, 0) is .Some(_) { "● Stop recording" } else { "Record" }, .Tape(0)) }
-            if !(s.kind is .Film) && !s.choosing { quiet(mut v, "guide", if s.guide { "Hide guide" } else { "Guide" }, .Guide) }
+            let begin = if s.kind is .Live && !s.choosing && on_now is .Some(x) && s.channel() is .Some(r) && r.archive { "Watch from the start" } else { "" }
+            let tape = if s.kind is .Live && !s.choosing && s.channel() is .Some(r) { if s.tape_of(r.id, 0) is .Some(_) { "● Stop recording" } else { "Record" } } else { "" }
+            let guide = if !(s.kind is .Film) && !s.choosing { if s.guide { "Hide guide" } else { "Guide" } } else { "" }
+            let many = s.kind is .Live && s.qualities.len() > 1
+            let best = if s.choosing || !(s.kind is .Live) { "" } else if !many { s.showing.clone() }
+                else if s.quality.len() == 0 { "Quality: Auto${dash(s.showing)}" } else { "Quality: ${if s.showing.len() > 0 { s.showing } else { s.quality }}" }
+            // What the programme's name may take: the row, less its ends, the channel's name and the buttons.
+            let left = room - 36.0 - v.measure_text(s.title, ui.Font.sized(15.0, ui.FACE_SEMIBOLD)) - 14.0
+            for b in [begin.clone(), tape.clone(), guide.clone(), best.clone()] { if b.len() > 0 { left -= v.measure_text(b, ui.Font.sized(12.5, ui.FACE_MEDIUM)) + 32.0 } }
+            if !s.choosing && left > 40.0 { line(mut v, "now", s.now_on, left, small, ui.Font.sized(12.5, ui.FACE_REGULAR)) } else { v.space() }
+            if begin.len() > 0 && on_now is .Some(x) { quiet(mut v, "over", begin, .Watch(x.start)) }
+            if tape.len() > 0 { quiet(mut v, "tape", tape, .Tape(0)) }
+            if guide.len() > 0 { quiet(mut v, "guide", guide, .Guide) }
             if s.choosing {
                 chip(mut v, "auto", "Auto", s.quality.len() == 0, .Prefer(""))
                 for q in s.qualities { chip(mut v, q, q, s.quality == q, .Prefer(q.clone())) }
-            } else if s.kind is .Live && s.qualities.len() > 1 {
-                quiet(mut v, "quality", if s.quality.len() == 0 { "Quality: Auto${dash(s.showing)}" } else { "Quality: ${if s.showing.len() > 0 { s.showing } else { s.quality }}" }, .Choose)
-            } else if s.kind is .Live && s.showing.len() > 0 { v.text("only", s.showing, small) }
+            } else if many { quiet(mut v, "quality", best, .Choose) } else if best.len() > 0 { v.text("only", best, small) }
         }
         v.row("keys", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+            if on_linux() {
+                sign_button(mut v, "back", "Back 10 seconds", .Back, .Skip(-10))
+                sign_button(mut v, "play", if s.tv.playing != 0 { "Pause" } else { "Play" }, if s.tv.playing != 0 { .Pause } else { .Play }, .Toggle)
+                sign_button(mut v, "on", "Forward 10 seconds", .On, .Skip(10))
+            } else {
             if on_windows() { quiet(mut v, "back", "−10", .Skip(-10)) } else { ui.kit.icon_button(mut v, "back", "Back 10 seconds", "gobackward.10", .Lg, .Ghost, .Dark, .Skip(-10)) }
             ui.kit.icon_button(mut v, "play", if s.tv.playing != 0 { "Pause" } else { "Play" }, if s.tv.playing != 0 { "pause.fill" } else { "play.fill" }, .Lg, .Ghost, .Dark, .Toggle)
             if on_windows() { quiet(mut v, "on", "+10", .Skip(10)) } else { ui.kit.icon_button(mut v, "on", "Forward 10 seconds", "goforward.10", .Lg, .Ghost, .Dark, .Skip(10)) }
+            }
             // A past programme can be ahead of what the player has counted so far.
             let span = std.num.max(s.tv.end, s.tv.pos) - s.tv.start
             let at: f64 = if span > 1.0 { (s.tv.pos - s.tv.start) / span } else { 1.0 }
@@ -505,6 +525,11 @@ priv fn bar(s: Desk, mut v: ui.View<Msg>) {
                 v.button_box("live", "LIVE", .Fixed(46.0), .Fixed(22.0), live_style, .GoLive)
             }
             v.space()
+            if on_linux() {
+                sign_button(mut v, "mute", if s.muted { "Unmute" } else { "Mute" }, if s.muted { .Quiet } else { .Sound }, .Mute)
+                sign_button(mut v, "wide", "Full screen", .Wide, .Wide)
+                return ()
+            }
             ui.kit.icon_button(mut v, "mute", if s.muted { "Unmute" } else { "Mute" }, if s.muted { "speaker.slash" } else { "speaker.wave.2" }, .Md, .Ghost, .Dark, .Mute)
             ui.kit.icon_button(mut v, "wide", "Full screen", "arrow.up.left.and.arrow.down.right", .Md, .Ghost, .Dark, .Wide)
         }

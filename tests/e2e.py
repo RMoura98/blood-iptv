@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Runs a real Blood IPTV against pretend providers. Usage: python3 tests/e2e.py path/to/blood-iptv
-Needs ffmpeg and ffprobe."""
+Needs ffmpeg, ffprobe and openssl."""
 import json,os,re,socket,subprocess,sys,tempfile,time,urllib.request,urllib.error,threading
+import xml.etree.ElementTree as ET
 BIN=os.path.abspath(sys.argv[1]);HERE=os.path.dirname(os.path.abspath(__file__));W=tempfile.mkdtemp()
 P1,P2,PB=19001,19002,18090;B=f"http://127.0.0.1:{PB}";A="username=home&password=tv";fails=0
 def sh(*a):subprocess.run(a,check=True)
@@ -44,6 +45,8 @@ class Client(threading.Thread):
 for n,src,snd in(("a","testsrc2",440),("b","smptebars",880)):
     sh("ffmpeg","-v","error","-y","-f","lavfi","-i",f"{src}=s=640x360:r=25,format=yuv420p","-f","lavfi","-i",f"sine={snd}","-t","300","-c:v","libx264","-preset","ultrafast","-g","50","-bf","2","-c:a","aac",*(["-output_ts_offset","5000"] if n=="b" else []),"-f","mpegts",f"{W}/{n}.ts")
 sh("ffmpeg","-v","error","-y","-i",f"{W}/a.ts","-t","240","-c","copy","-f","segment","-segment_time","4","-segment_format","mpegts",f"{W}/hls%03d.ts")
+for n,sel in(("live",()),("picture",("-map","0:v")),("sound",("-map","0:a"))):
+    sh("ffmpeg","-v","error","-y","-i",f"{W}/a.ts",*sel,"-t","240","-c","copy","-bsf:a","aac_adtstoasc","-f","hls","-hls_time","4","-hls_list_size","0","-hls_segment_type","fmp4","-hls_fmp4_init_filename",f"{n}_init.mp4","-hls_segment_filename",f"{W}/{n}_%03d.m4s",f"{W}/{n}.m3u8")
 L="-v error -y -f lavfi -i testsrc2=s=640x360:r=24 -f lavfi -i sine=440:r=48000 -f lavfi -i sine=880:r=48000 -map 0 -map 1".split()
 sh("ffmpeg",*L,"-c:v","libx264","-preset","ultrafast","-g","48","-bf","3","-pix_fmt","yuv420p","-c:a","aac","-t","40",f"{W}/f1.mkv")
 sh("ffmpeg","-v","error","-y","-i",f"{W}/f1.mkv","-c","copy",f"{W}/f2.mp4")
@@ -65,16 +68,20 @@ json.dump({"port":PB,"username":"home","password":"tv","country":"PT","buffer_di
  {"name":"One","url":"http://127.0.0.1:9","backup_urls":[f"127.0.0.1:{P1}/"],"username":"bob","password":"pw"},
  {"name":"Late","url":f"http://127.0.0.1:{P1}","username":"late","password":"pw"},
  {"name":"Down","url":"http://127.0.0.1:9","username":"x","password":"y"},
- {"name":"List","kind":"m3u","url":f"http://127.0.0.1:{P2}/list.m3u"}]},open(f"{W}/c.json","w"))
+ {"name":"List","kind":"m3u","url":f"http://127.0.0.1:{P2}/list.m3u"},
+ {"name":"Locks","kind":"m3u","url":f"http://127.0.0.1:{P2}/locked.m3u"}]},open(f"{W}/c.json","w"))
 time.sleep(1);by=subprocess.Popen([BIN,f"{W}/c.json"],stderr=open(f"{W}/log","w"))
 try:
     ok("starts even with a provider down",until(lambda:not socket.socket().connect_ex(("127.0.0.1",PB)),30))
     ch={c["name"]:c["stream_id"] for c in json.loads(get(f"{B}/player_api.php?{A}&action=get_live_streams")[1])}
-    ok("copies merge into one channel",set(ch)=={"RTP 1","SIC","HLS One"},str(list(ch)))
+    ok("copies merge into one channel",set(ch)=={"RTP 1","SIC","HLS One","Boxed One","Split One","Locked Box","Locked One","Sealed One"},str(list(ch)))
     rtp,sic,web=ch["RTP 1"],ch["SIC"],ch["HLS One"]
     ok("a backup address takes over",rtp>0 and "Expired" not in open(f"{W}/log").read() and "expired" in open(f"{W}/log").read(),"and an expired account is named")
     ok("wrong password is refused",get(f"{B}/live/home/no/{rtp}.ts")[0]==403 and get(f"{B}/get.php?username=home&password=x")[0]==403 and get(f"{B}/live/x/y/{rtp}/1/0.ts")[0]==403)
     ok("odd paths are refused",all(get(B+p)[0]==404 for p in("/live/home/tv/abc.ts","/live/home/tv/1/1/..%2f..%2fc.json","/live/home/tv/../../c.json","/live/home/tv/1/1/c.json")))
+    def odd(b):
+        with socket.create_connection(("127.0.0.1",PB)) as c:c.settimeout(5);c.sendall(b);return c.recv(99)
+    ok("odd bytes in a request do no harm",all(b" 200 " in odd(b"GET / HTTP/1.1\r\n"+h+b"\r\n\r\n") for h in(b"User-Agent: Jos\xc3\xa9",b"abcd\xc3\xa9: 1",b"\xff\xfe\xff\xfe\xff\xfe")) and by.poll() is None)
     ok("unknown channel is 503",get(f"{B}/live/home/tv/5.ts")[0]==503)
     t=time.time();s,b=get(f"{B}/live/home/tv/{rtp}.m3u8");ok("a channel opens quickly",s==200 and b"#EXTINF" in b,f"{time.time()-t:.1f}s")
     c=Client(f"/live/home/tv/{rtp}.ts");time.sleep(9)
@@ -94,6 +101,27 @@ try:
     c.close();s,b=get(f"{B}/live/home/tv/{web}.m3u8");ok("HLS sources work",s==200 and b"#EXTINF" in b)
     ok("a channel's own headers are sent",ctl("stats",p=P2)["agents"]["live.m3u8"]=="Special/1")
     c=Client(f"/live/home/tv/{web}.ts");time.sleep(14);c.close();d,hi,lo=probe(c.save(f"{W}/web.ts"));ok("HLS sources play without gaps",len(d)>200 and hi<1 and lo>-0.001,f"{len(d)} frames, gap {hi:.2f}s")
+    c=Client(f"/live/home/tv/{ch['Locked One']}.ts");time.sleep(22);c.close();d,hi,lo=probe(c.save(f"{W}/locked.ts"));k=ctl("stats",p=P2)["keys"];y=set(frames(f"{W}/a.ts","0:v")[0]);x=frames(f"{W}/locked.ts","0:v")
+    ok("encrypted HLS plays across key changes",len(d)>500 and hi<1 and lo>-0.001 and len({a[0] for a in k})>2 and set(x[0])<=y and not x[1],f"{len(d)} frames, gap {hi:.2f}s, {len({a[0] for a in k})} keys {x[1][:200]}")
+    ok("each key is fetched once, with the channel's own headers",len(k)==len({a[0] for a in k}) and all(a[1:]==["Special/1","http://ref/"] for a in k),str(k[:2]))
+    ok("DRM is refused in plain words",get(f"{B}/live/home/tv/{ch['Sealed One']}.ts",60)[0]==503 and "a kind of encryption that isn't supported" in open(f"{W}/log").read())
+    box,split=ch["Boxed One"],ch["Split One"];get(f"{B}/live/home/tv/{box}.m3u8");orig={k:set(frames(f"{W}/a.ts",k)[0]) for k in("0:v","0:a")}
+    ok("fragmented MP4 is the first choice",get(f"{B}/live/home/tv/{box}.m3u8")[0]==200 and "FHD" in rec(box)["playing"],rec(box)["playing"])
+    c=Client(f"/live/home/tv/{box}.ts");time.sleep(6);c.paused=True;time.sleep(8);c.paused=False;time.sleep(3);c.close();d,hi,lo=probe(c.save(f"{W}/box.ts"))
+    ok("fragmented MP4 plays, and can be paused",len(d)>250 and hi<.05 and lo>0,f"{len(d)} frames, gap {hi:.2f}s, smallest step {lo:.3f}s")
+    def same(f):
+        """Whether every picture and sound is one the provider sent. The cut-off end doesn't count."""
+        out=[]
+        for k in("0:v","0:a"):
+            x,e=frames(f,k);out.append((len(x),len([y for y in x[2:-2] if y not in orig[k]])))
+        s=[float(subprocess.run(["ffprobe","-v","error","-select_streams",k,"-show_entries","stream=start_time","-of","csv=p=0",f],capture_output=True,text=True).stdout.split()[0].strip(",") or 0) for k in "va"]
+        return abs(s[0]-s[1])<.3 and out[0][0]>200 and out[0][1]==0 and out[1][0]>300 and out[1][1]<=2,f"{out} (count, wrong) for picture and sound, which start {abs(s[0]-s[1]):.2f}s apart"
+    ok("and not a frame is changed",*same(f"{W}/box.ts"))
+    c=Client(f"/live/home/tv/{box}.ts?ago=15");time.sleep(2);c.close();d,_,_=probe(c.save(f"{W}/boxago.ts"));ok("and rewound",d[-1]-d[0]>=13,f"{d[-1]-d[0]:.0f}s arrived at once")
+    c=Client(f"/live/home/tv/{box}.ts");time.sleep(4);ctl("kill","mp4",P2);x=until(lambda:"FHD" not in rec(box)["playing"]);time.sleep(6);c.close();ctl("revive","mp4",P2);d,hi,lo=probe(c.save(f"{W}/boxcut.ts"))
+    ok("switching from fragmented MP4 to MPEG-TS carries on",x and len(d)>300 and hi<1 and lo>-0.001,f"{len(d)} frames, gap {hi:.2f}s, smallest step {lo:.3f}s")
+    get(f"{B}/live/home/tv/{split}.m3u8",40);c=Client(f"/live/home/tv/{split}.ts");time.sleep(16);c.close();c.save(f"{W}/split.ts");ok("sound sent apart is joined to its picture",*same(f"{W}/split.ts"))
+    get(f"{B}/live/home/tv/{ch['Locked Box']}.m3u8",40);c=Client(f"/live/home/tv/{ch['Locked Box']}.ts");time.sleep(16);c.close();c.save(f"{W}/shut.ts");ok("encrypted fragmented MP4 plays too",*same(f"{W}/shut.ts"))
     c=Client(f"/timeshift/home/tv/60/2026-12-29:20-00/{rtp}.ts");time.sleep(7);c.close();l=[x for x in ctl("stats")["log"] if "timeshift" in x]
     ok("catch-up reaches the provider in its own time zone",len(c.data)>50000 and l and "/60/2026-12-29:21-00/101.ts" in l[-2] and "timeshift.php" in l[-1] and "start=2026-12-29:21-00" in l[-1],"and falls back to the older address")
     ok("catch-up is refused where there is none",get(f"{B}/timeshift/home/tv/60/2026-12-29:20-00/{sic}.ts")[0]==404)
@@ -108,6 +136,22 @@ try:
     json.dump({"port":PB+1,"username":"home","password":"tv","buffer_dir":W+"/two","providers":[{"kind":"m3u","url":f"http://127.0.0.1:{P2}/list.m3u"}]},open(f"{W}/d.json","w"));os.mkdir(W+"/two")
     two=subprocess.Popen([BIN,f"{W}/d.json"],stderr=subprocess.DEVNULL);procs.append(two)
     ok("a playlist's zipped guide is unpacked",until(lambda:not socket.socket().connect_ex(("127.0.0.1",PB+1))) and get(f"http://127.0.0.1:{PB+1}/xmltv.php?{A}")[1].count(b"From the guide")==80);two.kill()
+    # Two Xtream providers that use the same guide id for different channels, and a playlist.
+    P3,PG=19003,PB+3;procs.append(subprocess.Popen([sys.executable,f"{W}/fake.py",str(P3),"other"]));os.mkdir(W+"/four")
+    json.dump({"port":PG,"username":"home","password":"tv","country":"PT","buffer_dir":W+"/four","providers":[{"url":f"http://127.0.0.1:{P1}","username":"bob","password":"pw"},{"url":f"http://127.0.0.1:{P3}","username":"bob","password":"pw"},{"kind":"m3u","url":f"http://127.0.0.1:{P2}/list.m3u"}]},open(f"{W}/g.json","w"))
+    until(lambda:not socket.socket().connect_ex(("127.0.0.1",P3)));four=subprocess.Popen([BIN,f"{W}/g.json"],stderr=open(f"{W}/log4","w"));procs.append(four);until(lambda:not socket.socket().connect_ex(("127.0.0.1",PG)))
+    G=f"http://127.0.0.1:{PG}";gid={c["name"]:c["epg_channel_id"] for c in json.loads(get(f"{G}/player_api.php?{A}&action=get_live_streams")[1])}
+    def guide():
+        """Each channel's titles, from a guide that has to be valid XML."""
+        t=ET.fromstring(get(f"{G}/xmltv.php?{A}")[1]);tags=[x.tag for x in t]
+        assert tags==sorted(tags) and sorted(x.get("id") for x in t.iter("channel"))==sorted(gid.values())
+        return {n:[p.find("title").text for p in t.iter("programme") if p.get("channel")==i] for n,i in gid.items()}
+    g=guide();ok("one guide covers every provider",{"RTP 1","SIC","TVI","HLS One"}<=set(g) and [len(g[n]) for n in("RTP 1","SIC","TVI","HLS One")]==[40,40,40,80],str({n:len(x) for n,x in g.items()}))
+    ok("a shared guide id doesn't mix programmes up","Telejornal" in g["RTP 1"] and "Other & Telejornal" in g["TVI"] and not any("Other" in x for x in g["RTP 1"]+g["SIC"]) and all("Other" in x for x in g["TVI"]))
+    ok("the playlist names the same ids",set(re.findall('tvg-id="(.*?)"',get(f"{G}/get.php?{A}")[1].decode()))==set(gid.values()))
+    ctl("kill","guide");g=guide();ok("a guide that fails doesn't lose the others",not g["RTP 1"] and len(g["TVI"])==40 and len(g["HLS One"])==80 and "Other & Telejornal" in g["SIC"],"and another provider's stands in");ctl("revive","guide")
+    ctl("freeze","guide");g=guide();ok("nor does one that is cut short",len(g["RTP 1"])==40 and len(g["TVI"])==40 and len(g["HLS One"])==80);ctl("revive","guide")
+    four.kill();ok("a failed guide is named without its login","guide at 127.0.0.1" in open(f"{W}/log4").read() and "pw" not in open(f"{W}/log4").read())
     ok("passwords stay out of the log","pw" not in open(f"{W}/log").read())
     # Films
     api=lambda a:json.loads(get(f"{B}/player_api.php?{A}&action={a}")[1])
@@ -150,6 +194,25 @@ try:
     with urllib.request.urlopen(q) as r:ok("and in parts",r.status==206 and r.read()==b[1000:2000] and r.headers["Content-Range"].startswith("bytes 1000-1999/"))
     c=Client(f"/live/home/tv/{sic}.ts");time.sleep(9);c.close();ok("a channel takes over from a film",len(c.data)>300000,f"{len(c.data)} bytes")
     ok("never more than one connection",ctl("stats")["peak"]<=1)
+    # The same over https, which goes through curl.
+    running=lambda:[l for l in subprocess.run(["ps","-axww","-o","args"],capture_output=True,text=True).stdout.splitlines() if re.match(r"(\S*/)?curl .*--speed-limit",l)]
+    P4=19004;C4=PB+4;sh("openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","2","-subj","/CN=localhost","-addext","subjectAltName=IP:127.0.0.1","-keyout",f"{W}/key.pem","-out",f"{W}/cert.pem","-batch")
+    procs.append(subprocess.Popen([sys.executable,f"{W}/fake.py",str(P4),"tls"]));os.mkdir(W+"/five")
+    json.dump({"port":C4,"username":"home","password":"tv","country":"PT","buffer_dir":W+"/five","providers":[{"url":f"https://127.0.0.1:{P4}","username":"bob","password":"pw"}]},open(f"{W}/f.json","w"));time.sleep(1)
+    def secure(**env):
+        p=subprocess.Popen([BIN,f"{W}/f.json"],stderr=open(f"{W}/log4","w"),env={**os.environ,**env});procs.append(p);return p
+    names=lambda:[c["name"] for c in json.loads(get(f"http://127.0.0.1:{C4}/player_api.php?{A}&action=get_live_streams")[1])]
+    p=secure();ok("an unknown certificate is refused",until(lambda:"the secure connection ended" in open(f"{W}/log4").read()) and socket.socket().connect_ex(("127.0.0.1",C4))!=0);p.kill();p.wait()
+    p=secure(CURL_CA_BUNDLE=f"{W}/cert.pem");ok("https providers load",until(lambda:not socket.socket().connect_ex(("127.0.0.1",C4))) and "SIC" in names())
+    i={c["name"]:c["stream_id"] for c in json.loads(get(f"http://127.0.0.1:{C4}/player_api.php?{A}&action=get_live_streams")[1])}["RTP 1"]
+    PB,keep=C4,PB;c=Client(f"/live/home/tv/{i}.ts");PB=keep;until(lambda:len(c.data)>300000)
+    curls=running()
+    ok("https channels play",len(c.data)>300000,f"{len(c.data)} bytes");ok("curl runs with fixed arguments",len(curls)==1 and not any(x in curls[0] for x in("127.0.0.1","bob")),str(curls)[:300]);c.close()
+    b=get(f"http://127.0.0.1:{C4}/movie/home/tv/502.mp4",60)[1];ok("https films arrive byte for byte",b==open(f"{W}/f2.mp4","rb").read(),f"{len(b)} bytes")
+    q=urllib.request.Request(f"http://127.0.0.1:{C4}/movie/home/tv/502.mp4",headers={"Range":"bytes=1000-1999"})
+    with urllib.request.urlopen(q) as r:ok("and in parts",r.status==206 and r.read()==b[1000:2000])
+    p.kill()
+    ok("no curl is left behind",until(lambda:not running(),15))
     # A recording, starting two minutes in the past and ending in twelve seconds, with a zap to another channel half-way.
     R=f"{W}/rec";os.mkdir(R);os.mkdir(W+"/three");n=int(time.time());C3=PB+2
     json.dump([{"id":1,"station":rtp,"channel":"RTP 1","title":"Show","start":n-120,"stop":n+18,"file":"show.ts"}],open(R+"/.blood-iptv.json","w"))

@@ -1,0 +1,272 @@
+/// One programme guide made of every provider's, for players. Programmes go through as they
+/// arrive, because guides can be hundreds of megabytes.
+namespace blood_iptv
+
+/// An unfinished programme longer than this is not a programme.
+priv const MOST_REST: u64 = 4 * 1024 * 1024
+
+/// What players know each channel's guide by. It is the provider's own id, unless an earlier
+/// channel already has that one.
+pub fn Catalog.guide_ids(c: Catalog) -> Vec<str> {
+    let taken: Set<str> = Set.new()
+    let out: Vec<str> = []
+    for s in c.stations {
+        // The same text has to fit in a playlist too.
+        let id = m3u_text(s.epg_id).trim().clone()
+        if id.len() == 0 || taken.contains(std.text.ascii_lower_str(id)) { id = "${if id.len() > 0 { id.clone() } else { "channel" }}.${s.id}" }
+        let _ = taken.insert(std.text.ascii_lower_str(id))
+        out.push(id)
+    }
+    out
+}
+
+pub struct GuideMerger {
+    rest: std.bytes.Bytes
+    /// Counts the files, since two of them can use the same id for different channels.
+    file: u64
+    ids: Vec<str>
+    /// Which channels an id of this file belongs to.
+    routes: Map<str, Vec<u64>>
+    names: GuideReader
+    by_name: Map<str, Vec<u64>>
+    /// The file and id each channel's programmes come from. The first to have any keeps it.
+    from: Vec<str>
+}
+
+pub fn GuideMerger.new(c: Catalog) -> GuideMerger {
+    GuideMerger { rest: std.bytes.Bytes.new(), file: 0, ids: c.guide_ids(), routes: Map.new(), names: GuideReader.new([], 0, 0), by_name: Map.new(), from: Vec.filled(c.stations.len(), "") }
+}
+
+/// The start of the guide: every channel, under the id players know.
+pub fn GuideMerger.head(m: GuideMerger, c: Catalog) -> str {
+    let out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<tv generator-info-name=\"Blood IPTV\">\n"
+    for i in 0..c.stations.len() {
+        let logo = if c.stations[i].logo.starts_with("http") { "<icon src=\"${xml_text(c.stations[i].logo)}\"/>" } else { "" }
+        out.push("<channel id=\"${xml_text(m.ids[i])}\"><display-name>${xml_text(c.stations[i].title)}</display-name>$logo</channel>\n")
+    }
+    out
+}
+
+/// Gets ready for a guide file of provider `at`.
+pub fn GuideMerger.next_file(mut m: GuideMerger, cfg: Config, c: Catalog, at: u64) {
+    m.rest.clear()
+    m.file += 1
+    m.routes = Map.new()
+    m.by_name = Map.new()
+    m.names = GuideReader.new([], 0, 0)
+    // A playlist without a guide may borrow, but plain numbers mean something else everywhere.
+    let bare: Vec<bool> = []
+    for i in 0..cfg.providers.len() { bare.push(guide_addresses(cfg, c, i).len() == 0) }
+    for i in 0..c.stations.len() {
+        for x in c.stations[i].sources {
+            if x.epg_id.len() == 0 { continue }
+            if x.provider == at || (bare[x.provider] && !(digits(x.epg_id) is .Some(_))) { add_route(mut m.routes, std.text.ascii_lower_str(x.epg_id), i) }
+        }
+        let key = name_key(c.stations[i], c.groups, cfg.country)
+        m.names.look_for(key)
+        add_route(mut m.by_name, key, i)
+    }
+}
+
+priv fn add_route(mut routes: Map<str, Vec<u64>>, key: str, station: u64) {
+    let to = routes.get_cloned(key) ?? []
+    if to.contains(station) { return }
+    to.push(station)
+    routes.insert(key.clone(), move to)
+}
+
+/// Takes the next part of a file and returns the programmes that are ready to send.
+pub fn GuideMerger.feed(mut m: GuideMerger, bytes: [u8]) -> str {
+    m.rest.push_bytes(bytes)
+    if m.rest.len() >= 256 * 1024 { m.drain() } else { "" }
+}
+
+/// Takes every whole programme out of what has arrived.
+pub fn GuideMerger.drain(mut m: GuideMerger) -> str {
+    let out = ""
+    let len = m.rest.len()
+    let at: u64 = 0
+    let channel = std.bytes.of_str("<channel")
+    let programme = std.bytes.of_str("<programme")
+    let c = std.bytes.find(m.rest.view_of(), 0, len, channel)
+    let p = std.bytes.find(m.rest.view_of(), 0, len, programme)
+    loop {
+        if c == len && p == len {
+            // The tag itself may be cut in half.
+            at = std.num.max(at, if len > 10 { len - 10 } else { 0 })
+            break
+        }
+        let is_channel = c < p
+        let s = std.num.min(c, p)
+        let shut = std.bytes.of_str(if is_channel { "</channel>" } else { "</programme>" })
+        let head = std.bytes.find(m.rest.view_of(), s, len, std.bytes.of_str(">"))
+        if head == len { at = s; break }
+        let e = head + 1
+        let empty = m.rest.byte(head - 1) == '/'
+        if !empty {
+            e = std.bytes.find(m.rest.view_of(), s, len, shut)
+            if e == len { at = s; break }
+            e += shut.len()
+        }
+        if is_channel {
+            if !empty { m.meet(guide_text(m.rest.view_range(s, e))) }
+        } else if !empty {
+            out.push(m.pass(s, head + 1, e))
+        }
+        at = e
+        if c < e { c = std.bytes.find(m.rest.view_of(), e, len, channel) }
+        if p < e { p = std.bytes.find(m.rest.view_of(), e, len, programme) }
+    }
+    let tail = std.bytes.Bytes.new()
+    if len - at <= MOST_REST { tail.push_bytes(m.rest.view_range(at, len)) }
+    m.rest = move tail
+    out
+}
+
+/// Routes a described channel by its name, for playlists that number their channels differently.
+priv fn GuideMerger.meet(mut m: GuideMerger, text: str) {
+    let before = m.names.named.len()
+    m.names.meet(text)
+    if m.names.named.len() == before { return }
+    let id = std.text.ascii_lower_str(plain_xml(tag_value(text, "id")))
+    let keys = m.names.named.keys_view().to_vec()
+    for k in before..keys.len() {
+        for i in m.by_name.get_cloned(keys[k]) ?? [] { add_route(mut m.routes, id, i) }
+    }
+}
+
+/// The programme between `s` and `e`, once for each channel that shows it. Its tag ends at `head`.
+priv fn GuideMerger.pass(mut m: GuideMerger, s: u64, head: u64, e: u64) -> str {
+    let tag = guide_text(m.rest.view_range(s, head))
+    let span = channel_span(tag) ?? return ""
+    let id = std.text.ascii_lower_str(plain_xml(tag[span.0..span.1].clone()))
+    let to = m.routes.get_cloned(id) ?? return ""
+    let source = "${m.file}/$id"
+    let out = ""
+    let body: Option<str> = .None
+    for i in to {
+        if m.from[i].len() > 0 && m.from[i] != source { continue }
+        if body is .None { body = sound_xml("${tag[0..span.0]}${tag[span.1..tag.len()]}${guide_text(m.rest.view_range(head, e))}") }
+        let .Some(b) = body else { return "" }
+        m.from[i] = source.clone()
+        // Nothing before the id can have changed length, or the tag is not worth keeping.
+        if !b.starts_with(tag[0..span.0]) { return "" }
+        out.push("${b[0..span.0]}${xml_text(m.ids[i])}${b[span.0..b.len()]}\n")
+    }
+    out
+}
+
+/// Where the value of `channel="..."` is in a programme's tag.
+priv fn channel_span(tag: str) -> Option<(u64, u64)> {
+    let at: u64 = 0
+    loop {
+        at = tag.find_from("channel=", at) ?? return .None
+        let quote = if at + 8 < tag.len() { tag.byte(at + 8) } else { return .None }
+        let from = at + 9
+        if at > 0 && tag.byte(at - 1) <= ' ' && (quote == '"' || quote == '\'') {
+            let to = tag.find_from(if quote == '"' { "\"" } else { "'" }, from) ?? return .None
+            return .Some((from, to))
+        }
+        at = from
+    }
+}
+
+/// Text from a guide. What isn't UTF-8 is read as Latin-1, the other thing guides come in.
+priv fn guide_text(b: [u8]) -> str {
+    std.bytes.to_str(b) catch { _ => {
+        let out = std.bytes.Bytes.new()
+        for i in 0..b.len() {
+            if b[i] < 0x80 { out.push_byte(b[i]) } else { out.push_byte(0xc0 | (b[i] >> 6)); out.push_byte(0x80 | (b[i] & 0x3f)) }
+        }
+        std.text.from_utf8_lossy(out.view_of())
+    } }
+}
+
+/// One element with stray `&` and control characters put right, or `None` when its tags don't
+/// match up. A single bad programme would make the whole guide unreadable.
+pub fn sound_xml(text: str) -> Option<str> {
+    let out = std.bytes.Bytes.new()
+    let open: Vec<str> = []
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == '<' {
+            if i > 0 && open.len() == 0 { return .None }
+            if text[i..text.len()].starts_with("<![CDATA[") || text[i..text.len()].starts_with("<!--") {
+                let end = if text.byte(i + 2) == '[' { "]]>" } else { "-->" }
+                let to = (text.find_from(end, i) ?? return .None) + 3
+                push_clean(mut out, text[i..to])
+                i = to
+                continue
+            }
+            // A `>` inside quotes doesn't end the tag.
+            let to = i + 1
+            let quote: u8 = 0
+            while to < text.len() && (quote != 0 || text.byte(to) != '>') {
+                let q = text.byte(to)
+                if q == '<' { return .None }
+                if quote == 0 && (q == '"' || q == '\'') { quote = q } else if q == quote { quote = 0 }
+                to += 1
+            }
+            if to == text.len() { return .None }
+            let from = if text.byte(i + 1) == '/' { i + 2 } else { i + 1 }
+            let stop = from
+            while stop < to && text.byte(stop) > ' ' && text.byte(stop) != '/' { stop += 1 }
+            let name = text[from..stop].clone()
+            if name.len() == 0 { return .None }
+            if from == i + 2 {
+                if open.len() == 0 || open[open.len() - 1] != name { return .None }
+                let _ = try open.pop()
+            } else if text.byte(to - 1) != '/' { open.push(name) }
+            push_escaped(mut out, text[i..to + 1])
+            i = to + 1
+            continue
+        }
+        let to = text.find_from("<", i) ?? text.len()
+        push_escaped(mut out, text[i..to])
+        i = to
+    }
+    if open.len() > 0 { return .None }
+    .Some(std.text.from_utf8_lossy(out.view_of()))
+}
+
+/// Copies text without the control characters XML forbids.
+priv fn push_clean(mut out: std.bytes.Bytes, s: str) {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= ' ' || b == '\n' || b == '\t' || b == '\r' { out.push_byte(b) }
+    }
+}
+
+/// Like `push_clean`, and turns an `&` that starts nothing XML knows into `&amp;`.
+priv fn push_escaped(mut out: std.bytes.Bytes, s: str) {
+    let from: u64 = 0
+    loop {
+        let at = s.find_from("&", from) ?? break
+        push_clean(mut out, s[from..at])
+        out.push_str(if starts_entity(s[at..s.len()]) { "&" } else { "&amp;" })
+        from = at + 1
+    }
+    push_clean(mut out, s[from..s.len()])
+}
+
+priv fn starts_entity(s: str) -> bool {
+    for known in ["&amp;", "&lt;", "&gt;", "&quot;", "&apos;"] { if s.starts_with(known) { return true } }
+    if !s.starts_with("&#") { return false }
+    let hex = s.len() > 2 && s.byte(2) == 'x'
+    let from: u64 = if hex { 3 } else { 2 }
+    let n: u64 = 0
+    for i in from..std.num.min(s.len(), from + 8) {
+        let b = s.byte(i)
+        if b == ';' { return i > from && (n >= 32 || n == 9 || n == 10 || n == 13) && !(n >= 0xd800 && n < 0xe000) && n < 0xfffe }
+        let d: u8 = if b >= '0' && b <= '9' { b - '0' } else if hex && b >= 'a' && b <= 'f' { b - 'a' + 10 } else if hex && b >= 'A' && b <= 'F' { b - 'A' + 10 } else { return false }
+        n = n * (if hex { 16 } else { 10 }) + d.to_u64()
+    }
+    false
+}
+
+pub fn xml_text(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    push_clean(mut out, s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;"))
+    std.text.from_utf8_lossy(out.view_of())
+}

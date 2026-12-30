@@ -18,6 +18,11 @@ pub struct TvState {
     pub high: i32 = 0
     pub shown: f64 = 0.0
     pub missed: f64 = 0.0
+    /// What the player makes of the stream: pictures a second, and whether they come as half pictures.
+    pub rate: f64 = 0.0
+    /// Seconds of video in hand.
+    pub ahead: f64 = 0.0
+    pub laced: i32 = 0
 }
 
 pub extern service Tv {
@@ -32,8 +37,12 @@ pub extern service Tv {
     fn seek(at: f64) = "tv_seek"
     /// Keeps the computer from falling asleep while recordings are planned.
     fn awake(on: i32) = "tv_awake"
+    /// Whether this computer has a decoder for a picture format, by its MPEG-TS stream type.
+    fn plays(kind: i32) -> i32 = "tv_plays"
     /// Opens a web page in the browser.
     fn browse(url: [u8]) = "tv_browse"
+    /// Linux only: the newest frame, for a space this many pixels large.
+    fn picture(window: u64, wide: i32, high: i32) -> u64 = "tv_picture"
     fn zone(at: f64) -> i32 = "tv_zone"
     fn state(mut out: TvState) = "tv_state"
 }

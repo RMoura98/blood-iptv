@@ -21,7 +21,7 @@ pub struct Tape {
 /// Where recordings go: the user's own film folder.
 pub fn tape_folder() -> str needs { std.sys.Env } {
     if on_windows() { return std.path.join(std.sys.Env.var("USERPROFILE") ?? "C:\\", "Videos\\Blood IPTV") }
-    std.path.join(std.sys.Env.var("HOME") ?? ".", "Movies/Blood IPTV")
+    std.path.join(std.sys.Env.var("HOME") ?? ".", if on_linux() { "Videos/Blood IPTV" } else { "Movies/Blood IPTV" })
 }
 
 priv fn length(ms: u64) -> str {

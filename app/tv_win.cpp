@@ -10,17 +10,20 @@
 #include <windows.h>
 #include <commctrl.h>
 #include <shellapi.h>
+#include <dwmapi.h>
 #include <d3d11.h>
 #include <d3d10.h>
 #include <dcomp.h>
 #include <dxgi1_3.h>
 #include <mfapi.h>
 #include <mfmediaengine.h>
+#include <mftransform.h>
 #include <oleauto.h>
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
 struct TvState {
     double pos, start, end; // seconds, on the stream's own clock
@@ -28,6 +31,8 @@ struct TvState {
     double date;            // the player doesn't say, so the app works it out
     int32_t playing, waiting, failed, ready, visible, wide, high;
     double shown, missed;   // frames
+    double rate, ahead;     // the stream's frames a second, and seconds of video in hand
+    int32_t laced;          // sent as half pictures
 };
 
 // Listens to one player. The player may still be talking after it has been replaced.
@@ -177,6 +182,9 @@ static bool make_player_parts(void) {
     return true;
 }
 
+static bool settled;
+static ULONGLONG shown_at;
+
 // Fits the picture into the room the interface leaves, keeping its shape.
 static void place(void) {
     if (!engine || !screen) return;
@@ -191,6 +199,14 @@ static void place(void) {
         if (SUCCEEDED(engine->GetVideoAspectRatio(&ax, &ay)) && ax && ay) shape = (double)ax / ay;
         if (w / h > shape) pw = h * shape; else ph = w / shape;
     }
+    // Touching the layers while the picture runs can make it stutter, so leave them alone unless
+    // something moved. A new player needs a few commits before its picture shows.
+    static double was[8];
+    const double is[8] = { x, y, w, h, pw, ph, round_by * s, (double)nx };
+    bool same = !memcmp(was, is, sizeof was);
+    if (same && ears && ears->first && settled) return;
+    if (ears && ears->first && !settled) { if (!shown_at) shown_at = GetTickCount64(); settled = GetTickCount64() - shown_at > 1500; }
+    memcpy(was, is, sizeof was);
     RECT want = { (LONG)(x + (w - pw) / 2), (LONG)(y + (h - ph) / 2), 0, 0 };
     want.right = want.left + (LONG)lround(pw);
     want.bottom = want.top + (LONG)lround(ph);
@@ -235,6 +251,13 @@ int32_t tv_attach(void) {
     if (!found) return 0;
     window = found;
     SetWindowSubclass(window, smallest, 1, 0);
+    // The title bar in the window's own colours. Windows 10 only knows dark or light.
+    BOOL dark = TRUE;
+    COLORREF bar = RGB(0x1a, 0x17, 0x1d), ink = RGB(0xa3, 0x9b, 0xa4);
+    DwmSetWindowAttribute(window, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof dark);
+    DwmSetWindowAttribute(window, 35 /* DWMWA_CAPTION_COLOR */, &bar, sizeof bar);
+    DwmSetWindowAttribute(window, 36 /* DWMWA_TEXT_COLOR */, &ink, sizeof ink);
+    DwmSetWindowAttribute(window, 34 /* DWMWA_BORDER_COLOR */, &bar, sizeof bar);
     broken = !make_player_parts();
     return 1;
 }
@@ -253,7 +276,8 @@ void tv_inset(double l, double t, double r, double b, double radius, int32_t rgb
 void tv_open(const uint8_t *url, size_t n) {
     if (!window || broken) return;
     stop();
-    told = aiming = false;
+    told = aiming = settled = false;
+    shown_at = 0;
     SetRectEmpty(&placed);
     ears = new Ears();
     IMFAttributes *a = nullptr;
@@ -329,6 +353,21 @@ void tv_state(TvState *out) {
         PropVariantClear(&n);
         if (SUCCEEDED(engine_ex->GetStatistics(MF_MEDIA_ENGINE_STATISTIC_FRAMES_DROPPED, &n))) out->missed = n.ulVal;
         PropVariantClear(&n);
+        DWORD streams = 0;
+        if (SUCCEEDED(engine_ex->GetNumberOfStreams(&streams))) for (DWORD i = 0; i < streams; i++) {
+            if (SUCCEEDED(engine_ex->GetStreamAttribute(i, MF_MT_FRAME_RATE, &n)) && n.vt == VT_UI8 && n.uhVal.LowPart) out->rate = (double)n.uhVal.HighPart / n.uhVal.LowPart;
+            PropVariantClear(&n);
+            if (SUCCEEDED(engine_ex->GetStreamAttribute(i, MF_MT_INTERLACE_MODE, &n)) && n.vt == VT_UI4) out->laced = n.ulVal > MFVideoInterlace_Progressive;
+            PropVariantClear(&n);
+        }
+    }
+    if (SUCCEEDED(engine->GetBuffered(&r)) && r) {
+        for (DWORD i = 0; i < r->GetLength(); i++) {
+            double a = 0, b = 0;
+            r->GetStart(i, &a); r->GetEnd(i, &b);
+            if (a <= out->pos + .5 && b > out->pos) out->ahead = b - out->pos;
+        }
+        r->Release();
     }
     out->waiting = ears->waiting != 0;
     out->playing = !engine->IsPaused() && !engine->IsEnded();
@@ -346,7 +385,7 @@ void tv_state(TvState *out) {
     SetThreadExecutionState(out->playing ? ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED : rest());
 }
 
-// This computer's time zone at a moment, in seconds ahead of UTC.
+// Opens a page in the browser.
 void tv_browse(const uint8_t *url, size_t n) {
     wchar_t w[512];
     int k = MultiByteToWideChar(CP_UTF8, 0, (const char *)url, (int)n, w, 511);
@@ -354,6 +393,21 @@ void tv_browse(const uint8_t *url, size_t n) {
     w[k] = 0;
     ShellExecuteW(nullptr, L"open", w, nullptr, nullptr, SW_SHOWNORMAL);
 }
+// Windows has no HEVC decoder of its own: it comes with the PC or from the Microsoft Store. Its
+// player turns MPEG-2 streams down whatever is installed.
+int32_t tv_plays(int32_t kind) {
+    if (kind == 0x01 || kind == 0x02) return 0;
+    if (kind != 0x24) return 1;
+    MFT_REGISTER_TYPE_INFO in = { MFMediaType_Video, MFVideoFormat_HEVC };
+    IMFActivate **found = nullptr;
+    UINT32 n = 0;
+    if (FAILED(MFTEnumEx(MFT_CATEGORY_VIDEO_DECODER, MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_ASYNCMFT | MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_LOCALMFT, &in, nullptr, &found, &n))) return 0;
+    for (UINT32 i = 0; i < n; i++) found[i]->Release();
+    CoTaskMemFree(found);
+    return n > 0;
+}
+uint64_t tv_picture(uint64_t, int32_t, int32_t) { return 0; } // only Linux needs it
+// This computer's time zone at a moment, in seconds ahead of UTC.
 int32_t tv_zone(double at) {
     ULONGLONG n = (ULONGLONG)((at + 11644473600.0) * 1e7);
     FILETIME f = { (DWORD)n, (DWORD)(n >> 32) }, g;

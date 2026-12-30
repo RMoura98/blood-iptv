@@ -24,6 +24,9 @@ jobs:
           curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh" -o /tmp/install.sh
           sh /tmp/install.sh --version "$BLOOD_VERSION"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      # The app's tests are built with its player.
+      - if: runner.os == 'Linux'
+        run: tools/linux_deps.sh
       - run: blood check && blood test
       - run: BLOOD_CPU=generic blood build blood_iptv.server.main -o blood-iptv
       - if: runner.os == 'Linux'
@@ -31,6 +34,7 @@ jobs:
       - if: runner.os == 'macOS'
         run: brew install ffmpeg
       - run: python3 tests/e2e.py ./blood-iptv
+      - run: python3 tests/hevc.py ./blood-iptv
       - run: tar -czf "blood-iptv-${{ matrix.name }}.tar.gz" blood-iptv LICENSE README.md
       - uses: actions/upload-artifact@v4
         with: { name: "${{ matrix.name }}", path: "blood-iptv-${{ matrix.name }}.tar.gz" }
@@ -62,6 +66,7 @@ jobs:
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: tools/make_app.sh dist
       - run: brew install ffmpeg
+      - run: python3 tests/formats.py "dist/Blood IPTV.app/Contents/MacOS/Blood IPTV" shots
       - run: tests/mac_app.sh "dist/Blood IPTV.app" shots
       - if: always()
         run: tools/push_shots.sh shots-mac
@@ -81,6 +86,8 @@ jobs:
           Add-Content $env:GITHUB_PATH "$env:LOCALAPPDATA\Programs\Blood\bin"
       - run: mkdir dist; blood build blood_iptv.app.main -o "dist/Blood IPTV.exe"
       - run: choco install ffmpeg -y --no-progress | Select-Object -Last 2; pip install pillow
+      - run: python tests/formats.py "dist/Blood IPTV.exe" shots
+        env: { PYTHONIOENCODING: utf-8 }
       - run: python tests/win_app.py "dist/Blood IPTV.exe" shots
         env: { PYTHONIOENCODING: utf-8 }
       - if: always()
@@ -91,10 +98,35 @@ jobs:
         run: Compress-Archive "dist/Blood IPTV.exe",LICENSE Blood-IPTV-windows.zip
       - uses: actions/upload-artifact@v4
         with: { name: windows-app, path: Blood-IPTV-windows.zip }
+  linux-app:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, name: linux-app-x64 }
+          - { os: ubuntu-24.04-arm, name: linux-app-arm64 }
+    runs-on: ${{ matrix.os }}
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh" -o /tmp/install.sh
+          sh /tmp/install.sh --version "$BLOOD_VERSION"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: tools/linux_deps.sh
+      - run: tools/make_deb.sh dist
+      # Installed the way a user does, then used.
+      - run: sudo apt-get install -y ./dist/*.deb && sudo apt-get install -y ffmpeg xvfb xdotool imagemagick
+      - run: xvfb-run -s "-screen 0 1000x650x24" python3 tests/linux_app.py /usr/bin/blood-iptv-app shots
+      - if: always() && matrix.name == 'linux-app-x64'
+        run: tools/push_shots.sh shots-linux
+        env: { TOKEN: "${{ github.token }}" }
+      - uses: actions/upload-artifact@v4
+        with: { name: "${{ matrix.name }}", path: "dist/*.deb" }
   release:
     # Publishes a release when the version in package.blood is new.
     if: github.ref == 'refs/heads/main'
-    needs: [unix, windows, mac-app, windows-app]
+    needs: [unix, windows, mac-app, windows-app, linux-app]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

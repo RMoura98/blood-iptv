@@ -105,6 +105,8 @@ pub enum Msg {
     Wide
     Narrow
     Fold
+    /// The mouse moved, which only Linux needs to be told.
+    Moved
 }
 
 pub struct Desk {
@@ -195,14 +197,27 @@ pub struct Desk {
     pub counted_at: u64 = 0
     pub shown_then: f64 = 0.0
     pub missed_then: f64 = 0.0
+    pub pos_then: f64 = 0.0
     pub details: bool = false
     pub pace: str = ""
+    /// The last few minutes of playback in numbers, one line for each two seconds, for finding out why it stutters.
+    pub journal: Vec<str> = []
+    pub journal_at: str = ""
     /// How long the first picture took, and how often the player ran out of video since.
     pub opened_ms: u64 = 0
     pub waits: u64 = 0
     pub dry: bool = false
     pub muted: bool = false
     pub wide: bool = false
+    /// Only for Linux; see `linux.blood`. A jump that is about to happen, and when.
+    pub aim: Option<f64> = .None
+    pub aim_due: u64 = 0
+    /// The piece the picture is in, and how much had played when it began.
+    pub from: Mark = Mark {}
+    pub moved_at: u64 = 0
+    /// The newest frame, and whether the interface draws it.
+    pub video: ui.ImageId = ui.ImageId.none()
+    pub layered: bool = false
 }
 
 pub fn fold(s: str) -> str {
@@ -335,3 +350,16 @@ pub fn Desk.second_line(d: Desk, r: Row) -> str {
 
 /// Whether the picture is as fresh as the player can keep it.
 pub fn Desk.is_live(d: Desk) -> bool { d.tv.end - d.tv.pos < LIVE_SLACK }
+
+/// The window's title: what is on, and how it is going.
+pub fn Desk.headline(d: Desk) -> str {
+    if !(d.current is .Some(_)) || d.phase is .Loading || d.phase is .Setup { return "Blood IPTV" }
+    let what = if d.now_on.len() > 0 && d.now_on != d.title { "${d.title} · ${d.now_on}" } else { d.title.clone() }
+    let late = if d.delay is .Some(x) { x } else { d.tv.end - d.tv.pos }
+    let how = if d.lost { "Not working right now" } else if !d.picture { "Opening" } else if d.held { "Paused" }
+        else if d.kind is .Live { if d.is_live() { "Live" } else if late < 60.0 { "${late.to_u64()} s behind" } else { "${clock(late)} behind" } } else { "" }
+    let taped = if d.kind is .Live && d.channel() is .Some(r) && d.tape_of(r.id, 0) is .Some(_) { "Recording" } else { "" }
+    let out = what
+    for x in [how, taped] { if x.len() > 0 { out.push(" · $x") } }
+    out
+}

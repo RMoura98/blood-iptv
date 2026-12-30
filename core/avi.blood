@@ -34,7 +34,7 @@ priv struct Order { frame_bits: u64, way: u64, bits: u64, whole: bool, planes: b
 priv struct Chunk { at: u64, len: u64, stream: u64, key: bool }
 
 @derive(Copy)
-priv struct Shot { at: u64, len: u64, dts: u64, pts: u64, key: bool }
+priv struct AviShot { at: u64, len: u64, dts: u64, pts: u64, key: bool }
 
 /// No film reaches this far, so a place beyond it is damage.
 priv const FAR: u64 = 1 << 48
@@ -147,13 +147,13 @@ pub fn open_avi(read: |u64, u64| -> Option<std.bytes.Bytes>) -> Avi {
     if extra.len() > 7 && extra[0] == 1 {
         out.sized = (extra[4] & 3).to_u64() + 1
         out.setup = plain_setup(extra)
-    } else if extra.len() > 4 && units(extra, 0, extra.len(), 0).len() > 0 { out.setup = extra.clone() }
+    } else if extra.len() > 4 && avi_units(extra, 0, extra.len(), 0).len() > 0 { out.setup = extra.clone() }
     let found = false
-    for u in units(out.setup, 0, out.setup.len(), 0) { if out.setup[u.0] & 31 == 7 && !found { found = true; out.order = read_order(out.setup[u.0..u.1]) } }
+    for u in avi_units(out.setup, 0, out.setup.len(), 0) { if out.setup[u.0] & 31 == 7 && !found { found = true; out.order = read_order(out.setup[u.0..u.1]) } }
     for c in walk(v, 0, out.parts[0].body) {
         if found { break }
         if c.stream != out.video.id { continue }
-        for u in units(v, c.at, c.at + c.len, out.sized) { if v[u.0] & 31 == 7 && !found { found = true; out.order = read_order(v[u.0..u.1]) } }
+        for u in avi_units(v, c.at, c.at + c.len, out.sized) { if v[u.0] & 31 == 7 && !found { found = true; out.order = read_order(v[u.0..u.1]) } }
     }
     if !found { return no_avi("This film's picture is stored in a way that can't be played yet.") }
     for s in out.shots(v, 0) { if s.dts > s.pts { out.late = std.num.max(out.late, s.dts - s.pts) } }
@@ -253,7 +253,7 @@ priv fn Avi.divide(mut a: Avi, all: Vec<Chunk>) {
                 starts.push(i)
             }
             a.total += 1
-        } else if a.sounds.len() > 0 && c.stream == sound.id { heard += sound.units(c.len) }
+        } else if a.sounds.len() > 0 && c.stream == sound.id { heard += sound.avi_units(c.len) }
         last = std.num.max(last, c.at + 8 + c.len)
     }
     for k in 0..a.parts.len() {
@@ -274,7 +274,7 @@ priv fn Avi.divide(mut a: Avi, all: Vec<Chunk>) {
 }
 
 /// How far a chunk of `len` bytes moves its stream on.
-priv fn Strand.units(s: Strand, len: u64) -> u64 { if s.unit == 0 { if len > 0 { 1 } else { 0 } } else { len / s.unit } }
+priv fn Strand.avi_units(s: Strand, len: u64) -> u64 { if s.unit == 0 { if len > 0 { 1 } else { 0 } } else { len / s.unit } }
 
 /// The chunks in some raw bytes of the film.
 priv fn walk(b: [u8], from: u64, to: u64) -> Vec<Chunk> {
@@ -294,7 +294,7 @@ priv fn walk(b: [u8], from: u64, to: u64) -> Vec<Chunk> {
 }
 
 /// The units of H.264 between `from` and `to`, without what divides them.
-priv fn units(b: [u8], from: u64, to: u64, sized: u64) -> Vec<(u64, u64)> {
+priv fn avi_units(b: [u8], from: u64, to: u64, sized: u64) -> Vec<(u64, u64)> {
     let out: Vec<(u64, u64)> = []
     let at = from
     if sized > 0 {
@@ -345,9 +345,9 @@ priv fn plain_setup(b: [u8]) -> Vec<u8> {
 }
 
 /// Reads bits, leaving out the bytes H.264 adds so that no start code appears by accident.
-priv struct Bits { b: Vec<u8>, at: u64 }
+priv struct AviBits { b: Vec<u8>, at: u64 }
 
-priv fn Bits.of(b: [u8]) -> Bits {
+priv fn AviBits.of(b: [u8]) -> AviBits {
     let out: Vec<u8> = []
     let zeros: u64 = 0
     for x in b[0..std.num.min(b.len(), 512)] {
@@ -355,10 +355,10 @@ priv fn Bits.of(b: [u8]) -> Bits {
         zeros = if x == 0 { zeros + 1 } else { 0 }
         out.push(x)
     }
-    Bits { b: out, at: 8 }
+    AviBits { b: out, at: 8 }
 }
 
-priv fn Bits.take(mut r: Bits, n: u64) -> u64 {
+priv fn AviBits.take(mut r: AviBits, n: u64) -> u64 {
     let v: u64 = 0
     for _i in 0..n {
         let bit: u64 = if r.at / 8 < r.b.len() { r.b[r.at / 8].to_u64() >> (7 - r.at % 8) & 1 } else { 0 }
@@ -368,14 +368,14 @@ priv fn Bits.take(mut r: Bits, n: u64) -> u64 {
     v
 }
 
-priv fn Bits.count(mut r: Bits) -> u64 {
+priv fn AviBits.count(mut r: AviBits) -> u64 {
     let zeros: u64 = 0
     while zeros < 32 && r.at / 8 < r.b.len() && r.take(1) == 0 { zeros += 1 }
     (1u64 << zeros) - 1 + r.take(zeros)
 }
 
 priv fn read_order(sps: [u8]) -> Order {
-    let r = Bits.of(sps)
+    let r = AviBits.of(sps)
     let profile = r.take(8)
     let _ = r.take(16)
     let _ = r.count()
@@ -421,7 +421,7 @@ priv fn read_order(sps: [u8]) -> Order {
 /// `(starts afresh, place in the showing order)` of the frame a slice belongs to.
 priv fn Order.read(o: Order, slice: [u8]) -> (bool, u64) {
     let fresh = slice[0] & 31 == 5
-    let r = Bits.of(slice[0..std.num.min(slice.len(), 64)])
+    let r = AviBits.of(slice[0..std.num.min(slice.len(), 64)])
     let _ = r.count()
     let _ = r.count()
     let _ = r.count()
@@ -434,8 +434,8 @@ priv fn Order.read(o: Order, slice: [u8]) -> (bool, u64) {
 
 /// The frames of part `k`, with their times counted in frames. AVI keeps no times: frames are in
 /// the order they are decoded, so the order they are shown in comes from the picture itself.
-priv fn Avi.shots(a: Avi, raw: [u8], k: u64) -> Vec<Shot> {
-    let out: Vec<Shot> = []
+priv fn Avi.shots(a: Avi, raw: [u8], k: u64) -> Vec<AviShot> {
+    let out: Vec<AviShot> = []
     let places: Vec<i64> = []
     let n = a.parts[k].first
     let begun: u64 = 0
@@ -447,7 +447,7 @@ priv fn Avi.shots(a: Avi, raw: [u8], k: u64) -> Vec<Shot> {
         n += 1
         if c.len == 0 { continue }
         let one: Option<(bool, u64)> = .None
-        for u in units(raw, c.at, c.at + c.len, a.sized) {
+        for u in avi_units(raw, c.at, c.at + c.len, a.sized) {
             let kind = raw[u.0] & 31
             if kind == 1 || kind == 5 { one = .Some(a.order.read(raw[u.0..u.1])); break }
         }
@@ -459,14 +459,14 @@ priv fn Avi.shots(a: Avi, raw: [u8], k: u64) -> Vec<Shot> {
         if low < before && before - low >= span / 2 { high += span } else if low > before && low - before > span / 2 { high -= span }
         before = low
         places.push(if a.order.way == 0 { high + low } else { places.len().to_i64() })
-        out.push(Shot { at: c.at, len: c.len, dts: n - 1, pts: n - 1, key: o.0 || out.len() == 0 })
+        out.push(AviShot { at: c.at, len: c.len, dts: n - 1, pts: n - 1, key: o.0 || out.len() == 0 })
     }
     settle(mut out, places, begun)
     out
 }
 
 /// Gives the frames from `begun` on their showing times: the same times, in the order of `places`.
-priv fn settle(mut out: Vec<Shot>, places: Vec<i64>, begun: u64) {
+priv fn settle(mut out: Vec<AviShot>, places: Vec<i64>, begun: u64) {
     let order: Vec<(i64, u64)> = []
     for i in 0..places.len() { order.push((places[i], begun + i)) }
     order.sort_by { a, b => if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) } }
@@ -665,7 +665,7 @@ pub fn Avi.piece(a: Avi, raw: [u8], k: u64) -> std.bytes.Bytes {
         let b = std.bytes.Bytes.with_capacity(s.len + 256)
         // A mark that a new frame begins, then the settings if the frame doesn't bring its own.
         b.push_bytes([0u8, 0u8, 0u8, 1u8, 9u8, 0xf0u8])
-        let parts = units(raw, s.at, s.at + s.len, a.sized)
+        let parts = avi_units(raw, s.at, s.at + s.len, a.sized)
         let own = false
         for u in parts { if raw[u.0] & 31 == 7 { own = true } }
         if s.key && !own { b.push_bytes(a.setup) }

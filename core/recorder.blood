@@ -15,12 +15,34 @@ priv struct Tape {
     /// Pieces saved from the current copy.
     saved: u64
     disk_failed: bool
+    /// Why the current copy was turned down, if it was.
+    refused: str
+    /// What the last piece needed in front of it.
+    head: Vec<u8>
+}
+
+/// Turns down a copy whose picture this computer can't show, so that another gets its turn. A
+/// recording to a file goes on: other players may manage.
+priv fn suits(hub: Shared<Mutex<State>>, id: u64, mut t: Tape) -> bool {
+    let kind = t.cutter.picture
+    if kind == 0 || t.refused.len() > 0 { return t.refused.len() == 0 }
+    if !Shared.with_mutex(hub, { mut s => s.blind.contains(kind) && !s.taping(id, s.wall_s) }) { return true }
+    t.refused = match kind {
+        0x24 => "it sends HEVC video. Windows needs the HEVC Video Extensions from the Microsoft Store for that"
+        0x01 | 0x02 => "it sends MPEG-2 video, which this computer's own player can't show"
+        _ => "it sends a kind of video that this computer's own player can't show"
+    }
+    false
 }
 
 /// Saves finished pieces. `false` once the recording should end.
 priv fn keep(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, mut t: Tape, pieces: Vec<Piece>) -> bool needs { Outside } {
     for p in pieces {
         let name = piece_name(id, run, t.seq)
+        let head = if t.cutter.picture == 0x24 { wrap_head(p.bytes) } else { [] }
+        // Sound that starts late or changes needs a new beginning as well.
+        if t.seq > 0 && head != t.head { t.jump = true }
+        t.head = head.clone()
         let dir = buffer_path(cfg)
         let size = p.bytes.len()
         if !((try std.sys.Fs.write(std.path.join(dir, name), p.bytes)) is .Ok(_)) {
@@ -28,9 +50,13 @@ priv fn keep(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, mut t: T
             return false
         }
         let now_ms = std.sys.Clock.wall().ns / 1_000_000
-        let seg = Segment { seq: t.seq, at_ms: now_ms - p.duration_ms.to_i64(), duration_ms: p.duration_ms, bytes: size, jump: t.jump }
+        let seg = Segment { seq: t.seq, at_ms: now_ms - p.duration_ms.to_i64(), duration_ms: p.duration_ms, bytes: size, jump: t.jump, turns: p.turns, pictures: p.pictures }
         let gone = Shared.with_mutex(hub, { mut s =>
             let i = s.running(id, run) ?? return []
+            if head.len() > 0 {
+                let k = s.lives[i].heads.find_index({ x => x == head }) ?? { s.lives[i].heads.push(head.clone()); s.lives[i].heads.len() - 1 }
+                seg.head = k + 1
+            }
             let keep_ms = if s.lives[i].replay { 86_400_000 } else { cfg.buffer_minutes * 60_000 }
             s.append(i, seg.clone(), keep_ms, cfg.max_buffer_gb * 1_000_000_000)
         })
@@ -93,9 +119,10 @@ pub fn record(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64) needs {
 }
 
 priv fn record_from(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, title: str, offered: Vec<Source>, peer: u32) needs { Outside } {
-    let t = Tape { cutter: Cutter.new(2000), seq: 0, jump: false, saved: 0, disk_failed: false }
+    let t = Tape { cutter: Cutter.new(2000), seq: 0, jump: false, saved: 0, disk_failed: false, refused: "", head: [] }
     let sources = offered.clone()
     let rests: Vec<u64> = Vec.filled(sources.len(), 0)
+    let turned_down: Vec<bool> = Vec.filled(sources.len(), false)
     let began = std.sys.Clock.now()
     let at: u64 = 0
     let last: Option<u64> = .None
@@ -112,6 +139,8 @@ priv fn record_from(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, t
             sources = o.clone()
             rests = Vec.filled(sources.len(), 0)
             last = .None
+            turned_down = Vec.filled(sources.len(), false)
+            Shared.with_mutex(hub, { mut s => if s.running(id, run) is .Some(i) { s.lives[i].refused = false } })
         }
         if !wanted(cfg, hub, id, run) { break }
         // Best copy first, skipping any that failed a moment ago.
@@ -122,10 +151,10 @@ priv fn record_from(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, t
         if pick is .None {
             let first: u64 = 0
             for k in 0..sources.len() { if rests[k] < rests[first] { first = k } }
-            if now + REST_NS > rests[first] + 3 * SECOND_NS { pick = .Some(first) }
+            if !turned_down[first] && now + REST_NS > rests[first] + 3 * SECOND_NS { pick = .Some(first) }
         }
         let .Some(k) = pick else {
-            if t.seq == 0 && now - began > 20 * SECOND_NS { return }
+            if t.seq == 0 && now - began > 20 * SECOND_NS && !turned_down.contains(true) { return }
             std.sys.Clock.sleep(std.time.millis(250))
             continue
         }
@@ -136,7 +165,7 @@ priv fn record_from(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, t
             rests[at] = std.sys.Clock.now() + 5 * SECOND_NS
             continue
         }
-        let moved = if last is .Some(before) { before != at } else { false }
+        let moved = if last is .Some(before) { before != at && !turned_down[before] } else { false }
         Shared.with_mutex(hub, { mut s =>
             if s.running(id, run) is .Some(i) {
                 s.lives[i].provider = .Some(src.provider)
@@ -149,6 +178,7 @@ priv fn record_from(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, t
         last = .Some(at)
         t.cutter = t.cutter.next_source()
         t.saved = 0
+        t.refused = ""
         t.jump = t.seq > 0
         let opened = std.sys.Clock.now()
         // Providers can take a few seconds to notice that an old connection closed, and refuse a
@@ -156,7 +186,7 @@ priv fn record_from(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, t
         let ending = play(cfg, hub, id, run, mut t, src.url, src.via)
         for _i in 0..3u64 {
             let hurried = Shared.with_mutex(hub, { mut s => src.provider < s.freed.len() && std.sys.Clock.now() - s.freed[src.provider] < 8 * SECOND_NS && s.freed[src.provider] > 0 })
-            if t.saved > 0 || !(ending is .Failed(_)) || !hurried || !wanted(cfg, hub, id, run) { break }
+            if t.saved > 0 || t.refused.len() > 0 || !(ending is .Failed(_)) || !hurried || !wanted(cfg, hub, id, run) { break }
             std.sys.Clock.sleep(std.time.millis(1000))
             ending = play(cfg, hub, id, run, mut t, src.url, src.via)
         }
@@ -168,8 +198,9 @@ priv fn record_from(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, t
             std.sys.Stdio.eprintln("$title: could not write to the buffer folder, stopping")
             return
         }
-        if t.cutter.finish() is .Some(rest) { let _ = keep(cfg, hub, id, run, mut t, [rest.clone()]) }
+        if t.refused.len() == 0 && t.cutter.finish() is .Some(rest) { let _ = keep(cfg, hub, id, run, mut t, [rest.clone()]) }
         if Shared.with_mutex(hub, { mut s => if s.running(id, run) is .Some(i) { s.lives[i].again && !s.lives[i].stop } else { false } }) { continue }
+        if t.refused.len() > 0 { ending = .Failed(t.refused.clone()) }
         if ending is .Stopped { return }
         // An archive that stopped part-way can't be picked up again, so what is here is all there is.
         let over = Shared.with_mutex(hub, { mut s =>
@@ -185,11 +216,15 @@ priv fn record_from(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, t
         let why = match ending { .Failed(r) => r.clone(), _ => "the stream ended" }
         if t.saved == 0 && t.cutter.packets == 0 && ending is .Done { why = "it sent something that isn't video" }
         note(hub, id, run, "${src.name}: $why")
+        if t.refused.len() > 0 {
+            turned_down[at] = true
+            if !turned_down.contains(false) { Shared.with_mutex(hub, { mut s => if s.running(id, run) is .Some(i) { s.lives[i].refused = true } }) }
+        }
         std.sys.Stdio.eprintln("$title: ${src.name} failed ($why)")
         // A stream that ran well and then ended is usually just being recycled: try it again once.
         let ran = std.sys.Clock.now() - opened
         let recycled = ending is .Done && ran > 60 * SECOND_NS && t.saved > 0
-        rests[at] = if recycled { 0 } else { std.sys.Clock.now() + REST_NS }
+        rests[at] = if recycled { 0 } else if t.refused.len() > 0 { std.sys.Clock.now() + 20 * REST_NS } else { std.sys.Clock.now() + REST_NS }
     }
 }
 
@@ -206,7 +241,7 @@ priv fn play(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, mut t: T
         else if t.cutter.packets == 0 && t.cutter.skipped > 400_000 { false }
         else {
             let done = t.cutter.feed(bytes)
-            wanted(cfg, hub, id, run) && keep(cfg, hub, id, run, mut t, done)
+            suits(hub, id, mut t) && wanted(cfg, hub, id, run) && keep(cfg, hub, id, run, mut t, done)
         }
     }
     if is_playlist {
@@ -217,19 +252,47 @@ priv fn play(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, mut t: T
     ending
 }
 
+/// How a part is encrypted: AES-128, with a key to fetch.
+@derive(Eq)
+pub struct HlsKey {
+    pub url: str
+    /// The starting block. Empty when the playlist gives none, and the part's number is used.
+    pub iv: Vec<u8>
+}
+
 pub struct HlsList {
     pub variant: str
     pub target_s: u64
     pub first: u64
     pub parts: Vec<str>
+    /// For each part, the fragmented-MP4 setup it needs, or nothing when it is MPEG-TS.
+    pub maps: Vec<str>
+    /// How each of those is encrypted, if it is.
+    pub map_keys: Vec<Option<HlsKey>>
+    /// The playlist that holds the variant's sound, when that is apart.
+    pub sound: str
+    /// One for each part; `.None` when it isn't encrypted.
+    pub keys: Vec<Option<HlsKey>>
     pub ended: bool
     pub unsupported: str
 }
 
 pub fn parse_hls(text: str) -> HlsList {
-    let out = HlsList { variant: "", target_s: 6, first: 0, parts: [], ended: false, unsupported: "" }
+    let out = HlsList { variant: "", target_s: 6, first: 0, parts: [], maps: [], map_keys: [], sound: "", keys: [], ended: false, unsupported: "" }
     let best: u64 = 0
     let bandwidth: Option<u64> = .None
+    let map = ""
+    let map_key: Option<HlsKey> = .None
+    let group = ""
+    let best_group = ""
+    // Group, address, and whether it is the usual choice.
+    let sounds: Vec<(str, str, bool)> = []
+    let ranges = false
+    // A key line holds for every part after it. Several in a row are different ways to open the
+    // same parts, and one that works is enough.
+    let key: Option<HlsKey> = .None
+    let refusal = ""
+    let in_keys = false
     for raw in text.lines() {
         let line = raw.trim().clone()
         if line.starts_with("#EXT-X-STREAM-INF:") {
@@ -238,19 +301,100 @@ pub fn parse_hls(text: str) -> HlsList {
             if (try line.find(":BANDWIDTH=")) is .Ok(i) { n = leading_number(line[i + 11..line.len()]) }
             else if (try line.find(",BANDWIDTH=")) is .Ok(i) { n = leading_number(line[i + 11..line.len()]) }
             bandwidth = .Some(n)
+            group = hls_value(line, "AUDIO")
         } else if line.starts_with("#EXT-X-TARGETDURATION:") { out.target_s = std.num.clamp(leading_number(line[22..line.len()]), 1, 30) }
         else if line.starts_with("#EXT-X-MEDIA-SEQUENCE:") { out.first = leading_number(line[22..line.len()]) }
         else if line.starts_with("#EXT-X-ENDLIST") { out.ended = true }
-        else if line.starts_with("#EXT-X-KEY:") && !line.contains("METHOD=NONE") { out.unsupported = "this channel is encrypted" }
-        else if line.starts_with("#EXT-X-MAP:") { out.unsupported = "this channel uses fragmented MP4, which isn't supported yet" }
+        else if line.starts_with("#EXT-X-KEY:") {
+            if !in_keys { key = .None; refusal = "" }
+            in_keys = true
+            let method = hls_value(line, "METHOD")
+            let format = hls_value(line, "KEYFORMAT")
+            let address = hls_value(line, "URI")
+            let iv = hls_value(line, "IV")
+            let start = hex_block(iv)
+            if method == "NONE" { key = .None; refusal = "" }
+            else if method != "AES-128" || (format.len() > 0 && format != "identity") { refusal = "this channel uses a kind of encryption that isn't supported" }
+            else if address.len() == 0 || (iv.len() > 0 && start.len() == 0) { refusal = "the playlist's key line makes no sense" }
+            else { key = .Some(HlsKey { url: address.clone(), iv: start.clone() }) }
+        }
+        else if line.starts_with("#EXT-X-MAP:") {
+            map = hls_value(line, "URI")
+            map_key = key.clone()
+            in_keys = false
+            if hls_value(line, "BYTERANGE").len() > 0 { ranges = true }
+        }
+        else if line.starts_with("#EXT-X-BYTERANGE:") { ranges = true }
+        else if line.starts_with("#EXT-X-MEDIA:") && hls_value(line, "TYPE") == "AUDIO" { sounds.push((hls_value(line, "GROUP-ID"), hls_value(line, "URI"), hls_value(line, "DEFAULT") == "YES")) }
         else if line.len() > 0 && !line.starts_with("#") {
             if bandwidth is .Some(n) {
-                if out.variant.len() == 0 || n > best { out.variant = line.clone(); best = n }
+                if out.variant.len() == 0 || n > best { out.variant = line.clone(); best = n; best_group = group.clone() }
                 bandwidth = .None
-            } else { out.parts.push(line.clone()) }
+            } else {
+                out.parts.push(line.clone())
+                out.keys.push(key.clone())
+                out.maps.push(map.clone())
+                out.map_keys.push(map_key.clone())
+                if key is .None && refusal.len() > 0 { out.unsupported = refusal.clone() }
+                in_keys = false
+            }
         }
     }
+    if map.len() > 0 && ranges { out.unsupported = "this channel sends its pieces in one long file, which isn't supported yet" }
+    if best_group.len() > 0 {
+        // A choice without an address means that sound travels with the picture.
+        let i = sounds.find_index({ x => x.0 == best_group && x.2 }) ?? (sounds.find_index({ x => x.0 == best_group }) ?? sounds.len())
+        if i < sounds.len() { out.sound = sounds[i].1.clone() }
+    }
     out
+}
+
+/// The value of `name` in a tag like `#EXT-X-KEY:METHOD=AES-128,URI="a,b"`, without its quotes.
+priv fn hls_value(line: str, name: str) -> str {
+    let from = (line.find(":") ?? line.len()) + 1
+    let quoted = false
+    for i in from..line.len() + 1 {
+        if i < line.len() && line.byte(i) == '"' { quoted = !quoted }
+        if i < line.len() && (quoted || line.byte(i) != ',') { continue }
+        let pair = line[from..i].trim().clone()
+        from = i + 1
+        if pair.starts_with("$name=") {
+            let value = pair[name.len() + 1..pair.len()].clone()
+            return value.replace("\"", "")
+        }
+    }
+    ""
+}
+
+/// Reads `0x` and up to 32 hex digits as 16 bytes. Empty when it is anything else.
+priv fn hex_block(text: str) -> Vec<u8> {
+    if text.len() < 3 || text.len() > 34 || !(text.starts_with("0x") || text.starts_with("0X")) { return [] }
+    let out: Vec<u8> = Vec.filled(16, 0)
+    for i in 0..text.len() - 2 {
+        let n = std.enc.hex_nibble(text.byte(text.len() - 1 - i)) ?? return []
+        let at = 15 - i / 2
+        out[at] = if i % 2 == 0 { n } else { out[at] | (n << 4) }
+    }
+    out
+}
+
+/// The starting block for a part whose playlist gives none: its number.
+pub fn part_block(n: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(16, 0)
+    for i in 0..8u64 { out[15 - i] = (n >> (i * 8) & 0xff).to_u8() }
+    out
+}
+
+/// Fetches a part's key. The reason for a failure never holds the address.
+priv fn pull_key(url: str, via: Via) -> Vec<u8> needs { Outside } fails { PullError } {
+    let all = std.bytes.Bytes.new()
+    let ending = pull(url, via) { part =>
+        all.push_bytes(part)
+        all.len() <= 16
+    }
+    if ending is .Failed(reason) { fail PullError { reason: "couldn't get the channel's key: $reason" } }
+    if all.len() != 16 { fail PullError { reason: "the channel's key isn't 16 bytes long" } }
+    all.view_of().to_vec()
 }
 
 priv fn leading_number(s: str) -> u64 {
@@ -263,31 +407,150 @@ priv fn leading_number(s: str) -> u64 {
     n
 }
 
+/// One playlist being followed.
+priv struct Follow {
+    slot: u64
+    url: str
+    next: Option<u64>
+    /// The setup last read for fragmented MP4.
+    map: str
+    /// The key in use. It rarely changes, so it is only fetched when its address does.
+    key_url: str
+    key: Vec<u8>
+    target_s: u64
+    ended: bool
+    fresh: u64
+}
+
+priv fn Follow.new(slot: u64, url: str) -> Follow needs { Outside } {
+    Follow { slot, url: url.clone(), next: .None, map: "", key_url: "", key: [], target_s: 6, ended: false, fresh: std.sys.Clock.now() }
+}
+
+priv const MAX_PART: u64 = 64 * 1024 * 1024
+
 priv fn play_hls(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, mut t: Tape, start: str, via: Via) -> Ending needs { Outside } {
-    let url = start.clone()
-    let next: Option<u64> = .None
-    let fresh = std.sys.Clock.now()
+    let main = Follow.new(0, start)
+    let sound: Option<Follow> = .None
+    let mp4 = Rewrap.new(false)
+    let hops: u64 = 0
     while wanted(cfg, hub, id, run) {
-        let text = pull_text(url, via, 4 * 1024 * 1024) catch { PullError { reason } => return .Failed(reason.clone()) }
+        let text = pull_text(main.url, via, 4 * 1024 * 1024) catch { PullError { reason } => return .Failed(reason.clone()) }
         let list = parse_hls(text)
         if list.unsupported.len() > 0 { return .Failed(list.unsupported.clone()) }
-        if list.variant.len() > 0 { url = resolve_url(url, list.variant); continue }
-        let end = list.first + list.parts.len()
-        let from = next ?? (end - std.num.min(3, list.parts.len()))
-        // The server restarted its numbering, or we fell behind what it still keeps.
-        if from > end + 5 || from < list.first { from = end - std.num.min(3, list.parts.len()) }
-        for n in from..std.num.max(end, from) {
-            let ending = pull(resolve_url(url, list.parts[n - list.first]), via) { bytes =>
-                let done = t.cutter.feed(bytes)
-                wanted(cfg, hub, id, run) && keep(cfg, hub, id, run, mut t, done)
-            }
-            if !(ending is .Done) { return ending }
-            fresh = std.sys.Clock.now()
+        if list.variant.len() > 0 {
+            hops += 1
+            if hops > 5 { return .Failed("the playlist only leads to other playlists") }
+            if list.sound.len() > 0 { sound = .Some(Follow.new(1, resolve_url(main.url, list.sound))) }
+            main.url = resolve_url(main.url, list.variant)
+            continue
         }
-        next = .Some(std.num.max(end, from))
-        if list.ended { return .Done }
-        if std.sys.Clock.now() - fresh > (list.target_s * 3 + 5) * SECOND_NS { return .Failed("the playlist stopped moving") }
-        std.sys.Clock.sleep(std.time.millis((list.target_s * 400).to_i64()))
+        // Sound on its own is only joined to fragmented MP4. It goes first, so that pictures don't wait for it.
+        if sound is .Some(f) && list.maps.len() > 0 && list.maps[0].len() > 0 {
+            if !mp4.apart { mp4 = Rewrap.new(true) }
+            let words = pull_text(f.url, via, 4 * 1024 * 1024) catch { PullError { reason } => return .Failed(reason.clone()) }
+            let other = parse_hls(words)
+            if other.unsupported.len() > 0 { return .Failed(other.unsupported.clone()) }
+            let g = f.clone()
+            if follow(cfg, hub, id, run, mut t, mut g, other, via, mut mp4) is .Some(ending) { return ending }
+            sound = .Some(move g)
+        }
+        if follow(cfg, hub, id, run, mut t, mut main, list, via, mut mp4) is .Some(ending) { return ending }
+        if main.ended {
+            let rest = std.bytes.Bytes.new()
+            mp4.flush(mut rest)
+            let done = t.cutter.feed(rest.view_of())
+            let _ = keep(cfg, hub, id, run, mut t, done)
+            return .Done
+        }
+        let slow = std.sys.Clock.now() - main.fresh > (main.target_s * 3 + 5) * SECOND_NS
+        if sound is .Some(f) && mp4.apart && std.sys.Clock.now() - f.fresh > (f.target_s * 3 + 5) * SECOND_NS { slow = true }
+        if slow { return .Failed("the playlist stopped moving") }
+        std.sys.Clock.sleep(std.time.millis((main.target_s * 400).to_i64()))
     }
     .Stopped
+}
+
+/// Gets ready to decrypt part `n`.
+priv fn Follow.opener(mut f: Follow, k: HlsKey, n: u64, via: Via) -> Unlocker needs { Outside } fails { PullError } {
+    let from = resolve_url(f.url, k.url)
+    if from != f.key_url {
+        f.key = pull_key(from, via)?
+        f.key_url = from.clone()
+    }
+    Unlocker.new(f.key, if k.iv.len() > 0 { k.iv.clone() } else { part_block(n) }) ?? fail PullError { reason: "the channel's key makes no sense" }
+}
+
+priv const WRONG_KEY: str = "the key doesn't open this channel"
+
+/// Downloads the parts of one playlist that are new. Answers only when the channel can't go on.
+priv fn follow(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, mut t: Tape, mut f: Follow, list: HlsList, via: Via, mut mp4: Rewrap) -> Option<Ending> needs { Outside } {
+    let end = list.first + list.parts.len()
+    // Sound starts a part earlier: its playlist is read later, so it can already be a part ahead.
+    let recent = std.num.min(3 + f.slot, list.parts.len())
+    let from = f.next ?? (end - recent)
+    // The server restarted its numbering, or we fell behind what it still keeps.
+    if from > end + 5 || from < list.first { from = end - recent }
+    for n in from..std.num.max(end, from) {
+        let i = n - list.first
+        let address = resolve_url(f.url, list.parts[i])
+        if list.maps[i].len() > 0 {
+            let made = std.bytes.Bytes.new()
+            let map = resolve_url(f.url, list.maps[i])
+            if map != f.map {
+                let head = std.bytes.Bytes.new()
+                let ending = pull_part(cfg, hub, id, run, mut f, map, list.map_keys[i], n, via, mut head)
+                if !(ending is .Done) { return .Some(ending) }
+                let trouble = mp4.setup(f.slot, head.view_of(), mut made)
+                if trouble.len() > 0 { return .Some(.Failed(trouble)) }
+                f.map = map.clone()
+            }
+            let part = std.bytes.Bytes.new()
+            let ending = pull_part(cfg, hub, id, run, mut f, address, list.keys[i], n, via, mut part)
+            if !(ending is .Done) { return .Some(ending) }
+            mp4.feed(f.slot, part.view_of(), mut made)
+            let done = t.cutter.feed(made.view_of())
+            if !suits(hub, id, mut t) || !keep(cfg, hub, id, run, mut t, done) { return .Some(.Stopped) }
+        } else if f.slot == 1 {
+            return .Some(.Failed("this channel's sound comes in a form that isn't supported yet"))
+        } else if list.keys[i] is .Some(k) {
+            let lock = f.opener(k, n, via) catch { PullError { reason } => return .Some(.Failed(reason.clone())) }
+            let ending = pull(address, via) { bytes =>
+                let done = t.cutter.feed(lock.feed(bytes))
+                suits(hub, id, mut t) && wanted(cfg, hub, id, run) && keep(cfg, hub, id, run, mut t, done)
+            }
+            if !(ending is .Done) { return .Some(ending) }
+            let .Some(rest) = lock.finish() else { return .Some(.Failed(WRONG_KEY)) }
+            let done = t.cutter.feed(rest)
+            if !keep(cfg, hub, id, run, mut t, done) { return .Some(.Stopped) }
+        } else {
+            let ending = pull(address, via) { bytes =>
+                let done = t.cutter.feed(bytes)
+                suits(hub, id, mut t) && wanted(cfg, hub, id, run) && keep(cfg, hub, id, run, mut t, done)
+            }
+            if !(ending is .Done) { return .Some(ending) }
+        }
+        f.fresh = std.sys.Clock.now()
+    }
+    f.next = .Some(std.num.max(end, from))
+    f.target_s = list.target_s
+    f.ended = list.ended
+    .None
+}
+
+/// Downloads and decrypts one whole part. Fragmented MP4 can't be converted until all of it is there.
+priv fn pull_part(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, mut f: Follow, url: str, key: Option<HlsKey>, n: u64, via: Via, mut into: std.bytes.Bytes) -> Ending needs { Outside } {
+    let raw = std.bytes.Bytes.new()
+    let ending = pull(url, via) { bytes =>
+        raw.push_bytes(bytes)
+        raw.len() <= MAX_PART && wanted(cfg, hub, id, run)
+    }
+    if raw.len() > MAX_PART { return .Failed("a piece was too large") }
+    if !(ending is .Done) { return ending }
+    if key is .Some(k) {
+        let lock = f.opener(k, n, via) catch { PullError { reason } => return .Failed(reason.clone()) }
+        into.push_bytes(lock.feed(raw.view_of()))
+        let .Some(rest) = lock.finish() else { return .Failed(WRONG_KEY) }
+        into.push_bytes(rest)
+    } else { into.push_bytes(raw.view_of()) }
+    .Done
 }

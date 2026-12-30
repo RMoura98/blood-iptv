@@ -10,6 +10,11 @@ pub struct Segment {
     pub bytes: u64
     /// The picture doesn't follow on from the piece before (another copy took over).
     pub jump: bool
+    /// Which of the recording's heads an HEVC piece needs, counted from 1. 0 for anything else.
+    pub head: u64 = 0
+    pub turns: u64 = 0
+    /// How many pictures are in it.
+    pub pictures: u64 = 0
 }
 
 pub struct Live {
@@ -34,6 +39,10 @@ pub struct Live {
     /// Another quality was asked for: carry on with the copy that suits it best.
     pub again: bool
     pub trouble: str
+    /// No copy has a picture this computer can play.
+    pub refused: bool = false
+    /// What a player needs before HEVC pieces, rewrapped as MP4. See `wrap_head`.
+    pub heads: Vec<Vec<u8>> = []
     /// A programme from the provider's archive, which has a beginning and an end.
     pub replay: bool
     /// Everything has been downloaded.
@@ -73,12 +82,44 @@ pub struct State {
     pub takes_due: bool
     /// The time in Unix seconds, for telling which recordings are running.
     pub wall_s: i64
+    /// Devices that got the login wrong lately.
+    guesses: Vec<Guess>
+    /// Picture formats this computer's player can't show, as MPEG-TS stream types.
+    pub blind: Vec<u64> = []
 }
+
+/// Wrong logins from one device since `since_ns`.
+priv struct Guess { peer: u32, count: u64, since_ns: u64 }
+
+/// Wrong logins a device may send in a minute.
+pub const GUESSES: u64 = 20
+
+/// Notes a login. `None` lets it through to be checked; `Some` turns the device away whatever it
+/// sent, and says whether that has just begun. This computer itself is never turned away: a proxy
+/// on it would otherwise shut out everyone at once.
+pub fn State.knock(mut s: State, peer: u32, right: bool, now: u64) -> Option<bool> {
+    if is_this_computer(peer) { return .None }
+    s.guesses.retain({ g => now - std.num.min(g.since_ns, now) < 60 * SECOND_NS })
+    if s.guesses.find_index({ g => g.peer == peer }) is .Some(i) {
+        if s.guesses[i].count >= GUESSES { return .Some(false) }
+        if right { return .None }
+        s.guesses[i].count += 1
+        return if s.guesses[i].count >= GUESSES { .Some(true) } else { .None }
+    }
+    if !right {
+        if s.guesses.len() >= 1024 { let _ = try s.guesses.remove(0) }
+        s.guesses.push(Guess { peer, count: 1, since_ns: now })
+    }
+    .None
+}
+
+/// Whether an address starts with 127.
+pub fn is_this_computer(peer: u32) -> bool { peer >> 24 == 127 }
 
 
 pub fn State.new(cfg: Config, move catalog: Catalog) -> State {
     let providers = cfg.providers.len()
-    State { cfg: cfg.clone(), catalog, lives: [], busy: Vec.filled(providers, 0), freed: Vec.filled(providers, 0), next_run: 1, bytes: 0, guide: Guide.empty(), edition: 1, replays: [], films: [], takes: [], takes_due: false, wall_s: 0 }
+    State { cfg: cfg.clone(), catalog, lives: [], busy: Vec.filled(providers, 0), freed: Vec.filled(providers, 0), next_run: 1, bytes: 0, guide: Guide.empty(), edition: 1, replays: [], films: [], takes: [], takes_due: false, wall_s: 0, guesses: [] }
 }
 
 /// Moves to other providers. Whatever was playing stops.
@@ -239,6 +280,10 @@ pub fn State.release(mut s: State, provider: u64, now: u64) {
     s.freed[provider] = now
 }
 
+/// Whether MPEG-TS pieces that follow MP4 ones are announced with their own tables, as the HLS
+/// standard has it. Windows' player refuses the whole channel when it sees that.
+priv fn maps_ts() -> bool { !(std.os.target() is .Windows) }
+
 /// Pretend pieces ahead of the real ones, for Windows. Its player never goes further back than
 /// a channel's length when it was opened, and freezes when asked to, so a channel opened a moment
 /// ago has to look hours old. Nobody asks for these pieces: the app stops at the first real one.
@@ -247,13 +292,16 @@ pub const PAST: u64 = 3600
 pub const PAST_S: u64 = PAST * 2
 
 /// The HLS playlist for a recording: the whole buffer, so players can pause and rewind.
-pub fn playlist(l: Live, prefix: str, windows: bool) -> str {
+/// `wrap` has HEVC pieces rewrapped as MP4, for the system players.
+pub fn playlist(l: Live, prefix: str, windows: bool, wrap: bool) -> str {
     // macOS refuses to start a live stream that announces less than six seconds. Windows waits
     // that long before it looks for more, so it gets the real length.
     let longest: u64 = if windows { 2 } else { 6 }
     for x in l.segments { longest = std.num.max(longest, (x.duration_ms + 999) / 1000) }
     let first: u64 = if l.segments.len() > 0 { l.segments[0].seq } else { l.next_seq }
-    let out = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:$longest\n#EXT-X-MEDIA-SEQUENCE:$first\n#EXT-X-DISCONTINUITY-SEQUENCE:${l.jumps_gone}\n"
+    let mp4 = wrap && l.segments.find_index({ x => x.head > 0 }) is .Some(_)
+    let head: u64 = 0
+    let out = "#EXTM3U\n#EXT-X-VERSION:${if mp4 { "7" } else { "3" }}\n#EXT-X-TARGETDURATION:$longest\n#EXT-X-MEDIA-SEQUENCE:$first\n#EXT-X-DISCONTINUITY-SEQUENCE:${l.jumps_gone}\n"
     if windows {
         // Live starts a little behind the newest moment, so there is always a next piece in time.
         let all: u64 = 0
@@ -261,6 +309,11 @@ pub fn playlist(l: Live, prefix: str, windows: bool) -> str {
         let back = if l.replay { all } else { std.num.min(all, std.num.max(longest * 3000, 6000)) }
         let part = "${1000 + back % 1000}"
         out.push("#EXT-X-START:TIME-OFFSET=-${back / 1000}.${part[1..4]},PRECISE=YES\n")
+        // The pretend pieces are of the same kind as the first real one: a change of kind upsets the player.
+        if mp4 && l.segments[0].head > 0 {
+            head = l.segments[0].head
+            out.push("#EXT-X-MAP:URI=\"$prefix/${l.run}/$head.mp4\"\n")
+        }
         for i in 0..PAST { out.push("#EXTINF:2,\n/past/$i\n") }
     }
     // A past programme starts at its beginning, not at its newest piece.
@@ -270,7 +323,11 @@ pub fn playlist(l: Live, prefix: str, windows: bool) -> str {
         if x.jump { out.push("#EXT-X-DISCONTINUITY\n") }
         if x.jump || i == 0 { out.push("#EXT-X-PROGRAM-DATE-TIME:${std.time.format_rfc3339(std.time.Timestamp { ns: x.at_ms * 1_000_000 })}\n") }
         let part = "${1000 + x.duration_ms % 1000}"
-        out.push("#EXTINF:${x.duration_ms / 1000}.${part[1..4]},\n$prefix/${l.run}/${x.seq}.ts\n")
+        if mp4 && x.head != head {
+            head = x.head
+            if head > 0 || maps_ts() { out.push("#EXT-X-MAP:URI=\"$prefix/${l.run}/${if head > 0 { "$head.mp4" } else { "${x.seq}.head" }}\"\n") }
+        }
+        out.push("#EXTINF:${x.duration_ms / 1000}.${part[1..4]},\n$prefix/${l.run}/${x.seq}.${if mp4 && x.head > 0 { "m4s" } else { "ts" }}\n")
     }
     if l.ended { out.push("#EXT-X-ENDLIST\n") }
     out
