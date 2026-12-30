@@ -29,7 +29,27 @@ key 'keystroke "f"'; sleep 7; shot 8-full-screen
 key 'key code 53'; sleep 3
 curl -s http://127.0.0.1:19001/ctl/revive/101 >/dev/null
 key 'key code 126'; sleep 7
-osascript -e 'tell application "System Events" to click at {940, 626}'; sleep 1; shot 9-choosing
+frame() { osascript -e "tell application \"System Events\" to tell (first process whose unix id is $pid) to get {position, size} of window 1"; }
+echo "window after full screen: $(frame)"
+osascript -e "tell application \"System Events\" to tell (first process whose unix id is $pid)
+set position of window 1 to {0, 25}
+set size of window 1 to {1000, 680}
+end tell"
+sleep 2; echo "window resized: $(frame)"; shot 9-back
+# The quality button sits at the right end of the title row.
+click() { swift - "$1" "$2" <<'S'
+import CoreGraphics
+import Foundation
+let p = CGPoint(x: Double(CommandLine.arguments[1])!, y: Double(CommandLine.arguments[2])!)
+for t in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
+    CGEvent(mouseEventSource: nil, mouseType: t, mouseCursorPosition: p, mouseButton: .left)!.post(tap: .cghidEventTap)
+    usleep(120000)
+}
+S
+}
+click 930 626; sleep 2; shot 10-choosing
+click 960 626; sleep 8; shot 11-chosen
+grep -o '"quality": *"[^"]*"' "$BLOOD_IPTV_HOME/settings.json"
 ps -o rss=,pcpu= -p $pid
 ls "$BLOOD_IPTV_HOME" "$BLOOD_IPTV_HOME/blood-iptv-buffer"
 cat "$shots/play.log"
