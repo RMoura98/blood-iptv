@@ -2,7 +2,6 @@
 // the pictures came. Use: smooth-test.exe <file or address> [seconds]
 #include "../app/tv_win.cpp"
 #include <stdlib.h>
-#include <algorithm>
 static TvState spin(double secs) {
     TvState s; double until = clock_ms() + secs * 1000; MSG m;
     do { while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageW(&m); } tv_state(&s); Sleep(50); } while (clock_ms() < until);
@@ -32,9 +31,9 @@ int wmain(int n, wchar_t **a) {
         TvState b = s = spin(0); LONG start = gap_count; double t = clock_ms();
         s = spin(secs);
         t = (clock_ms() - t) / 1000;
-        LONG got = std::min<LONG>(gap_count - start, 8192);
+        LONG got = gap_count - start > 8192 ? 8192 : gap_count - start;
         int bins[13] = {}; double sum = 0, sq = 0;
-        for (LONG i = 0; i < got; i++) { double g = gaps[(start + i) & 8191]; sum += g; sq += g * g; bins[std::min(12, (int)(g / 8))]++; }
+        for (LONG i = 0; i < got; i++) { double g = gaps[(start + i) & 8191]; sum += g; sq += g * g; bins[g >= 96 ? 12 : (int)(g / 8)]++; }
         double mean = got ? sum / got : 0;
         printf("%s: %dx%d, first picture %.0f ms, %.1f shown a second (stream says %.2f), skipped %.0f, too early %.0f, too late %.0f, gap %.1f ms +- %.1f\n   gaps by 8 ms:",
             names[k], s.wide, s.high, first, (s.shown - b.shown) / t, s.rate, s.missed - b.missed, s.early - b.early, s.late - b.late, mean, got ? sqrt(fmax(0, sq / got - mean * mean)) : 0);
