@@ -51,7 +51,7 @@ key(0x47);time.sleep(1);click(75,26);time.sleep(3);shot("22-movies");click(120,1
 click(650,614);time.sleep(6);shot("24-film-skipped")
 click(145,26);time.sleep(3);click(120,150);time.sleep(3);shot("25-episodes");click(120,190);time.sleep(6);shot("26-episode-mp4")
 click(75,26);time.sleep(1);click(120,230);time.sleep(8);shot("27-dolby")
-click(25,26);time.sleep(1);click(120,202);time.sleep(8);shot("28-tv-again")
+click(25,26);time.sleep(1);click(120,202);time.sleep(16);shot("28-tv-again")
 alive=a.poll() is None
 u.PostMessageW(h,0x10,0,0)
 try:print("closed by its own button:",a.wait(10))
