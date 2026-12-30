@@ -107,7 +107,7 @@ test "requests are read carefully" {
 test "a busy provider gives way to the device that zapped" {
     let c = Catalog.empty()
     c.accounts.push(Account { limit: 1, offset_s: 0, loaded: true })
-    let s = State.new(move c, 1)
+    let s = State.new(Config { username: "a", password: "b", providers: [Provider { url: "http://h" }] }, move c)
     let _ = s.join(7, 42, 1_000)
     assert s.claim(0, 42, 7, 1_000) == .Granted
     s.lives[0].provider = .Some(0)

@@ -34,6 +34,7 @@ pub struct Live {
 }
 
 pub struct State {
+    pub cfg: Config
     pub catalog: Catalog
     pub lives: Vec<Live>
     /// Provider connections in use, by provider.
@@ -45,8 +46,18 @@ pub struct State {
 }
 
 
-pub fn State.new(move catalog: Catalog, providers: u64) -> State {
-    State { catalog, lives: [], busy: Vec.filled(providers, 0), freed: Vec.filled(providers, 0), next_run: 1, bytes: 0 }
+pub fn State.new(cfg: Config, move catalog: Catalog) -> State {
+    let providers = cfg.providers.len()
+    State { cfg: cfg.clone(), catalog, lives: [], busy: Vec.filled(providers, 0), freed: Vec.filled(providers, 0), next_run: 1, bytes: 0 }
+}
+
+/// Moves to other providers. Whatever was playing stops.
+pub fn State.replace(mut s: State, cfg: Config, move catalog: Catalog) {
+    s.cfg = cfg.clone()
+    s.catalog = move catalog
+    s.busy = Vec.filled(cfg.providers.len(), 0)
+    s.freed = Vec.filled(cfg.providers.len(), 0)
+    for i in 0..s.lives.len() { s.lives[i].stop = true }
 }
 
 pub fn State.live(s: State, id: u64) -> Option<u64> { s.lives.find_index({ l => l.id == id }) }
@@ -107,6 +118,7 @@ pub enum Claim { Granted, Wait, Refused }
 /// Asks for one of a provider's connections. When all are taken, a channel nobody is watching
 /// gives way; so does the one this same device just zapped away from.
 pub fn State.claim(mut s: State, provider: u64, peer: u32, self_id: u64, now: u64) -> Claim {
+    if provider >= s.busy.len() || provider >= s.catalog.accounts.len() { return .Refused }
     let limit = s.catalog.accounts[provider].limit
     if s.busy[provider] < limit {
         s.busy[provider] += 1
@@ -132,6 +144,7 @@ pub fn State.claim(mut s: State, provider: u64, peer: u32, self_id: u64, now: u6
 }
 
 pub fn State.release(mut s: State, provider: u64, now: u64) {
+    if provider >= s.busy.len() { return }
     if s.busy[provider] > 0 { s.busy[provider] -= 1 }
     s.freed[provider] = now
 }

@@ -1,0 +1,10 @@
+/// The engine: channel lists, recording, switching, and the server players connect to.
+Package {
+    name: "blood-iptv"
+    version: "0.2.0"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Tty]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

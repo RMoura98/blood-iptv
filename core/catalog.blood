@@ -40,12 +40,14 @@ pub struct Catalog {
     pub groups: Vec<str>
     pub accounts: Vec<Account>
     pub by_id: Map<u64, u64>
+    /// What went wrong with each provider that didn't load.
+    pub problems: Vec<str>
     by_key: Map<str, u64>
     by_group: Map<str, u64>
 }
 
 pub fn Catalog.empty() -> Catalog {
-    Catalog { stations: [], groups: [], accounts: [], by_id: Map.new(), by_key: Map.new(), by_group: Map.new() }
+    Catalog { stations: [], groups: [], accounts: [], by_id: Map.new(), problems: [], by_key: Map.new(), by_group: Map.new() }
 }
 
 pub struct Offer {
@@ -238,21 +240,26 @@ pub fn Catalog.replaces(new: Catalog, old: Catalog) -> bool {
 
 /// Loads every provider. One that fails is reported and left out. `None` when all of them failed.
 pub fn load_catalog(cfg: Config) -> Option<Catalog> needs { Outside } {
+    let c = try_catalog(cfg)
+    if c.stations.len() == 0 { .None } else { .Some(move c) }
+}
+
+/// Like `load_catalog`, but hands back an empty list with its problems when nothing loaded.
+pub fn try_catalog(cfg: Config) -> Catalog needs { Outside } {
     let c = Catalog.empty()
-    let good: u64 = 0
     for i in 0..cfg.providers.len() {
         let p = cfg.providers[i].clone()
         let name = if p.name.len() > 0 { p.name.clone() } else { safe_name(p.url) }
         let got = try { if p.kind == "m3u" { load_m3u(mut c, i, p, cfg.country)? } else { load_xtream(mut c, i, p, cfg.country)? } }
         match got {
-            .Ok(a) => { good += 1; c.accounts.push(a.clone()) }
+            .Ok(a) => c.accounts.push(a.clone())
             .Err(e) => {
                 std.sys.Stdio.eprintln("$name: ${e.reason}")
+                c.problems.push(e.reason.clone())
                 c.accounts.push(Account { limit: p.max_connections, offset_s: 0, loaded: false })
             }
         }
     }
-    if good == 0 { return .None }
     c.settle()
-    .Some(move c)
+    c
 }

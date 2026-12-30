@@ -1,0 +1,50 @@
+/// Blood IPTV: one steady IPTV server in front of unreliable providers.
+namespace blood_iptv.server
+
+priv const HELP: str = """
+    Blood IPTV keeps IPTV channels playing when a stream dies, and lets you pause live TV.
+
+    Usage:
+      blood-iptv init [blood-iptv.json]    write an example settings file
+      blood-iptv [blood-iptv.json]         run with those settings
+    """
+
+priv fn say(s: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(s) }
+
+pub fn main() -> u8 needs { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        let first = if args.len() > 0 { args[0].clone() } else { "" }
+        if first == "--help" || first == "-h" || first == "help" { say(HELP); return 0 }
+        if first == "init" { return write_example(if args.len() > 1 { args[1].clone() } else { "blood-iptv.json" }) }
+        let path = if first.len() > 0 { first } else { "blood-iptv.json" }
+        let text = std.sys.Fs.read_text(path) catch { _ => { say("Can't read $path. Run `blood-iptv init` to create one."); return 2 } }
+        let cfg: blood_iptv.Config = std.json.decode<blood_iptv.Config>(text) catch { e => { say("$path isn't valid: $e"); return 2 } }
+        if cfg.problem() is .Some(why) { say("$path: $why"); return 2 }
+        run(cfg)
+    }
+}
+
+priv fn write_example(path: str) -> u8 needs { blood_iptv.Outside } {
+    if std.sys.Fs.exists(path) ?? true { say("$path already exists, so I left it alone."); return 2 }
+    std.sys.write_text(path, blood_iptv.EXAMPLE) catch { _ => { say("Can't write $path"); return 2 } }
+    say("Wrote $path. Fill in your provider and a password, then run `blood-iptv $path`.")
+    0
+}
+
+priv fn run(cfg: blood_iptv.Config) -> u8 needs { blood_iptv.Outside, std.tasks.Tasks, std.os.Libc } {
+    if !blood_iptv.clear_buffer(blood_iptv.buffer_path(cfg)) { say("Can't use the buffer folder ${blood_iptv.buffer_path(cfg)}"); return 2 }
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.unspecified(cfg.port.to_u16()), std.sys.ListenOptions {}) catch {
+        _ => { say("Can't listen on port ${cfg.port}. Is something else using it?"); return 2 }
+    }
+    defer std.sys.Net.close_quiet(move listener)
+    say("Loading channels...")
+    let .Some(catalog) = blood_iptv.load_catalog(cfg) else { say("No provider could be loaded."); return 2 }
+    say("${catalog.stations.len()} channels ready.")
+    say("Xtream server: http://localhost:${cfg.port}  username: ${cfg.username}")
+    say("From another device, use this computer's address instead of localhost.")
+    let hub = Shared.new_mutex(blood_iptv.State.new(cfg, move catalog))
+    defer Shared.release_mutex(move hub)
+    blood_iptv.serve_on(hub, listener)
+    0
+}

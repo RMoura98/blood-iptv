@@ -1,0 +1,29 @@
+#!/bin/bash
+# Opens the real app against a pretend provider and photographs it. Mac only; needs ffmpeg.
+set -u
+app="$1"; shots="$2"; here="$(cd "$(dirname "$0")" && pwd)"; w="$(mktemp -d)"
+mkdir -p "$shots"
+ffmpeg -v error -y -f lavfi -i "testsrc2=s=1280x720:r=25,format=yuv420p" -f lavfi -i sine=440 -t 300 -c:v libx264 -preset ultrafast -g 50 -c:a aac -f mpegts "$w/a.ts"
+ffmpeg -v error -y -f lavfi -i "smptebars=s=1280x720:r=25,format=yuv420p" -f lavfi -i sine=880 -t 300 -c:v libx264 -preset ultrafast -g 50 -c:a aac -output_ts_offset 5000 -f mpegts "$w/b.ts"
+cp "$here/fake_provider.py" "$w/"
+python3 "$w/fake_provider.py" 19001 & fake=$!
+sleep 2
+export BLOOD_IPTV_HOME="$w/home"; mkdir -p "$BLOOD_IPTV_HOME"
+bin="$app/Contents/MacOS/Blood IPTV"
+shot() { screencapture -x "$shots/$1.png" || echo "no screenshot"; }
+
+"$bin" 2>"$shots/setup.log" & pid=$!
+sleep 8; shot 1-setup; kill $pid; wait $pid 2>/dev/null
+
+echo '{"port":8080,"username":"x","password":"y","country":"PT","buffer_dir":".","providers":[{"name":"T","kind":"xtream","url":"http://127.0.0.1:19001","username":"bob","password":"pw","max_connections":1}]}' > "$BLOOD_IPTV_HOME/settings.json"
+BLOOD_IPTV_AUTOPLAY=1 "$bin" 2>"$shots/play.log" & pid=$!
+sleep 14; shot 2-playing
+curl -s http://127.0.0.1:19001/ctl/kill/101 >/dev/null
+sleep 5; shot 3-switching
+sleep 15; shot 4-switched
+ps -o rss=,pcpu= -p $pid
+ls "$BLOOD_IPTV_HOME" "$BLOOD_IPTV_HOME/blood-iptv-buffer"
+cat "$shots/play.log"
+alive=0; kill -0 $pid && alive=1
+kill $pid $fake
+grep -q "playing PT: RTP1 HD" "$shots/play.log" && [ $alive = 1 ]

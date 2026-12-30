@@ -36,7 +36,7 @@ pub fn parse_ask(head: str) -> Option<Ask> {
     })
 }
 
-priv fn param(a: Ask, key: str) -> str {
+pub fn param(a: Ask, key: str) -> str {
     let v = std.url.query_param(a.query, key) catch { _ => return "" }
     v.clone()
 }
@@ -282,7 +282,7 @@ priv fn catch_up(cfg: Config, hub: Shared<Mutex<State>>, fd: std.os.Fd, peer: u3
     for turn in 0..4u64 {
     if begun { break }
     if turn > 0 {
-        let hurried = Shared.with_mutex(hub, { mut s => s.freed[src.provider] > 0 && std.sys.Clock.now() - s.freed[src.provider] < 8 * SECOND_NS })
+        let hurried = Shared.with_mutex(hub, { mut s => src.provider < s.freed.len() && s.freed[src.provider] > 0 && std.sys.Clock.now() - s.freed[src.provider] < 8 * SECOND_NS })
         if !hurried { break }
         std.sys.Clock.sleep(std.time.millis(1000))
     }
@@ -392,6 +392,36 @@ priv fn epg(cfg: Config, hub: Shared<Mutex<State>>, a: Ask, action: str) -> str 
     let extra = if limit is .Some(n) { "&limit=$n" } else { "" }
     let text = pull_text("${api_url(cfg.providers[x.provider], x.base, action)}&stream_id=${x.stream}$extra", Via {}, 16 * 1024 * 1024) catch { _ => return nothing }
     if text.trim().starts_with("{") { text } else { nothing }
+}
+
+pub struct Programme {
+    pub title: str
+    pub start: i64
+    pub stop: i64
+}
+
+/// What is on now and next, when the provider says.
+pub fn programmes(hub: Shared<Mutex<State>>, id: u64) -> Vec<Programme> needs { Outside } {
+    let cfg = Shared.with_mutex(hub, { mut s => s.cfg.clone() })
+    let text = epg(cfg, hub, Ask { method: "GET", path: "", query: "stream_id=$id&limit=4", host: "" }, "get_short_epg")
+    let out: Vec<Programme> = []
+    let v = std.json.Value.parse(text) catch { _ => return out }
+    let .Some(list) = v.get_view("epg_listings") else { return out }
+    for i in 0..list.len() {
+        let .Some(p) = list.at_view(i) else { continue }
+        let raw = loose_text(p, "title")
+        // Titles come as base64, though a few panels send plain text.
+        let title = plain_title(raw)
+        let start = loose_number(p, "start_timestamp")
+        let stop = loose_number(p, "stop_timestamp")
+        if title.len() > 0 && stop > start { out.push(Programme { title, start, stop }) }
+    }
+    out
+}
+
+priv fn plain_title(raw: str) -> str {
+    let bytes = std.enc.base64_decode_vec(raw, .Standard) catch { _ => return raw.clone() }
+    std.bytes.to_str(bytes) ?? raw.clone()
 }
 
 /// Text that is safe inside an M3U line.

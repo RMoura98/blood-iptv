@@ -137,7 +137,7 @@ priv fn record_from(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, t
         // new one until then. A refusal right after a zap is worth another try.
         let ending = play(cfg, hub, id, run, mut t, src.url, src.via)
         for _i in 0..3u64 {
-            let hurried = Shared.with_mutex(hub, { mut s => std.sys.Clock.now() - s.freed[src.provider] < 8 * SECOND_NS && s.freed[src.provider] > 0 })
+            let hurried = Shared.with_mutex(hub, { mut s => src.provider < s.freed.len() && std.sys.Clock.now() - s.freed[src.provider] < 8 * SECOND_NS && s.freed[src.provider] > 0 })
             if t.saved > 0 || !(ending is .Failed(_)) || !hurried || !wanted(cfg, hub, id, run) { break }
             std.sys.Clock.sleep(std.time.millis(1000))
             ending = play(cfg, hub, id, run, mut t, src.url, src.via)
