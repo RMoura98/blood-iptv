@@ -7,14 +7,17 @@ class H(http.server.BaseHTTPRequestHandler):
     def do_GET(s):
         m=re.match(r"/(\w+)/(\w+)/(\w+)/i\.m3u8",s.path)
         if m:
-            clip,kind,tag=m.groups();b=born.setdefault(s.path,time.time());n=20+int((time.time()-b)/2)
+            clip,kind,tag=m.groups();b=born.setdefault(s.path,time.time());n=(3 if 'grow' in kind else 20)+int((time.time()-b)/2)
+            pads=int((re.findall(r"pad(\d+)",kind) or [0])[0])
             first=max(0,n-24) if "slide" in kind else 0
             t=6 if "six" in kind else 2
             o=f"#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:{t}\n#EXT-X-MEDIA-SEQUENCE:{first}\n"
             if "event" in kind:o+="#EXT-X-PLAYLIST-TYPE:EVENT\n"
             if "vod" in kind:o+="#EXT-X-PLAYLIST-TYPE:VOD\n"
-            if "start" in kind:o+="#EXT-X-START:TIME-OFFSET=-6\n"
+            if "start" in kind:o+="#EXT-X-START:TIME-OFFSET=-5\n"
             if "date" in kind:o+="#EXT-X-PROGRAM-DATE-TIME:"+(datetime.now(timezone.utc)-timedelta(seconds=2*(n-first))).isoformat()+"\n"
+            long=60 if "big" in kind else 2
+            for i in range(pads):o+=f"#EXTINF:{long}.000,\n/none/{i}.ts\n"
             for i in range(first,n):o+=f"#EXTINF:2.000,\n/{clip}/{i}.ts\n"
             if "end" in kind:o+="#EXT-X-ENDLIST\n"
             d=o.encode();t="application/vnd.apple.mpegurl"
