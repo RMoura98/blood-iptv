@@ -85,9 +85,9 @@ jobs:
           ./install.ps1 -Version $env:BLOOD_VERSION
           Add-Content $env:GITHUB_PATH "$env:LOCALAPPDATA\Programs\Blood\bin"
       - run: mkdir dist; blood build blood_iptv.app.main -o "dist/Blood IPTV.exe"
-      # Before the tests, so that a build can be tried on a real computer meanwhile.
+      # Before the tests, so that a build can be tried on a real computer meanwhile. No dash in the name: releases take those with one.
       - uses: actions/upload-artifact@v4
-        with: { name: windows-app-untested, path: "dist/Blood IPTV.exe" }
+        with: { name: untested, path: "dist/Blood IPTV.exe" }
       - run: choco install ffmpeg -y --no-progress | Select-Object -Last 2; pip install pillow
       - run: python tests/formats.py "dist/Blood IPTV.exe" shots
         env: { PYTHONIOENCODING: utf-8 }
@@ -147,4 +147,5 @@ jobs:
           if gh release view "v$version" >/dev/null 2>&1; then echo "v$version is already out"; exit 0; fi
           cd files
           sha256sum blood-iptv-* Blood-IPTV-* > SHA256SUMS
-          gh release create "v$version" blood-iptv-* Blood-IPTV-* SHA256SUMS --target "$GITHUB_SHA" --title "Blood IPTV $version" --generate-notes
+          printf '%s\n\n' "Blood IPTV is free. If it's useful to you, you can [support it here](https://github.com/sponsors/RMoura98)." > ../notes.md
+          gh release create "v$version" blood-iptv-* Blood-IPTV-* SHA256SUMS --target "$GITHUB_SHA" --title "Blood IPTV $version" --notes-file ../notes.md --generate-notes

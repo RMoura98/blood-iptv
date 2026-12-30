@@ -10,6 +10,7 @@
 #include <windows.h>
 #include <commctrl.h>
 #include <mmsystem.h>
+#include <avrt.h>
 #include <shellapi.h>
 #include <dwmapi.h>
 #include <d3d11.h>
@@ -202,6 +203,7 @@ struct Show {
     HANDLE thread;
     volatile LONG stop, wide, high;     // the size wanted
     volatile LONG step;                 // microseconds from one picture to the next, as the stream says
+    volatile LONG apart;                // the same, from the pictures themselves, for streams that don't say
     volatile LONG halves, lower;        // sent as two halves, and whether the lower one comes first
     volatile LONG shown, lost, early, late;
 };
@@ -268,17 +270,24 @@ SamplerState soft : register(s0);
 cbuffer Which : register(b0) { int half_; int3 unused; };
 float4 corner(uint i : SV_VertexID) : SV_Position { return float4(i == 1 ? 3 : -1, i == 2 ? -3 : 1, 0, 1); }
 float lum(Texture2D<float4> t, int2 p) { return dot(t.Load(int3(p, 0)).rgb, float3(.3, .6, .1)); }
+// The colour without its brightness. The two halves of a picture keep colour in turns of two lines.
+float3 hue(float3 c) { uint w, h; now.GetDimensions(w, h); return c - dot(c, h < 720 ? float3(.299, .587, .114) : float3(.2126, .7152, .0722)); }
+float3 tint(Texture2D<float4> t, int2 p) { return hue(t.Load(int3(p, 0)).rgb); }
+bool stripes(float3 c, float3 u, float3 d, float least) { float3 a = c - u, b = c - d, e = u - d; return dot(a, b) > least * least && dot(e, e) * 4 < dot(a, b); }
 // Keeps only spots that look like two halves of different moments, for counting them.
 float4 torn(float4 at : SV_Position) : SV_Target {
     int2 p = int2(at.xy) * 4 + int2(1, 3);
     float a = lum(now, p - int2(0, 2)), b = lum(now, p - int2(0, 1)), c = lum(now, p), d = lum(now, p + int2(0, 1)), e = lum(now, p + int2(0, 2));
     float gap = min(abs(c - b), abs(c - d));
-    if (gap < .05 || (c - b) * (c - d) <= 0 || max(max(abs(a - c), abs(e - c)), abs(b - d)) > gap * .5) discard;
+    bool light = gap >= .05 && (c - b) * (c - d) > 0 && max(max(abs(a - c), abs(e - c)), abs(b - d)) <= gap * .5;
+    if (light) return 1;
+    // Some graphics chips smooth the brightness and leave the colour torn.
+    float3 q = tint(now, p), up = tint(now, p - int2(0, 2)), down = tint(now, p + int2(0, 2)), far = tint(now, p + int2(0, 4)) - q;
+    if (!stripes(q, up, down, .04) || dot(far, far) * 4 > dot(q - up, q - up)) discard;
     return 1;
 }
 // One half as a whole picture: its own lines, and the others too wherever nothing moved.
-float4 whole(float4 at : SV_Position) : SV_Target {
-    int2 p = int2(at.xy);
+float4 lines(int2 p) {
     float4 own = now.Load(int3(p, 0));
     if ((p.y & 1) == half_) return own;
     uint w, h; now.GetDimensions(w, h);
@@ -301,6 +310,17 @@ float4 whole(float4 at : SV_Position) : SV_Target {
         if (off < least) { least = off; best = k; }
     }
     return (now.Load(int3(p + int2(best, up), 0)) + now.Load(int3(p + int2(-best, down), 0))) * .5;
+}
+float4 whole(float4 at : SV_Position) : SV_Target {
+    int2 p = int2(at.xy);
+    float4 full = lines(p);
+    float3 own = tint(now, p);
+    if (((p.y >> 1) & 1) != half_) {
+        float3 u = tint(now, p - int2(0, 2)), d = tint(now, p + int2(0, 2));
+        float3 a = own - tint(then, p), b = u - tint(then, p - int2(0, 2)), c = d - tint(then, p + int2(0, 2));
+        if (max(dot(a, a), max(dot(b, b), dot(c, c))) > .0002 && stripes(own, u, d, .012)) own = (u + d) * .5;
+    }
+    return float4(full.rgb - hue(full.rgb) + own, 1);
 }
 cbuffer Size : register(b1) { float2 size; float2 unused2; };
 float4 fit(float4 at : SV_Position) : SV_Target { return float4(now.SampleLevel(soft, at.xy / size, 0).rgb, 1); }
@@ -423,6 +443,10 @@ static void render(ID3D11DeviceContext *c, Splitter &s, ID3D11RenderTargetView *
 static DWORD WINAPI show_pictures(void *p) {
     Show *me = (Show *)p;
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+    // Windows keeps time for threads that say they play video, also while a game or a build takes the rest.
+    DWORD task = 0;
+    HANDLE lane = AvSetMmThreadCharacteristicsW(L"Playback", &task);
+    if (lane) AvSetMmThreadPriority(lane, AVRT_PRIORITY_HIGH);
     HANDLE clock = CreateWaitableTimerExW(nullptr, nullptr, 0x2 /* high resolution */, TIMER_ALL_ACCESS);
     ID3D11DeviceContext *c = nullptr;
     gpu->GetImmediateContext(&c);
@@ -436,7 +460,8 @@ static DWORD WINAPI show_pictures(void *p) {
     LONG wide = 0, high = 0;
     Splitter split = {};
     bool can_split = start_split(split), own = false;
-    double torn_at = -1e9, judged = 0;
+    double torn_at = -1e9, judged = 0, stamped = 1e18, gone[9];
+    unsigned gones = 0;
     LONG lost_then = 0;
     while (!me->stop) {
         double t = clock_ms();
@@ -483,6 +508,17 @@ static DWORD WINAPI show_pictures(void *p) {
         }
         if (me->of->OnVideoStreamTick(&stamp) == S_OK) {
             double due = stamp / 10000.0, raw = v - due;
+            if (due > stamped && due - stamped < 200) {
+                // The middle one of the last nine, so that a lost picture doesn't count.
+                gone[gones++ % 9] = due - stamped;
+                if (gones >= 9) {
+                    double g[9];
+                    memcpy(g, gone, sizeof g);
+                    for (int i = 1; i < 9; i++) for (int k = i; k && g[k] < g[k - 1]; k--) { double x = g[k]; g[k] = g[k - 1]; g[k - 1] = x; }
+                    InterlockedExchange(&me->apart, (LONG)(g[4] * 1000));
+                }
+            }
+            stamped = due;
             // How far the stream's clock is from ours. Single readings are rough, so they are averaged.
             if (!steady || fabs(raw - off) > 120) { off = raw; steady = true; if (n && line[n - 1].due > due) n = 0; } else off += (raw - off) * .03;
             auto room = [&]() {
@@ -494,7 +530,7 @@ static DWORD WINAPI show_pictures(void *p) {
             };
             // Only these sizes are ever sent in halves, and never faster than 30 a second.
             DWORD nx = 0, ny = 0;
-            double step = me->step / 1000.0;
+            double step = (me->step ? me->step : me->apart) / 1000.0;
             own = can_split && step > 32 && SUCCEEDED(me->of->GetNativeVideoSize(&nx, &ny)) && nx > 16 && (ny == 1080 || ny == 1088 || ny == 576 || ny == 480 || ny == 486) && take(me->of, c, split, nx, ny);
             if (own) {
                 split.lock->Enter();
@@ -550,6 +586,7 @@ static DWORD WINAPI show_pictures(void *p) {
     end_split(split);
     drop(glass);
     drop(c);
+    if (lane) AvRevertMmThreadCharacteristics(lane);
     if (clock) CloseHandle(clock);
     return 0;
 }
@@ -815,6 +852,7 @@ void tv_state(TvState *out) {
     if (show) {
         InterlockedExchange(&show->lower, out->laced == 4 /* MFVideoInterlace_FieldInterleavedLowerFirst */);
         InterlockedExchange(&show->step, out->rate > 0 ? (LONG)(1e6 / out->rate) : 0);
+        if (out->rate <= 0 && show->apart > 0) out->rate = 1e6 / show->apart;
         out->laced = show->halves;
         if (out->laced) out->rate *= 2;
         if (way == 0) { out->shown = show->shown; out->missed += show->lost; }

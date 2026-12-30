@@ -37,7 +37,12 @@ for case in CASES:
     json.dump({"port":8080,"username":"x","password":"y","buffer_dir":".","providers":[{"name":"T","kind":"m3u","url":f"http://127.0.0.1:{P}/{case}/list.m3u"}]},open(home+"/settings.json","w"))
     log=f"{shots}/format-{case}.log"
     a=S.Popen([exe],env=dict(os.environ,BLOOD_IPTV_HOME=home,BLOOD_IPTV_AUTOPLAY="1"),stderr=open(log,"w"),stdout=S.DEVNULL)
-    time.sleep(14);shot(f"60-{case}")
+    time.sleep(14)
+    # A slow machine can need longer to turn one copy down and open the next.
+    for _ in range(20):
+        if case not in("spare","change") or "picture after" in open(log,encoding="utf-8",errors="replace").read():break
+        time.sleep(1)
+    shot(f"60-{case}")
     if case=="change":dead.add("/change/hevc.ts");time.sleep(20);shot("61-changed")
     ok(f"{case}: the app is running",a.poll() is None);a.kill();a.wait();out[case]=open(log,encoding="utf-8",errors="replace").read();print(out[case])
 picture=lambda c:"picture after" in out[c]
