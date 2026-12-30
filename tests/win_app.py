@@ -79,5 +79,11 @@ log3=open(shots+"/smooth.log","w");c=S.Popen([exe],env=dict(env,BLOOD_IPTV_AUTOP
 print(open(shots+"/smooth.log",encoding="utf-8",errors="replace").read())
 json.dump({"port":8080,"username":"x","password":"y","country":"PT","buffer_dir":".","providers":[{"name":"T","kind":"m3u","url":"http://127.0.0.1:19001/list.m3u"}]},open(home+"/settings.json","w"))
 log2=open(shots+"/playlist.log","w");b=S.Popen([exe],env=dict(env,BLOOD_IPTV_AUTOPLAY="1"),stderr=log2,stdout=log2);time.sleep(16);h=window(b.pid);front(h);key(0x47);time.sleep(2);shot("30-playlist-guide");b.kill()
+# A channel sent as fragmented MP4.
+ff("-i",f"{w}/a.ts",*"-t 240 -c copy -bsf:a aac_adtstoasc -f hls -hls_time 4 -hls_list_size 0 -hls_segment_type fmp4 -hls_fmp4_init_filename live_init.mp4".split(),"-hls_segment_filename",f"{w}/live_%03d.m4s",f"{w}/live.m3u8")
+boxed=S.Popen([sys.executable,w+"/fake_provider.py","19003","boxed"],stdout=S.DEVNULL,stderr=S.DEVNULL);time.sleep(2)
+json.dump({"port":8080,"username":"x","password":"y","buffer_dir":".","providers":[{"name":"T","kind":"m3u","url":"http://127.0.0.1:19003/list.m3u"}]},open(home+"/settings.json","w"))
+log4=open(shots+"/boxed.log","w");b=S.Popen([exe],env=dict(env,BLOOD_IPTV_AUTOPLAY="1"),stderr=log4,stdout=log4);time.sleep(16);shot("60-fragmented-mp4");b.kill();boxed.kill();b.wait()
+boxed=open(shots+"/boxed.log",encoding="utf-8",errors="replace").read();print(boxed)
 fake.kill();log.close();text=open(shots+"/play.log",encoding="utf-8",errors="replace").read();print(text);print(open(shots+"/setup.log").read())
-n=text.count("picture after");print("still running:",alive,"pictures:",n);sys.exit(not(alive and all(dragged) and n>=9 and "playing PT: RTP1 HD" in text))
+n=text.count("picture after");print("still running:",alive,"pictures:",n);sys.exit(not(alive and all(dragged) and n>=9 and "picture after" in boxed and "playing PT: RTP1 HD" in text))
