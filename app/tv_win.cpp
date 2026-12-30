@@ -15,6 +15,7 @@
 #include <d3d11.h>
 #include <d3d10.h>
 #include <dcomp.h>
+#include <d3dcompiler.h>
 #include <dxgi1_3.h>
 #include <mfapi.h>
 #include <mfmediaengine.h>
@@ -97,7 +98,14 @@ static EXECUTION_STATE rest(void) { return awake ? ES_CONTINUOUS | ES_SYSTEM_REQ
 
 static double scale(void) { UINT d = GetDpiForWindow(window); return d ? d / 96.0 : 1.0; }
 
+static bool unseen; // the mouse pointer is hidden
+
 static LRESULT CALLBACK smallest(HWND h, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR) {
+    if (unseen && (msg == WM_SETCURSOR || msg == WM_MOUSEMOVE)) {
+        POINT p;
+        if (GetCursorPos(&p) && p.x == mouse.x && p.y == mouse.y) { if (msg == WM_SETCURSOR) { SetCursor(nullptr); return TRUE; } }
+        else unseen = false;
+    }
     LRESULT r = DefSubclassProc(h, msg, w, l);
     if (msg == WM_GETMINMAXINFO && l) {
         MINMAXINFO *m = (MINMAXINFO *)l;
@@ -187,12 +195,14 @@ static bool make_player_parts(void) {
 // Shows the pictures. Windows' player can put them on the screen itself, but does so by a coarse
 // clock: each lands a little early or late, which looks choppy though none is skipped. So a thread of
 // our own takes each picture as it comes due and shows it at an even pace, in step with the screen.
-struct Slide { ID3D11Texture2D *sheet; double due; };
+struct Slide { ID3D11Texture2D *sheet; ID3D11RenderTargetView *v; double due; };
 struct Show {
     IMFMediaEngineEx *of;
     IDXGISwapChain1 *pane;              // none when Windows' player shows the pictures itself
     HANDLE thread;
     volatile LONG stop, wide, high;     // the size wanted
+    volatile LONG step;                 // microseconds from one picture to the next, as the stream says
+    volatile LONG halves, lower;        // sent as two halves, and whether the lower one comes first
     volatile LONG shown, lost, early, late;
 };
 static Show *show;
@@ -248,6 +258,165 @@ static void shown_one(Show *me, double at, double apart, double &before) {
     before = at;
 }
 
+// TV often sends a picture as two halves, its odd and its even lines, taken a moment apart. Shown
+// together they tear moving edges into fine lines. So each half becomes a picture of its own.
+static const char *const recipes = R"(
+Texture2D<float4> now : register(t0);
+Texture2D<float4> then : register(t1);
+SamplerState soft : register(s0);
+cbuffer Which : register(b0) { int half_; int3 unused; };
+float4 corner(uint i : SV_VertexID) : SV_Position { return float4(i == 1 ? 3 : -1, i == 2 ? -3 : 1, 0, 1); }
+float lum(Texture2D<float4> t, int2 p) { return dot(t.Load(int3(p, 0)).rgb, float3(.3, .6, .1)); }
+// Keeps only spots that look like two halves of different moments, for counting them.
+float4 torn(float4 at : SV_Position) : SV_Target {
+    int2 p = int2(at.xy) * 4 + int2(1, 3);
+    float a = lum(now, p - int2(0, 2)), b = lum(now, p - int2(0, 1)), c = lum(now, p), d = lum(now, p + int2(0, 1)), e = lum(now, p + int2(0, 2));
+    float gap = min(abs(c - b), abs(c - d));
+    if (gap < .05 || (c - b) * (c - d) <= 0 || max(max(abs(a - c), abs(e - c)), abs(b - d)) > gap * .5) discard;
+    return 1;
+}
+// One half as a whole picture: its own lines, and the others too wherever nothing moved.
+float4 whole(float4 at : SV_Position) : SV_Target {
+    int2 p = int2(at.xy);
+    float4 own = now.Load(int3(p, 0));
+    if ((p.y & 1) == half_) return own;
+    uint w, h; now.GetDimensions(w, h);
+    int up = p.y > 0 ? -1 : 1, down = p.y + 1 < (int)h ? 1 : -1;
+    float tear = 0, moved = 0;
+    for (int x = -1; x <= 1; x++) {
+        float c = lum(now, p + int2(x, 0)), u = lum(now, p + int2(x, up)), d = lum(now, p + int2(x, down));
+        if ((c - u) * (c - d) > 0) tear = max(tear, min(abs(c - u), abs(c - d)));
+        moved = max(moved, max(abs(c - lum(then, p + int2(x, 0))), max(abs(u - lum(then, p + int2(x, up))), abs(d - lum(then, p + int2(x, down))))));
+    }
+    if (tear < .015 || moved < .02) return own;
+    // Fill in along the edge that fits best.
+    int best = 0;
+    float least = 1e9;
+    for (int k = -2; k <= 2; k++) {
+        float off = abs(k) * .01;
+        for (int j = -1; j <= 1; j++) off += abs(lum(now, p + int2(k + j, up)) - lum(now, p + int2(j - k, down)));
+        if (off < least) { least = off; best = k; }
+    }
+    return (now.Load(int3(p + int2(best, up), 0)) + now.Load(int3(p + int2(-best, down), 0))) * .5;
+}
+cbuffer Size : register(b1) { float2 size; float2 unused2; };
+float4 fit(float4 at : SV_Position) : SV_Target { return float4(now.SampleLevel(soft, at.xy / size, 0).rgb, 1); }
+)";
+
+struct Sheet { ID3D11Texture2D *t; ID3D11RenderTargetView *v; ID3D11ShaderResourceView *r; };
+static void drop(Sheet &s) { drop(s.r); drop(s.v); drop(s.t); }
+static bool make(Sheet &s, UINT x, UINT y) {
+    D3D11_TEXTURE2D_DESC d = {};
+    d.Width = x; d.Height = y; d.MipLevels = d.ArraySize = 1; d.Format = DXGI_FORMAT_B8G8R8A8_UNORM; d.SampleDesc.Count = 1;
+    d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    return SUCCEEDED(gpu->CreateTexture2D(&d, nullptr, &s.t)) && SUCCEEDED(gpu->CreateRenderTargetView(s.t, nullptr, &s.v)) && SUCCEEDED(gpu->CreateShaderResourceView(s.t, nullptr, &s.r));
+}
+
+// Splits pictures into their halves on the graphics chip.
+struct Splitter {
+    ID3D11VertexShader *all;
+    ID3D11PixelShader *torn, *whole, *fit;
+    ID3D11SamplerState *soft;
+    ID3D11Buffer *which, *size;
+    ID3D11Query *count;
+    ID3D10Multithread *lock;
+    Sheet now, then, half, spots;
+    UINT wide, high;
+    bool counting, fresh;
+};
+
+static ID3DBlob *cook(const char *name, const char *kind) {
+    ID3DBlob *out = nullptr, *why = nullptr;
+    HRESULT hr = D3DCompile(recipes, strlen(recipes), nullptr, nullptr, nullptr, name, kind, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &out, &why);
+    if (FAILED(hr)) { fprintf(stderr, "video: %s: %s\n", name, why ? (const char *)why->GetBufferPointer() : "?"); fflush(stderr); }
+    drop(why);
+    return out;
+}
+
+static void end_split(Splitter &s) {
+    drop(s.all); drop(s.torn); drop(s.whole); drop(s.fit); drop(s.soft); drop(s.which); drop(s.size); drop(s.count); drop(s.lock);
+    drop(s.now); drop(s.then); drop(s.half); drop(s.spots);
+}
+
+static bool start_split(Splitter &s) {
+    ID3DBlob *a = cook("corner", "vs_4_0"), *b = cook("torn", "ps_4_0"), *c = cook("whole", "ps_4_0"), *d = cook("fit", "ps_4_0");
+    D3D11_SAMPLER_DESC sd = {};
+    sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    D3D11_BUFFER_DESC bd = {};
+    bd.ByteWidth = 16;
+    bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    D3D11_QUERY_DESC qd = { D3D11_QUERY_OCCLUSION, 0 };
+    bool good = a && b && c && d && SUCCEEDED(gpu->CreateVertexShader(a->GetBufferPointer(), a->GetBufferSize(), nullptr, &s.all)) &&
+                SUCCEEDED(gpu->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &s.torn)) &&
+                SUCCEEDED(gpu->CreatePixelShader(c->GetBufferPointer(), c->GetBufferSize(), nullptr, &s.whole)) &&
+                SUCCEEDED(gpu->CreatePixelShader(d->GetBufferPointer(), d->GetBufferSize(), nullptr, &s.fit)) && SUCCEEDED(gpu->CreateSamplerState(&sd, &s.soft)) &&
+                SUCCEEDED(gpu->CreateBuffer(&bd, nullptr, &s.which)) && SUCCEEDED(gpu->CreateBuffer(&bd, nullptr, &s.size)) && SUCCEEDED(gpu->CreateQuery(&qd, &s.count)) &&
+                SUCCEEDED(gpu->QueryInterface(__uuidof(ID3D10Multithread), (void **)&s.lock));
+    drop(a); drop(b); drop(c); drop(d);
+    return good;
+}
+
+static void draw(ID3D11DeviceContext *c, Splitter &s, ID3D11PixelShader *how, ID3D11RenderTargetView *to, UINT x, UINT y, ID3D11ShaderResourceView *from, ID3D11ShaderResourceView *before) {
+    ID3D11ShaderResourceView *in[2] = { from, before }, *none[2] = {};
+    ID3D11Buffer *facts[2] = { s.which, s.size };
+    D3D11_VIEWPORT v = { 0, 0, (float)x, (float)y, 0, 1 };
+    c->ClearState();
+    c->OMSetRenderTargets(1, &to, nullptr);
+    c->RSSetViewports(1, &v);
+    c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    c->VSSetShader(s.all, nullptr, 0);
+    c->PSSetShader(how, nullptr, 0);
+    c->PSSetShaderResources(0, 2, in);
+    c->PSSetSamplers(0, 1, &s.soft);
+    c->PSSetConstantBuffers(0, 2, facts);
+    c->Draw(3, 0);
+    c->PSSetShaderResources(0, 2, none);
+}
+
+// Takes the due picture in its own size. False when it can't.
+static bool take(IMFMediaEngineEx *of, ID3D11DeviceContext *c, Splitter &s, UINT x, UINT y) {
+    if (x != s.wide || y != s.high) {
+        drop(s.now); drop(s.then); drop(s.half); drop(s.spots);
+        s.wide = s.high = 0;
+        if (!make(s.now, x, y) || !make(s.then, x, y) || !make(s.half, x, y) || !make(s.spots, x / 4, y / 4)) return false;
+        s.wide = x; s.high = y; s.fresh = true;
+    }
+    Sheet old = s.then;
+    s.then = s.now;
+    s.now = old;
+    RECT all = { 0, 0, (LONG)x, (LONG)y };
+    MFARGB none = { 0, 0, 0, 255 };
+    if (FAILED(of->TransferVideoFrame(s.now.t, nullptr, &all, &none))) return false;
+    if (s.fresh) { c->CopyResource(s.then.t, s.now.t); s.fresh = false; }
+    return true;
+}
+
+// Counts torn spots, a few pictures behind so that nothing has to wait. -1 while it isn't known.
+static double tears(ID3D11DeviceContext *c, Splitter &s) {
+    double part = -1;
+    if (s.counting) {
+        UINT64 n = 0;
+        if (c->GetData(s.count, &n, sizeof n, D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) return part;
+        part = (double)n / ((s.wide / 4) * (s.high / 4));
+    }
+    c->Begin(s.count);
+    draw(c, s, s.torn, s.spots.v, s.wide / 4, s.high / 4, s.now.r, s.then.r);
+    c->End(s.count);
+    s.counting = true;
+    return part;
+}
+
+// Draws the picture, or one half of it (0 upper, 1 lower), at the size it is shown.
+static void render(ID3D11DeviceContext *c, Splitter &s, ID3D11RenderTargetView *to, LONG x, LONG y, int half) {
+    int which[4] = { half, 0, 0, 0 };
+    float size[4] = { (float)x, (float)y, 0, 0 };
+    c->UpdateSubresource(s.which, 0, nullptr, which, 0, 0);
+    c->UpdateSubresource(s.size, 0, nullptr, size, 0, 0);
+    if (half >= 0) draw(c, s, s.whole, s.half.v, s.wide, s.high, s.now.r, s.then.r);
+    draw(c, s, s.fit, to, x, y, half >= 0 ? s.half.r : s.now.r, nullptr);
+}
+
 static DWORD WINAPI show_pictures(void *p) {
     Show *me = (Show *)p;
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
@@ -256,12 +425,15 @@ static DWORD WINAPI show_pictures(void *p) {
     gpu->GetImmediateContext(&c);
     IDXGIOutput *glass = nullptr;
     HMONITOR on = nullptr;
-    const int ROOM = 4;
+    const int ROOM = 6;
     Slide line[ROOM] = {}; // pictures waiting for their turn, oldest first
     int n = 0;
     double off = 0, beat = 1000.0 / 60, before = 0, last = 0, looked = 0, was = 0;
     bool steady = false, any = false;
     LONG wide = 0, high = 0;
+    Splitter split = {};
+    bool can_split = start_split(split), own = false;
+    double torn_at = -1e9;
     while (!me->stop) {
         double t = clock_ms();
         if (t - looked > 1000) {
@@ -277,14 +449,14 @@ static DWORD WINAPI show_pictures(void *p) {
         bool fresh = false;
         if (me->wide > 0 && me->high > 0 && (me->wide != wide || me->high != high)) {
             LONG x = me->wide, y = me->high;
-            for (Slide &s : line) drop(s.sheet);
+            for (Slide &s : line) { drop(s.v); drop(s.sheet); }
             n = 0;
             if (FAILED(me->pane->ResizeBuffers(0, x, y, DXGI_FORMAT_UNKNOWN, 0))) continue;
             D3D11_TEXTURE2D_DESC d = {};
             d.Width = x; d.Height = y; d.MipLevels = d.ArraySize = 1; d.Format = DXGI_FORMAT_B8G8R8A8_UNORM; d.SampleDesc.Count = 1;
             d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
             bool good = true;
-            for (Slide &s : line) good = good && SUCCEEDED(gpu->CreateTexture2D(&d, nullptr, &s.sheet));
+            for (Slide &s : line) good = good && SUCCEEDED(gpu->CreateTexture2D(&d, nullptr, &s.sheet)) && SUCCEEDED(gpu->CreateRenderTargetView(s.sheet, nullptr, &s.v));
             if (!good) continue;
             wide = x; high = y;
             fresh = any;
@@ -296,7 +468,10 @@ static DWORD WINAPI show_pictures(void *p) {
         if (fresh) {
             // The window changed size: draw the same picture again, also while paused.
             ID3D11Texture2D *back = nullptr;
-            if (SUCCEEDED(me->of->TransferVideoFrame(line[0].sheet, nullptr, &all, &none)) && SUCCEEDED(me->pane->GetBuffer(0, __uuidof(ID3D11Texture2D), (void **)&back))) {
+            bool drawn = own;
+            if (own) { split.lock->Enter(); render(c, split, line[0].v, wide, high, me->halves ? 0 : -1); split.lock->Leave(); }
+            else drawn = SUCCEEDED(me->of->TransferVideoFrame(line[0].sheet, nullptr, &all, &none));
+            if (drawn && SUCCEEDED(me->pane->GetBuffer(0, __uuidof(ID3D11Texture2D), (void **)&back))) {
                 c->CopyResource(back, line[0].sheet);
                 back->Release();
                 me->pane->Present(0, 0);
@@ -306,8 +481,38 @@ static DWORD WINAPI show_pictures(void *p) {
             double due = stamp / 10000.0, raw = v - due;
             // How far the stream's clock is from ours. Single readings are rough, so they are averaged.
             if (!steady || fabs(raw - off) > 120) { off = raw; steady = true; if (n && line[n - 1].due > due) n = 0; } else off += (raw - off) * .03;
-            if (n == ROOM) { Slide s = line[0]; for (int i = 1; i < ROOM; i++) line[i - 1] = line[i]; line[--n] = s; InterlockedIncrement(&me->lost); }
-            if (SUCCEEDED(me->of->TransferVideoFrame(line[n].sheet, nullptr, &all, &none))) line[n++].due = due;
+            auto room = [&]() {
+                if (n < ROOM) return;
+                Slide s = line[0];
+                for (int i = 1; i < ROOM; i++) line[i - 1] = line[i];
+                line[--n] = s;
+                InterlockedIncrement(&me->lost);
+            };
+            // Only these sizes are ever sent in halves, and never faster than 30 a second.
+            DWORD nx = 0, ny = 0;
+            double step = me->step / 1000.0;
+            own = can_split && step > 32 && SUCCEEDED(me->of->GetNativeVideoSize(&nx, &ny)) && nx > 16 && (ny == 1080 || ny == 1088 || ny == 576 || ny == 480 || ny == 486) && take(me->of, c, split, nx, ny);
+            if (own) {
+                split.lock->Enter();
+                double part = tears(c, split);
+                if (part > .001) torn_at = v;
+                // A still scene has no torn edges, so remember for a while.
+                bool halves = v - torn_at < 10000;
+                InterlockedExchange(&me->halves, halves);
+                room();
+                render(c, split, line[n].v, wide, high, halves ? (me->lower ? 1 : 0) : -1);
+                line[n++].due = due;
+                if (halves) {
+                    room();
+                    render(c, split, line[n].v, wide, high, me->lower ? 0 : 1);
+                    line[n++].due = due + step / 2;
+                }
+                split.lock->Leave();
+            } else {
+                InterlockedExchange(&me->halves, 0);
+                room();
+                if (SUCCEEDED(me->of->TransferVideoFrame(line[n].sheet, nullptr, &all, &none))) line[n++].due = due;
+            }
         }
         // One and a half beats later than the player says leaves room for its rough clock.
         int k = 0;
@@ -331,7 +536,8 @@ static DWORD WINAPI show_pictures(void *p) {
         for (int r = 0; r < k; r++) { Slide f = line[0]; for (int i = 1; i < ROOM; i++) line[i - 1] = line[i]; line[ROOM - 1] = f; }
         n -= k;
     }
-    for (Slide &s : line) drop(s.sheet);
+    for (Slide &s : line) { drop(s.v); drop(s.sheet); }
+    end_split(split);
     drop(glass);
     drop(c);
     if (clock) CloseHandle(clock);
@@ -537,6 +743,10 @@ void tv_open(const uint8_t *url, size_t n) {
 void tv_close(void) { if (window) stop(); }
 void tv_breathe(void) {} // Blood's own loop already delivers the window's messages.
 void tv_play(int32_t on) { if (engine) { if (on) engine->Play(); else engine->Pause(); } }
+void tv_pointer(int32_t on) {
+    if (on) { unseen = false; return; }
+    if (!unseen && GetForegroundWindow() == window) { unseen = true; SetCursor(nullptr); }
+}
 void tv_mute(int32_t on) { muted = on != 0; if (engine) engine->SetMuted(muted); }
 
 void tv_awake(int32_t on) {
@@ -587,11 +797,15 @@ void tv_state(TvState *out) {
         if (SUCCEEDED(engine_ex->GetNumberOfStreams(&streams))) for (DWORD i = 0; i < streams; i++) {
             if (SUCCEEDED(engine_ex->GetStreamAttribute(i, MF_MT_FRAME_RATE, &n)) && n.vt == VT_UI8 && n.uhVal.LowPart) out->rate = (double)n.uhVal.HighPart / n.uhVal.LowPart;
             PropVariantClear(&n);
-            if (SUCCEEDED(engine_ex->GetStreamAttribute(i, MF_MT_INTERLACE_MODE, &n)) && n.vt == VT_UI4) out->laced = n.ulVal > MFVideoInterlace_Progressive;
+            if (SUCCEEDED(engine_ex->GetStreamAttribute(i, MF_MT_INTERLACE_MODE, &n)) && n.vt == VT_UI4) out->laced = (int32_t)n.ulVal;
             PropVariantClear(&n);
         }
     }
     if (show) {
+        InterlockedExchange(&show->lower, out->laced == 4 /* MFVideoInterlace_FieldInterleavedLowerFirst */);
+        InterlockedExchange(&show->step, out->rate > 0 ? (LONG)(1e6 / out->rate) : 0);
+        out->laced = show->halves;
+        if (out->laced) out->rate *= 2;
         if (way == 0) { out->shown = show->shown; out->missed += show->lost; }
         out->early = show->early;
         out->late = show->late;
