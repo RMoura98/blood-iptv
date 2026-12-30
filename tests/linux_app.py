@@ -20,8 +20,9 @@ def start(log,**more):return S.Popen([exe],env=dict(env,**more),stderr=S.STDOUT,
 def said(log):return open(f"{shots}/{log}.log",errors="replace").read()
 def x(*a):return S.run(["xdotool",*map(str,a)],stdout=S.PIPE,text=True).stdout.strip()
 def window():
+    # By process: the title changes with what is on.
     for _ in range(60):
-        h=x("search","--name","^Blood IPTV$")
+        h=x("search","--onlyvisible","--pid",a.pid)
         if h:
             h=h.split()[0];x("windowsize",h,1000,650);x("windowmove",h,0,0);x("windowfocus",h);return h
         time.sleep(.2)
@@ -66,7 +67,8 @@ key("l");time.sleep(1);check("moves after LIVE",moving())
 key("g");time.sleep(1);shot("20-guide");n=said("play").count("RTP 1: picture");click(150,133);check("a programme from its start",shown("RTP 1",n+1));time.sleep(2);shot("21-from-start");check("it moves",moving())
 key("Right");time.sleep(1.5);check("moves after a skip",moving())
 key("g");time.sleep(.5);click(75,26);time.sleep(2);click(120,150);check("an MKV film",shown("The MKV"));time.sleep(1);shot("23-film");check("it moves",moving())
-click(650,614);time.sleep(2);shot("24-film-skipped");check("moves after a skip",moving());key("space");time.sleep(.7);check("pause",not moving());key("space")
+# A skip past what has arrived opens a new connection, which the provider first refuses for a moment.
+click(650,614);time.sleep(1);check("moves after a skip",until(moving,8));shot("24-film-skipped");key("space");time.sleep(.7);check("pause",not moving());key("space")
 click(145,26);time.sleep(1.5);click(120,150);time.sleep(1.5);shot("25-episodes");click(120,190);check("an MP4 episode",shown("A Series · S1 E2 · Second"))
 click(75,26);time.sleep(1);click(120,230);check("a film with Dolby sound",shown("Dolby"))
 click(25,26);time.sleep(1);n=said("play").count("SIC: picture");click(120,202);check("live TV again",shown("SIC",n+1))
