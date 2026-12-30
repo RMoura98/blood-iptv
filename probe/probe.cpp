@@ -7,6 +7,30 @@ static TvState spin(double secs) {
     do { while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageW(&m); } tv_state(&s); Sleep(50); } while (clock_ms() < until);
     return s;
 }
+// Runs the splitter on a made-up torn picture: a white bar that moves 8 to the right between halves.
+static void self_test() {
+    Splitter s = {};
+    ID3D11DeviceContext *c; gpu->GetImmediateContext(&c);
+    printf("shaders %d\n", start_split(s));
+    const UINT W = 256, H = 128;
+    make(s.now, W, H); make(s.then, W, H); make(s.half, W, H); make(s.spots, W / 4, H / 4); s.wide = W; s.high = H;
+    static uint32_t a[W * H], b[W * H];
+    for (UINT y = 0; y < H; y++) for (UINT x = 0; x < W; x++) { UINT at = y & 1 ? 108 : 100; a[y * W + x] = x >= at && x < at + 40 ? 0xffffffff : 0xff000000; at -= 16; b[y * W + x] = x >= at && x < at + 40 ? 0xffffffff : 0xff000000; }
+    c->UpdateSubresource(s.now.t, 0, nullptr, a, W * 4, 0); c->UpdateSubresource(s.then.t, 0, nullptr, b, W * 4, 0);
+    tears(c, s); c->Flush(); Sleep(200); printf("part %.4f\n", tears(c, s));
+    D3D11_TEXTURE2D_DESC d; s.half.t->GetDesc(&d); d.Usage = D3D11_USAGE_STAGING; d.BindFlags = 0; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ID3D11Texture2D *r; gpu->CreateTexture2D(&d, nullptr, &r);
+    for (int h = 0; h < 2; h++) {
+        Sheet out = {}; make(out, W, H);
+        render(c, s, out.v, W, H, h);
+        c->CopyResource(r, out.t);
+        D3D11_MAPPED_SUBRESOURCE m; c->Map(r, 0, D3D11_MAP_READ, 0, &m);
+        printf("half %d:", h);
+        for (UINT y = 60; y < 64; y++) { const uint8_t *q = (const uint8_t *)m.pData + y * m.RowPitch; int first = -1, last = -1; for (UINT x = 0; x < W; x++) if (q[x * 4] > 128) { if (first < 0) first = x; last = x; } printf(" %d-%d", first, last); }
+        printf("\n"); c->Unmap(r, 0);
+    }
+    fflush(stdout);
+}
 int wmain(int n, wchar_t **a) {
     if (n < 2) { printf("smooth-test.exe <file or address> [seconds]\n"); return 1; }
     char url[4096]; WideCharToMultiByte(CP_UTF8, 0, a[1], -1, url, sizeof url, nullptr, nullptr);
@@ -16,6 +40,7 @@ int wmain(int n, wchar_t **a) {
     CreateWindowExW(0, L"p", L"Smooth test", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 60, 60, 1300, 800, nullptr, nullptr, c.hInstance, nullptr);
     spin(.5); tv_attach(); if (broken) { printf("no player\n"); return 1; }
     tv_inset(20, 20, 20, 20, 12, 0);
+    self_test();
     DEVMODEW d = {}; d.dmSize = sizeof d; EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &d);
     printf("screen %lux%lu at %lu Hz\n", d.dmPelsWidth, d.dmPelsHeight, d.dmDisplayFrequency);
     const char *names[] = { "our own pace", "Windows' player", "Windows' player, finer clock" };

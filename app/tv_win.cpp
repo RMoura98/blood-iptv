@@ -500,6 +500,7 @@ static DWORD WINAPI show_pictures(void *p) {
                 split.lock->Enter();
                 double part = tears(c, split);
                 if (part > .0004) torn_at = v;
+                if (patient) { static int k; if (k++ % 10 == 0) { printf("   part %.5f due %.1f raw-off %.1f\n", part, due, raw - off); fflush(stdout); } }
                 // A computer too slow for this shows whole pictures instead.
                 if (v - judged > 3000) {
                     if (judged && !patient && me->halves && me->lost - lost_then > 15) { can_split = false; fprintf(stderr, "video: too slow to split pictures\n"); fflush(stderr); }
