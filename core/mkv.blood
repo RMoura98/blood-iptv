@@ -337,7 +337,7 @@ priv fn take(bits: u64, from: u64, n: u64) -> u64 { bits >> (48 - from - n) & ((
 priv fn Track.order(t: Track) -> u64 { if t.main { 0 } else { 1 } }
 
 /// Samples in one frame of sound.
-fn Track.samples(t: Track) -> u64 {
+priv fn Track.samples(t: Track) -> u64 {
     match t.codec {
         "A_AC3" => 1536
         "A_EAC3" => (if t.setup.len() == 6 { t.setup[5].to_u64() } else { 6 }) * 256
@@ -346,14 +346,16 @@ fn Track.samples(t: Track) -> u64 {
     }
 }
 
-pub fn Reel.playlist(m: Reel, track: u64) -> str {
+/// `root` is where the pieces are. Windows looks for relative names beside the address it first
+/// asked for, not the one it was sent on to, so they are spelled out.
+pub fn Reel.playlist(m: Reel, track: u64, root: str) -> str {
     let longest: u64 = 1
     for p in m.parts { longest = std.num.max(longest, (p.long_ns + SECOND_NS - 1) / SECOND_NS) }
-    let out = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:$longest\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-MAP:URI=\"init.mp4?a=$track\"\n"
+    let out = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:$longest\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-MAP:URI=\"${root}init.mp4?a=$track\"\n"
     for i in 0..m.parts.len() {
         let ms = m.parts[i].long_ns / 1_000_000
         let part = "${1000 + ms % 1000}"
-        out.push("#EXTINF:${ms / 1000}.${part[1..4]},\n$i.m4s?a=$track\n")
+        out.push("#EXTINF:${ms / 1000}.${part[1..4]},\n$root$i.m4s?a=$track\n")
     }
     out.push("#EXT-X-ENDLIST\n")
     out

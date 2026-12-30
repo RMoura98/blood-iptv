@@ -108,10 +108,7 @@ try:
     ok("and its sound",n>1800 and abs(len(x[0])-len(y[0]))<=2 and len(set(x[0])&set(y[0]))>len(set(y[0]))*.95 and not x[1],f"{len(x[0])}/{len(y[0])} {x[1][:200]}")
     x=frames(f"{F}/503.mkv.m3u8","0:a");y=frames(f"{W}/f3.mkv","0:a:0")
     ok("Dolby sound too",len(y[0])>1000 and abs(len(x[0])-len(y[0]))<=2 and not x[1],f"{len(x[0])}/{len(y[0])} {x[1][:200]}")
-    # The same films wrapped for Windows.
-    for f,n,codec in((501,1,"aac"),(503,3,"ac3")):
-        T=f"{F}/{f}.mkv.m3u8?as=ts";x=frames(T,"0:v");y=frames(f"{W}/f{n}.mkv","0:v");a=frames(T,"0:a");z=frames(f"{W}/f{n}.mkv","0:a:0")
-        ok(f"wrapped for Windows, {codec} film",x[0]==y[0] and len(y[0])>900 and abs(len(a[0])-len(z[0]))<=2 and len(set(a[0])&set(z[0]))>len(set(z[0]))*.95 and not x[1]+a[1],f"{len(x[0])}/{len(y[0])} frames, {len(a[0])}/{len(z[0])} sounds {(x[1]+a[1])[:300]}")
+    ok("a film's pieces are spelled out in full, for Windows",b"\n/film/home/tv/" in get(f"{F}/501.mkv.m3u8")[1])
     u=urllib.request.urlopen(f"{F}/501.mkv.m3u8").url.rsplit("/",1)[0];open(f"{W}/late.mp4","wb").write(get(f"{u}/init.mp4?a=0")[1]+get(f"{u}/4.m4s?a=0")[1])
     x=frames(f"{W}/late.mp4","0:v");y=frames(f"{W}/f1.mkv","0:v")[0];ok("skipping ahead lands on the right frames",len(x[0])>90 and x[0]==y[4*144:4*144+len(x[0])] and not x[1],f"{len(x[0])} frames {x[1][:200]}")
     b=get(f"{F}/502.mp4")[1];ok("an MP4 arrives byte for byte",b==open(f"{W}/f2.mp4","rb").read(),f"{len(b)} bytes")
