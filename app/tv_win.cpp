@@ -203,6 +203,7 @@ struct Show {
     HANDLE thread;
     volatile LONG stop, wide, high;     // the size wanted
     volatile LONG step;                 // microseconds from one picture to the next, as the stream says
+    volatile LONG apart;                // the same, from the pictures themselves, for streams that don't say
     volatile LONG halves, lower;        // sent as two halves, and whether the lower one comes first
     volatile LONG shown, lost, early, late;
 };
@@ -458,7 +459,8 @@ static DWORD WINAPI show_pictures(void *p) {
     LONG wide = 0, high = 0;
     Splitter split = {};
     bool can_split = start_split(split), own = false;
-    double torn_at = -1e9, judged = 0;
+    double torn_at = -1e9, judged = 0, stamped = 1e18, gone[9];
+    unsigned gones = 0;
     LONG lost_then = 0;
     while (!me->stop) {
         double t = clock_ms();
@@ -505,6 +507,17 @@ static DWORD WINAPI show_pictures(void *p) {
         }
         if (me->of->OnVideoStreamTick(&stamp) == S_OK) {
             double due = stamp / 10000.0, raw = v - due;
+            if (due > stamped && due - stamped < 200) {
+                // The middle one of the last nine, so that a lost picture doesn't count.
+                gone[gones++ % 9] = due - stamped;
+                if (gones >= 9) {
+                    double g[9];
+                    memcpy(g, gone, sizeof g);
+                    for (int i = 1; i < 9; i++) for (int k = i; k && g[k] < g[k - 1]; k--) { double x = g[k]; g[k] = g[k - 1]; g[k - 1] = x; }
+                    InterlockedExchange(&me->apart, (LONG)(g[4] * 1000));
+                }
+            }
+            stamped = due;
             // How far the stream's clock is from ours. Single readings are rough, so they are averaged.
             if (!steady || fabs(raw - off) > 120) { off = raw; steady = true; if (n && line[n - 1].due > due) n = 0; } else off += (raw - off) * .03;
             auto room = [&]() {
@@ -516,7 +529,7 @@ static DWORD WINAPI show_pictures(void *p) {
             };
             // Only these sizes are ever sent in halves, and never faster than 30 a second.
             DWORD nx = 0, ny = 0;
-            double step = me->step / 1000.0;
+            double step = (me->step ? me->step : me->apart) / 1000.0;
             own = can_split && step > 32 && SUCCEEDED(me->of->GetNativeVideoSize(&nx, &ny)) && nx > 16 && (ny == 1080 || ny == 1088 || ny == 576 || ny == 480 || ny == 486) && take(me->of, c, split, nx, ny);
             if (own) {
                 split.lock->Enter();
@@ -838,6 +851,7 @@ void tv_state(TvState *out) {
     if (show) {
         InterlockedExchange(&show->lower, out->laced == 4 /* MFVideoInterlace_FieldInterleavedLowerFirst */);
         InterlockedExchange(&show->step, out->rate > 0 ? (LONG)(1e6 / out->rate) : 0);
+        if (out->rate <= 0 && show->apart > 0) out->rate = 1e6 / show->apart;
         out->laced = show->halves;
         if (out->laced) out->rate *= 2;
         if (way == 0) { out->shown = show->shown; out->missed += show->lost; }
