@@ -2,7 +2,9 @@ name: build
 on:
   push:
     branches: [main, app, guide]
+    paths-ignore: ["site/**", ".github/workflows/site*.yml"]
   pull_request:
+    paths-ignore: ["site/**", ".github/workflows/site*.yml"]
   workflow_dispatch:
 permissions:
   contents: read

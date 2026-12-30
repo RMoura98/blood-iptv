@@ -26,7 +26,7 @@
 
 | | |
 | --- | --- |
-| ![The guide of one channel, next to the picture](docs/assets/guide.png) **The guide**, with programmes you can record or watch from the start | ![The gear menu with Auto, Full HD, HD and SD](docs/assets/quality.png) **One row per channel.** The quality is in the gear menu |
+| ![The guide of one channel, next to the picture](docs/assets/guide.png) **The guide**, with programmes you can record or watch from the start | ![The gear menu with Auto, 4K, Full HD and HD](docs/assets/quality.png) **One row per channel.** The quality is in the gear menu |
 | ![A film playing, with the list of films](docs/assets/film.png) **Movies and series**, which pick up where you left off | ![Settings: providers, quality, rewind length and updates](docs/assets/settings.png) **Settings**, with several providers and how far back you can go |
 
 ## Quickstart
