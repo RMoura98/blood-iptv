@@ -199,16 +199,6 @@ priv fn unavailable(fd: std.os.Fd) needs { Outside } {
 
 priv fn hls(cfg: Config, hub: Shared<Mutex<State>>, starts: std.sync.Channel<(u64, u64)>, fd: std.os.Fd, peer: u32, id: u64) needs { Outside } {
     let run = open_channel(hub, starts, id, peer) ?? { unavailable(fd); return }
-    // One lone piece isn't enough for a player to start on, so the first answer waits for two.
-    let began = std.sys.Clock.now()
-    while std.sys.Clock.now() - began < 4 * SECOND_NS {
-        let enough = Shared.with_mutex(hub, { mut s =>
-            let i = s.running(id, run) ?? return true
-            s.lives[i].segments.len() >= 2
-        })
-        if enough { break }
-        std.sys.Clock.sleep(std.time.millis(50))
-    }
     let prefix = "/live/${cfg.username}/${cfg.password}/$id"
     let text = Shared.with_mutex(hub, { mut s =>
         if s.running(id, run) is .Some(i) { playlist(s.lives[i], prefix) } else { "" }
