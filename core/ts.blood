@@ -4,6 +4,8 @@ namespace blood_iptv
 
 pub const PACKET: u64 = 188
 priv const NO_PID: u64 = 0x1fff
+/// Bytes in one piece at most. Ten seconds at 50 Mbit/s.
+priv const LONGEST_PIECE: u64 = 64_000_000
 priv const CLOCK_HZ: u64 = 90_000
 /// PCR and PTS values are 33 bits and wrap about every 26.5 hours.
 priv const CLOCK_WRAP: u64 = 8_589_934_592
@@ -234,6 +236,12 @@ priv fn take_packet(mut c: Cutter, p: [u8], mut out: Vec<Piece>) {
         }
     }
     if clock is .Some(now) { tick(mut c, now) }
+    // A stream without keyframes would otherwise grow in memory for ever.
+    if c.piece.len() > LONGEST_PIECE {
+        if c.finish() is .Some(done) { out.push(done) }
+        c.piece.push_bytes(c.pat.view_of())
+        c.piece.push_bytes(c.pmt.view_of())
+    }
     if c.started {
         let from = c.piece.len()
         c.piece.push_bytes(p)

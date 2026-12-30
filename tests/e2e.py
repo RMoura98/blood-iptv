@@ -68,6 +68,9 @@ try:
     ok("a backup address takes over",rtp>0 and "Expired" not in open(f"{W}/log").read() and "expired" in open(f"{W}/log").read(),"and an expired account is named")
     ok("wrong password is refused",get(f"{B}/live/home/no/{rtp}.ts")[0]==403 and get(f"{B}/get.php?username=home&password=x")[0]==403 and get(f"{B}/live/x/y/{rtp}/1/0.ts")[0]==403)
     ok("odd paths are refused",all(get(B+p)[0]==404 for p in("/live/home/tv/abc.ts","/live/home/tv/1/1/..%2f..%2fc.json","/live/home/tv/../../c.json","/live/home/tv/1/1/c.json")))
+    def odd(b):
+        with socket.create_connection(("127.0.0.1",PB)) as c:c.settimeout(5);c.sendall(b);return c.recv(99)
+    ok("odd bytes in a request do no harm",all(b" 200 " in odd(b"GET / HTTP/1.1\r\n"+h+b"\r\n\r\n") for h in(b"User-Agent: Jos\xc3\xa9",b"abcd\xc3\xa9: 1",b"\xff\xfe\xff\xfe\xff\xfe")) and by.poll() is None)
     ok("unknown channel is 503",get(f"{B}/live/home/tv/5.ts")[0]==503)
     t=time.time();s,b=get(f"{B}/live/home/tv/{rtp}.m3u8");ok("a channel opens quickly",s==200 and b"#EXTINF" in b,f"{time.time()-t:.1f}s")
     c=Client(f"/live/home/tv/{rtp}.ts");time.sleep(9)

@@ -278,3 +278,34 @@ test "raised letters are read as plain ones" {
     assert label("Sport TV 2 ᴸᴼᵂ", "", "PT").key != plain.key && label("Não ᴴᴰ", "", "PT").title == "Não"
     assert label("⚡ Sport Tv 👶🏽", "", "PT").title == "Sport Tv" && label("Кино 日本", "", "").title == "Кино 日本"
 }
+
+test "odd requests and dates are refused, not fatal" {
+    let head = plain_ascii([0x47, 0x45, 0x54, 0x20, 0x2f, 0xc3, 0xa9, 0x20, 0x48, 0x0d, 0x0a, 0x61, 0x62, 0x63, 0x64, 0xc3, 0xa9, 0x3a, 0x31, 0xff])
+    assert head == "GET /?? H\r\nabcd??:1?"
+    assert (if parse_ask(head) is .Some(a) { a.path } else { "" }) == "/"
+    assert parse_range("bytes=0-18446744073709551615", 100) == (0, 100) && parse_range("bytes=10-19", 100) == (10, 20)
+    assert clock_text_seconds("2026-12-3é 20:00:00") is .None && clock_text_seconds("2026-12-30 20:00:00") is .Some(_)
+    assert xmltv_seconds("202612302000 +é1é") is .None && xmltv_seconds("202612302000 +0100") is .Some(_)
+}
+
+test "a device that keeps guessing has to wait" {
+    let s = State.new(Config { username: "a", password: "b", providers: [] }, Catalog.empty())
+    let minute = 60 * SECOND_NS
+    let far: u32 = 0xc0a8_0105
+    for _i in 0..GUESSES - 1 { assert s.knock(far, false, minute) is .None }
+    assert s.knock(far, true, minute) is .None
+    assert s.knock(far, false, minute) == Option<bool>.Some(true)
+    // Now the right password doesn't help either, but other devices carry on.
+    assert s.knock(far, true, minute) == Option<bool>.Some(false) && s.knock(far + 1, true, minute) is .None
+    assert s.knock(far, true, minute * 2) is .None
+    for _i in 0..GUESSES * 2 { assert s.knock(0x7f00_0001, false, minute) is .None }
+}
+
+test "a guide that never closes a programme doesn't fill the memory" {
+    let r = GuideReader.new(["a"], 0, LATEST)
+    r.feed(std.bytes.of_str("<programme channel=\"a\">"))
+    let junk: Vec<u8> = Vec.filled(1024 * 1024, 32)
+    for _i in 0..12u64 { r.feed(junk) }
+    r.drain()
+    assert r.rest.len() <= 5 * 1024 * 1024
+}

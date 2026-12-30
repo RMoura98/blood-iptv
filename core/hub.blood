@@ -71,12 +71,42 @@ pub struct State {
     pub takes_due: bool
     /// The time in Unix seconds, for telling which recordings are running.
     pub wall_s: i64
+    /// Devices that got the login wrong lately.
+    guesses: Vec<Guess>
 }
+
+/// Wrong logins from one device since `since_ns`.
+priv struct Guess { peer: u32, count: u64, since_ns: u64 }
+
+/// Wrong logins a device may send in a minute.
+pub const GUESSES: u64 = 20
+
+/// Notes a login. `None` lets it through to be checked; `Some` turns the device away whatever it
+/// sent, and says whether that has just begun. This computer itself is never turned away: a proxy
+/// on it would otherwise shut out everyone at once.
+pub fn State.knock(mut s: State, peer: u32, right: bool, now: u64) -> Option<bool> {
+    if is_this_computer(peer) { return .None }
+    s.guesses.retain({ g => now - std.num.min(g.since_ns, now) < 60 * SECOND_NS })
+    if s.guesses.find_index({ g => g.peer == peer }) is .Some(i) {
+        if s.guesses[i].count >= GUESSES { return .Some(false) }
+        if right { return .None }
+        s.guesses[i].count += 1
+        return if s.guesses[i].count >= GUESSES { .Some(true) } else { .None }
+    }
+    if !right {
+        if s.guesses.len() >= 1024 { let _ = try s.guesses.remove(0) }
+        s.guesses.push(Guess { peer, count: 1, since_ns: now })
+    }
+    .None
+}
+
+/// Whether an address starts with 127.
+pub fn is_this_computer(peer: u32) -> bool { peer >> 24 == 127 }
 
 
 pub fn State.new(cfg: Config, move catalog: Catalog) -> State {
     let providers = cfg.providers.len()
-    State { cfg: cfg.clone(), catalog, lives: [], busy: Vec.filled(providers, 0), freed: Vec.filled(providers, 0), next_run: 1, bytes: 0, guide: Guide.empty(), edition: 1, replays: [], films: [], takes: [], takes_due: false, wall_s: 0 }
+    State { cfg: cfg.clone(), catalog, lives: [], busy: Vec.filled(providers, 0), freed: Vec.filled(providers, 0), next_run: 1, bytes: 0, guide: Guide.empty(), edition: 1, replays: [], films: [], takes: [], takes_due: false, wall_s: 0, guesses: [] }
 }
 
 /// Moves to other providers. Whatever was playing stops.

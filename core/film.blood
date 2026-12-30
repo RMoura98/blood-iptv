@@ -8,6 +8,8 @@ priv const AHEAD: u64 = 300 * 1024 * 1024
 priv const NEAR: u64 = 6 * 1024 * 1024
 /// Windows asks for several pieces at once. Those up to this far on wait their turn.
 priv const QUEUE: u64 = 64 * 1024 * 1024
+/// No film is larger than this. Bigger numbers are mistakes, or meant to do harm.
+pub const LARGEST: u64 = 1 << 50
 
 pub struct Film {
     pub id: u64
@@ -31,13 +33,17 @@ pub struct Film {
     pub seen_ns: u64
     taken: bool
     pub trouble: str
+    /// The download can't go on.
+    spoiled: bool
     /// How an MKV film divides into pieces, once read.
     pub reel: Option<Reel>
 }
 
 pub fn Film.new(id: u64, url: str, provider: u64) -> Film {
-    Film { id, url: url.clone(), provider, size: 0, have: [], want: 0, want_ns: 0, fed_ns: 0, whole: false, begun: 0, stop: false, peer: 0, seen_ns: 0, taken: false, trouble: "", reel: .None }
+    Film { id, url: url.clone(), provider, size: 0, have: [], want: 0, want_ns: 0, fed_ns: 0, whole: false, begun: 0, stop: false, peer: 0, seen_ns: 0, taken: false, trouble: "", spoiled: false, reel: .None }
 }
+
+priv fn Film.spoil(mut f: Film, why: str) { f.trouble = why.clone(); f.spoiled = true }
 
 /// The first byte at or after `at` that isn't here yet.
 pub fn Film.gap(f: Film, at: u64) -> u64 {
@@ -156,14 +162,29 @@ priv fn fetch(cfg: Config, hub: Shared<Mutex<State>>, f: Film) needs { Outside }
         let ending = pull_from(f.url, Via {}, start, { from, size =>
             Shared.with_mutex(hub, { mut s =>
                 let i = s.film(f.id) ?? return ()
+                // It can only begin where it was asked to, or at the start of the file.
+                if (from != start && from != 0) || size > LARGEST { s.films[i].spoil("The provider's answer made no sense."); return () }
                 s.films[i].begun = from
                 if size > 0 { s.films[i].size = size }
                 if from != start { s.films[i].whole = true }
             })
         }) { bytes =>
-            let at = done + Shared.with_mutex(hub, { mut s => let i = s.film(f.id) ?? return 0; s.films[i].begun })
-            if !((try std.sys.Fs.write_at(fd, at, bytes)) is .Ok(_)) { return false }
+            let now: Option<(u64, u64)> = Shared.with_mutex(hub, { mut s =>
+                let i = s.film(f.id) ?? return .None
+                if s.films[i].spoiled { .None } else { .Some((s.films[i].begun, s.films[i].size)) }
+            })
+            let .Some(n) = now else { return false }
+            let at = done + n.0
             let to = at + bytes.len()
+            // A server that can't skip sends the whole file. Without an end it would fill the disk.
+            let most = if n.1 > 0 { n.1 } else { cfg.max_buffer_gb * 1_000_000_000 }
+            let why = if to > most { "The provider sent more than the film's size." }
+                else if !((try std.sys.Fs.write_at(fd, at, bytes)) is .Ok(_)) { "The film couldn't be saved. Is the disk full?" }
+                else { "" }
+            if why.len() > 0 {
+                Shared.with_mutex(hub, { mut s => if s.film(f.id) is .Some(i) { s.films[i].spoil(why) } })
+                return false
+            }
             let go = Shared.with_mutex(hub, { mut s =>
                 let i = s.film(f.id) ?? return false
                 let known = s.films[i].gap(to)
@@ -178,6 +199,7 @@ priv fn fetch(cfg: Config, hub: Shared<Mutex<State>>, f: Film) needs { Outside }
             done += bytes.len()
             go
         }
+        if Shared.with_mutex(hub, { mut s => let i = s.film(f.id) ?? return true; s.films[i].spoiled }) { return }
         if done > 0 { misses = 0 }
         if ending is .Failed(why) {
             misses += 1
@@ -201,7 +223,7 @@ pub fn parse_range(s: str, size: u64) -> (u64, u64) {
         return (size - std.num.min(last, size), size)
     }
     let from = std.num.parse_u64(part[0..dash]) ?? 0
-    let to = if dash + 1 < part.len() { (std.num.parse_u64(part[dash + 1..part.len()]) ?? size) + 1 } else { size }
+    let to = if dash + 1 < part.len() { std.u64.saturating_add(std.num.parse_u64(part[dash + 1..part.len()]) ?? size, 1) } else { size }
     (std.num.min(from, size), std.num.max(std.num.min(to, size), std.num.min(from, size)))
 }
 

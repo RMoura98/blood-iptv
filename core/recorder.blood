@@ -267,11 +267,17 @@ priv fn play_hls(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, mut 
     let url = start.clone()
     let next: Option<u64> = .None
     let fresh = std.sys.Clock.now()
+    let hops: u64 = 0
     while wanted(cfg, hub, id, run) {
         let text = pull_text(url, via, 4 * 1024 * 1024) catch { PullError { reason } => return .Failed(reason.clone()) }
         let list = parse_hls(text)
         if list.unsupported.len() > 0 { return .Failed(list.unsupported.clone()) }
-        if list.variant.len() > 0 { url = resolve_url(url, list.variant); continue }
+        if list.variant.len() > 0 {
+            hops += 1
+            if hops > 5 { return .Failed("the playlist only leads to other playlists") }
+            url = resolve_url(url, list.variant)
+            continue
+        }
         let end = list.first + list.parts.len()
         let from = next ?? (end - std.num.min(3, list.parts.len()))
         // The server restarted its numbering, or we fell behind what it still keeps.
