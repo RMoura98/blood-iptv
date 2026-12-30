@@ -214,3 +214,23 @@ test "both shapes of an episode list" {
     let b = std.json.Value.parse(r#"{"episodes":[[{"id":"7","episode_num":1,"title":"A","container_extension":"mkv","season":1}]]}"#) ?? std.json.Value.from_i64(0)
     assert read_episodes(b).len() == 1
 }
+
+test "a guide is found by channel name when the numbers differ" {
+    let r = GuideReader.new(["wrong"], 0, 4_000_000_000)
+    for k in ["PT/RTP1", "/SIC", "PT/TVI", "ES/TVI", "UK/E4"] { r.look_for(k) }
+    let p = "<programme start=\"20261230200000\" stop=\"20261230210000\" channel=\"@\"><title>@</title></programme>"
+    let text = "<tv><channel id=\"empty\"/><channel id=\"r1\"><display-name lang=\"pt\">RTP 1 HD</display-name></channel><channel id=\"Sic.pt\"><display-name>SIC</display-name></channel><channel id=\"t\"><display-name>TVI</display-name></channel><channel id=\"e4.ie\"><display-name>E4</display-name></channel>${p.replace("@", "r1")}${p.replace("@", "SIC.pt")}${p.replace("@", "t")}${p.replace("@", "e4.ie")}</tv>"
+    let b = std.bytes.of_str(text)
+    for i in 0..b.len() { r.feed(b[i..i + 1]); if i % 5 == 0 { r.drain() } }
+    r.finish()
+    assert (r.named.get_cloned("PT/RTP1") ?? "") == "r1" && (r.named.get_cloned("/SIC") ?? "") == "Sic.pt"
+    // Two countries have a TVI and the guide doesn't say which; the Irish E4 isn't the British one.
+    assert !r.named.contains("PT/TVI") && !r.named.contains("ES/TVI") && !r.named.contains("UK/E4")
+    assert r.guide.of("r1").len() == 1 && r.guide.of("sic.pt").len() == 1 && r.guide.of("t").len() == 0
+}
+
+test "a playlist says where its guide is" {
+    assert guide_links("#EXTM3U url-tvg=\"http://a/g.xml.gz, http://b/g.xml\"\n#EXTINF:-1,A\nhttp://h/a") == ["http://a/g.xml.gz", "http://b/g.xml"]
+    assert guide_links("#EXTM3U x-tvg-url=\"https://a/g\"") == ["https://a/g"] && guide_links("#EXTM3U\n").len() == 0
+    assert guide_beside("http://h/get.php?username=a&password=b&type=m3u_plus") == "http://h/xmltv.php?username=a&password=b&type=m3u_plus"
+}

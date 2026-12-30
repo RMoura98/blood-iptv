@@ -11,7 +11,7 @@ pub const LIVE_SLACK: f64 = 8.0
 @derive(Copy, Eq) pub enum Section { Tv, Movies, Series }
 /// What is on screen: a channel as it airs, one of its past programmes, or a film or episode.
 @derive(Copy, Eq) pub enum Kind { Live, Past, Film }
-@derive(Copy, Eq) pub enum Entry { Address, Username, Password }
+@derive(Copy, Eq) pub enum Entry { Address, Username, Password, Guide }
 
 pub struct Row {
     pub id: u64
@@ -22,6 +22,7 @@ pub struct Row {
     pub qualities: Vec<str> = []
     /// Whether the provider keeps this channel's past programmes.
     pub archive: bool = false
+    pub logo: str = ""
     /// A film's file, such as `501.mkv`, or a series' number.
     pub file: str = ""
     pub provider: u64 = 0
@@ -92,6 +93,7 @@ pub struct Desk {
     pub address: str = ""
     pub username: str = ""
     pub password: str = ""
+    pub guide_link: str = ""
     pub problem: str = ""
 
     pub section: Section = .Tv
@@ -106,6 +108,8 @@ pub struct Desk {
     pub sizes: Vec<u64> = []
     /// Positions in `rows` that match the search, group or tab.
     pub shown: Vec<u64> = []
+    /// Logos by address. One without a picture is on its way, or can't be had.
+    pub logos: Map<str, ui.ImageId> = Map.new()
     pub favourites: Vec<u64> = []
     pub query: str = ""
     pub tab: Tab = .All

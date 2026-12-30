@@ -82,7 +82,10 @@ priv fn setup(s: Desk, mut v: ui.View<Msg>) {
                 v.text("title", "Connect your provider", big)
                 v.text("sub", if s.by_link { "Paste the playlist link they gave you." } else { "Use the Xtream login they gave you." }, small)
             }
-            if s.by_link { entry(mut v, "link", "Playlist link", s.address, "http://", "", .Address) }
+            if s.by_link {
+                entry(mut v, "link", "Playlist link", s.address, "http://", "", .Address)
+                entry(mut v, "guide", "TV guide link (optional)", s.guide_link, "http://", "Only needed if programmes don't show up by themselves.", .Guide)
+            }
             else {
                 entry(mut v, "server", "Server", s.address, "http://tv.example.com:8080", "", .Address)
                 entry(mut v, "user", "Username", s.username, "", "", .Username)
@@ -299,6 +302,8 @@ priv fn channels(s: Desk, mut v: ui.View<Msg>) {
     let star_off = v.style(ui.Style { color: .Some(c.faint), hover_color: .Some(c.ink), font: ui.Font.aligned(14.0, ui.FACE_REGULAR, .Center) })
     let star_on = v.style(ui.Style { color: .Some(c.blood), font: ui.Font.aligned(14.0, ui.FACE_REGULAR, .Center) })
     let mark = v.style(ui.Style { bg: .Some(c.blood), radius: 1.5 })
+    let tile = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x35303a, 1.0)), radius: 6.0 })
+    let letters = v.style(words(c.dim, 12.0, ui.FACE_SEMIBOLD))
     let blank = v.style(ui.Style {})
     for n in 0..std.num.min(s.shown.len(), LIST_MAX) {
         let r = s.rows[s.shown[n]].clone()
@@ -307,6 +312,12 @@ priv fn channels(s: Desk, mut v: ui.View<Msg>) {
         v.row_ix(r.id, ui.Box { h: .Fixed(if line.len() > 0 { 48.0 } else { 40.0 }), align: .Center, gap: 8.0, pad: ui.Insets.xy(6.0, 0.0), style: if on { lit } else { plain } }) { mut v =>
             v.on_click(.Play(r.id))
             v.rect("mark", ui.Box { w: .Fixed(3.0), h: .Fixed(18.0), style: if on { mark } else { blank } })
+            if s.section is .Tv {
+                let art = s.logos.get_cloned(r.logo) ?? ui.ImageId.none()
+                v.row("logo", ui.Box { w: .Fixed(LOGO_W + 6.0), h: .Fixed(LOGO_H + 4.0), align: .Center, justify: .Center, style: tile }) { mut v =>
+                    if art.is_none() { v.text("letters", initials(r.title), letters) } else { v.image("art", ui.Size { w: LOGO_W, h: LOGO_H }, art) }
+                }
+            }
             v.col("words", ui.Box { gap: 2.0 }) { mut v =>
                 v.text_box("name", r.title, .Fill, .Hug, if on { name_on } else { name })
                 if line.len() > 0 { v.text_box("line", line, .Fill, .Hug, note) }

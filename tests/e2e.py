@@ -97,6 +97,10 @@ try:
     x=[socket.create_connection(("127.0.0.1",PB)) for _ in range(20)];ok("idle connections don't block others",get(f"{B}/")[0]==200);[y.close() for y in x]
     ok("still running",by.poll() is None)
     if os.path.exists(f"/proc/{by.pid}/status"):print("memory",re.search(r"VmRSS:\s+(.*)",open(f"/proc/{by.pid}/status").read())[1])
+    # A playlist on its own, with a gzipped guide.
+    json.dump({"port":PB+1,"username":"home","password":"tv","buffer_dir":W+"/two","providers":[{"kind":"m3u","url":f"http://127.0.0.1:{P2}/list.m3u"}]},open(f"{W}/d.json","w"));os.mkdir(W+"/two")
+    two=subprocess.Popen([BIN,f"{W}/d.json"],stderr=subprocess.DEVNULL);procs.append(two)
+    ok("a playlist's zipped guide is unpacked",until(lambda:not socket.socket().connect_ex(("127.0.0.1",PB+1))) and get(f"http://127.0.0.1:{PB+1}/xmltv.php?{A}")[1].count(b"From the guide")==80);two.kill()
     ok("passwords stay out of the log","pw" not in open(f"{W}/log").read())
     # Films
     api=lambda a:json.loads(get(f"{B}/player_api.php?{A}&action={a}")[1])

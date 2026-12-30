@@ -42,6 +42,10 @@ pub struct GuideReader {
     from: i64
     to: i64
     pub guide: Guide
+    /// Channels to recognise by name, by the key `label` gives them.
+    names: Map<str, str>
+    /// The file's number for each channel recognised by name.
+    pub named: Map<str, str>
 }
 
 /// Keeps programmes of `epg_ids` that end after `from` and start before `to`.
@@ -53,8 +57,48 @@ pub fn GuideReader.new(epg_ids: Vec<str>, from: i64, to: i64) -> GuideReader {
         g.ids.insert(low, g.lists.len())
         g.lists.push([])
     }
-    GuideReader { rest: std.bytes.Bytes.new(), from, to, guide: move g }
+    GuideReader { rest: std.bytes.Bytes.new(), from, to, guide: move g, names: Map.new(), named: Map.new() }
 }
+
+/// Also looks for a channel by name, for playlists that don't number their channels the way the
+/// guide does. `key` is what `label` calls it, such as `PT/RTP1`.
+pub fn GuideReader.look_for(mut r: GuideReader, key: str) {
+    r.names.insert(key.clone(), key.clone())
+    // A guide that doesn't name countries still fits, unless two countries have this channel.
+    let bare = key[key.find("/") ?? 0..key.len()].clone()
+    if bare == key { return }
+    if r.names.get_cloned(bare) is .Some(other) { if other != key && other != bare { r.names.insert(bare.clone(), "") } } else { r.names.insert(bare.clone(), key.clone()) }
+}
+
+/// Notes a `<channel>` whose name is one of ours.
+priv fn GuideReader.meet(mut r: GuideReader, text: str) {
+    let id = plain_xml(tag_value(text, "id"))
+    if id.len() == 0 { return }
+    let dot: u64 = 0
+    for i in 0..id.len() { if id.byte(i) == '.' { dot = i } }
+    let home = if dot > 0 && id.len() - dot == 3 { id[dot + 1..id.len()].clone() } else { "" }
+    let from: u64 = 0
+    loop {
+        let at = text.find_from("<display-name", from) ?? break
+        from = at + 13
+        let key = label(plain_xml(element(text[at..text.len()].clone(), "display-name")), "", home).key
+        let bare = key[key.find("/") ?? 0..key.len()].clone()
+        if bare.len() < 2 { continue }
+        let ours = r.names.get_cloned(key) ?? ""
+        if ours.len() == 0 {
+            ours = r.names.get_cloned(bare) ?? ""
+            // The same name in another country is another channel.
+            if bare != key && !ours.starts_with("/") { ours = "" }
+        }
+        if ours.len() == 0 || r.named.contains(ours) { continue }
+        r.named.insert(ours.clone(), id.clone())
+        let low = std.text.ascii_lower_str(id)
+        if !r.guide.ids.contains(low) { r.guide.ids.insert(low, r.guide.lists.len()); r.guide.lists.push([]) }
+    }
+}
+
+/// Ready for another file.
+pub fn GuideReader.next_file(mut r: GuideReader) { r.drain(); r.rest.clear() }
 
 pub fn GuideReader.feed(mut r: GuideReader, bytes: [u8]) {
     r.rest.push_bytes(bytes)
@@ -63,7 +107,13 @@ pub fn GuideReader.feed(mut r: GuideReader, bytes: [u8]) {
 
 pub fn GuideReader.finish(mut r: GuideReader) {
     r.drain()
-    for i in 0..r.guide.lists.len() { r.guide.lists[i].sort_by { a, b => a.start.cmp(b.start) } }
+    for i in 0..r.guide.lists.len() {
+        r.guide.lists[i].sort_by { a, b => a.start.cmp(b.start) }
+        // Two guides can list the same channel.
+        let kept: Vec<Programme> = []
+        for x in r.guide.lists[i] { if kept.len() == 0 || kept[kept.len() - 1].start != x.start { kept.push(x.clone()) } }
+        r.guide.lists[i] = move kept
+    }
     r.guide.loaded = true
 }
 
@@ -74,8 +124,25 @@ pub fn GuideReader.drain(mut r: GuideReader) {
     let at: u64 = 0
     let len = r.rest.len()
     let found: Vec<(u64, Programme)> = []
+    let channel = std.bytes.of_str("<channel")
+    let channel_end = std.bytes.of_str("</channel>")
+    // Where the next channel is described; `len` when none is, or nobody asked.
+    let c: u64 = if r.names.len() == 0 { len } else { std.bytes.find(r.rest.view_of(), 0, len, channel) }
     loop {
         let s = std.bytes.find(r.rest.view_of(), at, len, open)
+        if c < s {
+            let head = std.bytes.find(r.rest.view_of(), c, len, std.bytes.of_str(">"))
+            if head == len { at = c; break }
+            let e = head
+            if r.rest.byte(head - 1) != '/' {
+                e = std.bytes.find(r.rest.view_of(), c, len, channel_end)
+                if e == len { at = c; break }
+                r.meet(std.text.from_utf8_lossy(r.rest.view_range(c, e)))
+            }
+            at = e + 1
+            c = std.bytes.find(r.rest.view_of(), at, len, channel)
+            continue
+        }
         if s == len {
             // The tag itself may be cut in half.
             at = std.num.max(at, if len > 10 { len - 10 } else { 0 })
@@ -142,27 +209,59 @@ pub fn xmltv_seconds(s: str) -> Option<i64> {
     .Some(at)
 }
 
-/// Downloads the guide of every Xtream provider in one pass each.
+/// Where a provider's guide is: what the settings say, or else what the provider says.
+pub fn guide_addresses(cfg: Config, c: Catalog, at: u64) -> Vec<str> {
+    let p = cfg.providers[at].clone()
+    if p.guide_url.trim().len() > 0 { return [p.guide_url.trim().clone()] }
+    if p.kind == "xtream" { return [api_url(p, c.root(at, p), "").replace("/player_api.php?", "/xmltv.php?")] }
+    if at < c.accounts.len() { c.accounts[at].guides.clone() } else { [] }
+}
+
+/// A channel's name as guides are searched for it, with its country when any copy names one.
+priv fn name_key(s: Station, groups: Vec<str>, home: str) -> str {
+    let key = ""
+    for x in s.sources {
+        let k = label(x.name, if s.group < groups.len() { groups[s.group].clone() } else { "" }, home).key
+        if key.len() == 0 || key.starts_with("/") { key = k.clone() }
+    }
+    key
+}
+
+/// Downloads the guide of every provider in one pass each.
 pub fn load_guide(hub: Shared<Mutex<State>>) needs { Outside } {
-    let got: (Config, Vec<str>, u64) = Shared.with_mutex(hub, { mut s =>
-        let ids: Vec<str> = []
-        for x in s.catalog.stations { if x.epg_id.len() > 0 { ids.push(x.epg_id.clone()) } }
-        (s.cfg.clone(), ids, s.edition)
+    let got: (Config, Vec<Station>, u64, Vec<str>, Vec<Vec<str>>) = Shared.with_mutex(hub, { mut s =>
+        let where: Vec<Vec<str>> = []
+        for at in 0..s.cfg.providers.len() { where.push(guide_addresses(s.cfg, s.catalog, at)) }
+        (s.cfg.clone(), s.catalog.stations.clone(), s.edition, s.catalog.groups.clone(), where)
     })
-    if got.1.len() == 0 { return }
+    let ids: Vec<str> = []
+    let keys: Vec<str> = []
+    for x in got.1 {
+        if x.epg_id.len() > 0 { ids.push(x.epg_id.clone()) }
+        keys.push(name_key(x, got.3, got.0.country))
+    }
     let now = std.sys.Clock.wall().ns / 1_000_000_000
-    let r = GuideReader.new(got.1, now - 8 * 86_400, now + 3 * 86_400)
+    let r = GuideReader.new(ids, now - 8 * 86_400, now + 3 * 86_400)
+    for k in keys { r.look_for(k) }
     let any = false
     for at in 0..got.0.providers.len() {
-        let p = got.0.providers[at].clone()
-        if p.kind != "xtream" { continue }
-        let root = Shared.with_mutex(hub, { mut s => s.catalog.root(at, p) })
-        let ending = pull(api_url(p, root, "").replace("/player_api.php?", "/xmltv.php?"), Via {}) { bytes => r.feed(bytes); true }
-        if !(ending is .Failed(_)) { any = true }
+        for url in got.4[at] {
+            let ending = pull_unpacked(url) { bytes => r.feed(bytes); true }
+            r.next_file()
+            if ending is .Failed(why) { std.sys.Stdio.eprintln("The TV guide at ${safe_name(url)} didn't load: $why") } else { any = true }
+        }
     }
     if !any { return }
     r.finish()
-    Shared.with_mutex(hub, { mut s => if s.edition == got.2 { s.guide = r.guide.clone() } })
+    Shared.with_mutex(hub, { mut s =>
+        if s.edition != got.2 { return () }
+        s.guide = r.guide.clone()
+        // A channel without programmes under its own number goes by its name.
+        for i in 0..keys.len() {
+            if i >= s.catalog.stations.len() || s.catalog.stations[i].id != got.1[i].id || s.guide.of(s.catalog.stations[i].epg_id).len() > 0 { continue }
+            if r.named.get_cloned(keys[i]) is .Some(id) { s.catalog.stations[i].epg_id = id.clone() }
+        }
+    })
 }
 
 /// A channel's programmes, from the guide file or else by asking about just this channel.

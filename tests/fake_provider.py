@@ -1,12 +1,15 @@
 """A pretend IPTV provider: Xtream API, live MPEG-TS at real speed, catch-up, and a kill switch."""
-import json,sys,time,threading,os,select,socket
+import json,sys,time,threading,os,select,socket,zlib,struct,gzip
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from urllib.parse import urlparse,parse_qs
 T0=time.time();closed=[0];agents={};PORT=int(sys.argv[1]);OLD='old' in sys.argv;dead=set();frozen=set();open_n={};peak=[0];lock=threading.Lock();log=[]
 D=os.path.dirname(os.path.abspath(__file__))
-CH=[dict(num=1,name="PT: RTP 1 FHD",stream_type="live",stream_id=101,stream_icon="http://x/r.png",epg_channel_id="rtp1.pt",category_id="1",tv_archive=1,tv_archive_duration="3"),
+CH=[dict(num=1,name="PT: RTP 1 FHD",stream_type="live",stream_id=101,stream_icon="http://127.0.0.1:%d/logo/1.png"%PORT,epg_channel_id="rtp1.pt",category_id="1",tv_archive=1,tv_archive_duration="3"),
     dict(num=2,name="PT: RTP1 HD",stream_type="live",stream_id="102",stream_icon="",epg_channel_id=None,category_id=1,tv_archive=0,tv_archive_duration=0),
     dict(num=3,name="PT: SIC HD",stream_type="live",stream_id=103,stream_icon=None,epg_channel_id="sic.pt",category_id="1",tv_archive=0,tv_archive_duration=0)]
+def png(r,g,b,w=120,h=90):
+    k=lambda t,d:struct.pack(">I",len(d))+t+d+struct.pack(">I",zlib.crc32(t+d))
+    return b"\x89PNG\r\n\x1a\n"+k(b"IHDR",struct.pack(">IIBBBBB",w,h,8,2,0,0,0))+k(b"IDAT",zlib.compress((b"\0"+bytes((r,g,b))*w)*h))+k(b"IEND",b"")
 class H(BaseHTTPRequestHandler):
     def log_message(s,*a):pass
     def j(s,o):
@@ -32,7 +35,12 @@ class H(BaseHTTPRequestHandler):
             if a=="get_series_info":return s.j({"info":{},"episodes":{"1":[{"id":"501","episode_num":1,"title":"Pilot","container_extension":"mkv","season":1},{"id":"502","episode_num":"2","title":"Second","container_extension":"mp4","season":1}]}})
             return s.j({"epg_listings":[{"id":"9","title":"VGVsZWpvcm5hbA==","stream":q.get("stream_id")}]})
         if p[0]=="list.m3u":
-            b=("#EXTM3U\n#EXTINF:-1 tvg-id=\"h\" group-title=\"Web\",HLS One\n#EXTVLCOPT:http-user-agent=Special/1\nhttp://127.0.0.1:%d/hls/master.m3u8\n"%PORT).encode()
+            b=("#EXTM3U url-tvg=\"http://127.0.0.1:%d/guide.xml.gz\"\n"%PORT+"#EXTINF:-1 tvg-id=\"h\" group-title=\"Web\",HLS One\n#EXTVLCOPT:http-user-agent=Special/1\nhttp://127.0.0.1:%d/hls/master.m3u8\n"%PORT).encode()
+            s.send_response(200);s.end_headers();s.wfile.write(b);return
+        if p[0]=="logo":b=png(30,120,200);s.send_response(200);s.send_header("Content-Length",str(len(b)));s.end_headers();s.wfile.write(b);return
+        if p[0]=="guide.xml.gz":
+            n=int(time.time())//1800*1800;z=lambda t:time.strftime("%Y%m%d%H%M%S +0000",time.gmtime(t))
+            b=gzip.compress(('<tv><channel id="77"><display-name>HLS One HD</display-name></channel>'+"".join('<programme start="%s" stop="%s" channel="77"><title>From the guide %d</title></programme>'%(z(n+k*1800),z(n+k*1800+1800),k) for k in range(-40,40))+"</tv>").encode())
             s.send_response(200);s.end_headers();s.wfile.write(b);return
         if p[0]=="hls":
             agents[p[1]]=s.headers.get("User-Agent")
