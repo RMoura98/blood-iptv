@@ -289,3 +289,9 @@ test "Windows is told of a long past, and the real pieces keep their numbers" {
     assert a.contains("#EXT-X-START:TIME-OFFSET=-4.500,")
     assert !playlist(l, "/x", false).contains("/past/")
 }
+
+test "curl's settings can't be broken out of" {
+    assert curl_config("https://h/a b", Via {}) == "url = \"https://h/a b\"\nuser-agent = \"$AGENT\"\n"
+    let odd = curl_config("https://h/\"\nproxy = \"x\\", Via { agent: "A\tB", referer: "r\r\"" })
+    assert odd == "url = \"https://h/\\\"\\nproxy = \\\"x\\\\\"\nuser-agent = \"A\\tB\"\nreferer = \"r\\r\\\"\"\n"
+}

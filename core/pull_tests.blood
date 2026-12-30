@@ -1,0 +1,43 @@
+namespace blood_iptv
+
+/// Answers one request on `listener` and gives back what was asked.
+priv fn answer_once(listener: std.os.Fd, reply: str) -> str needs { std.sys.Net } {
+    let got = std.bytes.Bytes.new()
+    try {
+        let fd = std.sys.Net.accept(listener)?
+        defer std.sys.Net.close_quiet(move fd)
+        while !std.text.from_utf8_lossy(got.view_of()).contains("\r\n\r\n") {
+            if std.sys.Net.recv(fd, mut got)? == 0 { break }
+        }
+        std.sys.Net.send(fd, std.bytes.of_str(reply))?
+    } catch { std.sys.IoError { .. } => () }
+    std.text.from_utf8_lossy(got.view_of())
+}
+
+@timeout(ms: 30_000)
+test "curl gets its address, headers and range, and hands back the file" {
+    provide { Outside, std.tasks.PoolTasks } {
+        let listener = std.sys.Net.listen(.V4 { ip: std.sys.Ipv4Addr.LOCALHOST, port: 0 }, std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let body = std.bytes.Bytes.new()
+        let size: (u64, u64) = (0, 0)
+        let ending = Ending.Stopped
+        let asked = ""
+        scope {
+            let server = fork { answer_once(listener, "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 5-9/10\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello") }
+            ending = pull_curl("http://127.0.0.1:$port/live/me/p\\w%22/[1].ts", Via { agent: "An \"agent\"", referer: "http://r/" }, .Some(5), { from, whole => size = (from, whole) }) { part =>
+                body.push_bytes(part)
+                true
+            }
+            asked = server.join_ok()
+        }
+        assert ending == .Done
+        assert std.text.from_utf8_lossy(body.view_of()) == "hello"
+        assert size == (5, 10)
+        assert asked.starts_with("GET /live/me/p\\w%22/[1].ts HTTP/1.1\r\n")
+        assert asked.contains("User-Agent: An \"agent\"\r\n")
+        assert asked.contains("Referer: http://r/\r\n")
+        assert asked.contains("Range: bytes=5-\r\n")
+    }
+}
