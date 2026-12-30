@@ -33,8 +33,10 @@ def front(h):
     u.keybd_event(0x12,0,0,0);u.keybd_event(0x12,0,2,0);u.SetForegroundWindow(h);time.sleep(.3)
 def key(vk):
     u.keybd_event(vk,0,0,0);time.sleep(.05);u.keybd_event(vk,0,2,0);time.sleep(.1)
+def at(x,y):
+    p=T.POINT(x,y);u.ClientToScreen(h,C.byref(p));u.SetCursorPos(p.x,p.y)
 def click(x,y):
-    p=T.POINT(x,y);u.ClientToScreen(h,C.byref(p));u.SetCursorPos(p.x,p.y);time.sleep(.15);u.mouse_event(2,0,0,0,0);time.sleep(.1);u.mouse_event(4,0,0,0,0);time.sleep(.1)
+    p=T.POINT(x,y);u.ClientToScreen(h,C.byref(p));u.SetCursorPos(p.x,p.y);time.sleep(.6);u.mouse_event(2,0,0,0,0);time.sleep(.1);u.mouse_event(4,0,0,0,0);time.sleep(.1)
 log=open(shots+"/setup.log","w");a=S.Popen([exe],env=env,stderr=log,stdout=log);time.sleep(8);shot("1-setup");print("setup running:",a.poll() is None,"window",window(a.pid));a.kill();a.wait()
 json.dump({"port":8080,"username":"x","password":"y","country":"PT","buffer_dir":".","providers":[{"name":"T","kind":"xtream","url":"http://127.0.0.1:19001","username":"bob","password":"pw","max_connections":1}]},open(home+"/settings.json","w"))
 log=open(shots+"/play.log","w");a=S.Popen([exe],env=dict(env,BLOOD_IPTV_AUTOPLAY="1"),stderr=log,stdout=log)
@@ -47,32 +49,30 @@ ctl("kill/101");time.sleep(5);shot("3-switching");time.sleep(14);shot("4-switche
 key(0x20);time.sleep(7);shot("5-paused")
 key(0x20);key(0x25);key(0x25);time.sleep(4);shot("6-behind")
 key(0x28);time.sleep(12);shot("7-next-channel")
-key(0x46);time.sleep(6);shot("8-full-screen");key(0x1B);time.sleep(3)
+key(0x46);time.sleep(5);at(500,300);time.sleep(.2);at(520,300);time.sleep(.5);shot("8-full-screen");key(0x1B);time.sleep(3)
 ctl("revive/101");key(0x26);time.sleep(12);shot("9-back")
 # Drag the play bar back the way a hand does. The picture has to keep moving afterwards.
 def moving():
-    q=ImageGrab.grab((345,120,980,520)).tobytes();time.sleep(2);return ImageGrab.grab((345,120,980,520)).tobytes()!=q
-def at(x,y):
-    p=T.POINT(x,y);u.ClientToScreen(h,C.byref(p));u.SetCursorPos(p.x,p.y)
-def drag(a,b,y=614):
-    at(a,y);time.sleep(.2);u.mouse_event(2,0,0,0,0)
+    q=ImageGrab.grab((400,140,980,520)).tobytes();time.sleep(2);return ImageGrab.grab((400,140,980,520)).tobytes()!=q
+def drag(a,b,y=581):
+    at(a-3,y);time.sleep(.2);at(a,y);time.sleep(.6);u.mouse_event(2,0,0,0,0)
     for k in range(41):at(a+(b-a)*k//40,y);time.sleep(.03)
     u.mouse_event(4,0,0,0,0)
 time.sleep(20);dragged=[]
-for fr,to in((715,520),(530,640),(640,490)):drag(fr,to);time.sleep(6);dragged.append(moving());shot(f"9-dragged-{len(dragged)}")
+for fr,to in((965,640),(655,800),(800,590)):drag(fr,to);time.sleep(6);dragged.append(moving());shot(f"9-dragged-{len(dragged)}")
 behind=[int(l.split(" s behind")[0].split()[-1]) for l in open(shots+"/play.log",encoding="utf-8",errors="replace") if "s behind" in l][-3:]
 print("moving after each drag:",dragged,"seconds behind:",behind);dragged.append(max(behind+[0])>=12)
-key(0x47);time.sleep(2);shot("20-guide");click(150,133);time.sleep(9);shot("21-from-start")
-key(0x47);time.sleep(1);click(75,26);time.sleep(3);shot("22-movies");click(120,150);time.sleep(8);shot("23-film")
-click(650,614);time.sleep(6);shot("24-film-skipped")
-click(145,26);time.sleep(3);click(120,150);time.sleep(3);shot("25-episodes");click(120,190);time.sleep(6);shot("26-episode-mp4")
-click(75,26);time.sleep(1);click(120,230);time.sleep(8);shot("27-dolby")
-click(75,26);time.sleep(1);click(120,270);time.sleep(8);shot("29-avi");click(650,614);time.sleep(6);shot("30-avi-skipped");click(120,310);time.sleep(8);shot("31-xvid")
+key(0x47);time.sleep(2);shot("20-guide");click(230,131);time.sleep(9);shot("21-from-start")
+key(0x47);time.sleep(1);click(38,131);time.sleep(3);shot("22-movies");click(200,110);time.sleep(8);shot("23-film")
+click(650,581);time.sleep(6);shot("24-film-skipped")
+click(38,185);time.sleep(3);click(200,110);time.sleep(3);shot("25-episodes");click(200,150);time.sleep(6);shot("26-episode-mp4")
+click(38,131);time.sleep(1);click(200,190);time.sleep(8);shot("27-dolby")
+click(200,230);time.sleep(8);shot("29-avi");click(650,581);time.sleep(6);shot("30-avi-skipped");click(200,270);time.sleep(8);shot("31-xvid")
 # A film without an index has to play, and carry on after a skip.
-click(120,365);time.sleep(8);shot("32-no-index");loose=[moving()];click(650,614);time.sleep(8);shot("32-no-index-skipped");loose.append(moving());shot("32-no-index-later");print("no index, moving at first and after a skip:",loose)
-click(25,26);time.sleep(1);click(120,202);time.sleep(8);shot("28-tv-again")
+click(200,325);time.sleep(8);shot("32-no-index");loose=[moving()];click(650,581);time.sleep(8);shot("32-no-index-skipped");loose.append(moving());shot("32-no-index-later");print("no index, moving at first and after a skip:",loose)
+click(38,77);time.sleep(1);click(200,162);time.sleep(8);shot("28-tv-again")
 # Record what is on, stop, and watch it.
-key(0x52);time.sleep(9);shot("40-recording");key(0x52);time.sleep(2);click(235,26);time.sleep(2);shot("41-recordings");click(120,110);time.sleep(7);shot("42-watching-it")
+key(0x52);time.sleep(9);shot("40-recording");key(0x52);time.sleep(2);click(38,239);time.sleep(2);shot("41-recordings");click(200,70);time.sleep(7);shot("42-watching-it")
 alive=a.poll() is None
 u.PostMessageW(h,0x10,0,0)
 try:print("closed by its own button:",a.wait(10))

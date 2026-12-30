@@ -40,36 +40,38 @@ set position of window 1 to {0, 25}
 set size of window 1 to {1000, 680}
 end tell"
 sleep 2; echo "window resized: $(frame)"; shot 9-back
-# The quality button sits at the right end of the title row.
+# The gear is next to the full-screen button, and its menu opens above it.
 click() { swift - "$1" "$2" <<'S'
 import CoreGraphics
 import Foundation
 let p = CGPoint(x: Double(CommandLine.arguments[1])!, y: Double(CommandLine.arguments[2])!)
+CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: CGPoint(x: p.x - 4, y: p.y), mouseButton: .left)!.post(tap: .cghidEventTap)
+usleep(500000)
 for t in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
     CGEvent(mouseEventSource: nil, mouseType: t, mouseCursorPosition: p, mouseButton: .left)!.post(tap: .cghidEventTap)
     usleep(120000)
 }
 S
 }
-click 930 626; sleep 2; shot 10-choosing
-click 960 626; sleep 5; shot 11-chosen; sleep 4; shot 12-chosen; sleep 6; shot 13-chosen
+click 915 666; sleep 2; shot 10-choosing
+click 850 469; sleep 5; shot 11-chosen; sleep 4; shot 12-chosen; sleep 6; shot 13-chosen
 key 'keystroke "g"'; sleep 2; shot 20-guide
-click 150 186; sleep 9; shot 21-from-start
+click 230 184; sleep 9; shot 21-from-start
 key 'keystroke "g"'; sleep 1
-click 75 79; sleep 3; shot 22-movies
-click 120 203; sleep 7; shot 23-film
-click 650 667; sleep 5; shot 24-film-skipped
-click 145 79; sleep 3; click 120 203; sleep 3; shot 25-episodes
-click 120 243; sleep 6; shot 26-episode-mp4
-click 75 79; sleep 1; click 120 283; sleep 7; shot 27-dolby
-click 75 79; sleep 1; click 120 323; sleep 7; shot 29-avi; click 650 667; sleep 5; shot 30-avi-skipped
-click 120 363; sleep 7; shot 31-xvid
+click 38 184; sleep 3; shot 22-movies
+click 200 163; sleep 7; shot 23-film
+click 650 634; sleep 5; shot 24-film-skipped
+click 38 238; sleep 3; click 200 163; sleep 3; shot 25-episodes
+click 200 203; sleep 6; shot 26-episode-mp4
+click 38 184; sleep 1; click 200 243; sleep 7; shot 27-dolby
+click 200 283; sleep 7; shot 29-avi; click 650 634; sleep 5; shot 30-avi-skipped
+click 200 323; sleep 7; shot 31-xvid
 # A film without an index: from the start, skipped ahead, and a little later.
-click 120 418; sleep 8; shot 32-no-index; click 650 667; sleep 8; shot 32-no-index-skipped; sleep 3; shot 32-no-index-later
-click 25 79; sleep 1; click 120 255; sleep 6; shot 28-tv-again
+click 200 378; sleep 8; shot 32-no-index; click 650 634; sleep 8; shot 32-no-index-skipped; sleep 3; shot 32-no-index-later
+click 38 130; sleep 1; click 200 215; sleep 6; shot 28-tv-again
 # Record what is on, stop, and watch it.
 key 'keystroke "r"'; sleep 9; shot 40-recording; key 'keystroke "r"'; sleep 2
-click 235 79; sleep 2; shot 41-recordings; click 120 163; sleep 6; shot 42-watching-it
+click 38 292; sleep 2; shot 41-recordings; click 200 123; sleep 6; shot 42-watching-it
 ls -la "$HOME/Movies/Blood IPTV"
 cat "$BLOOD_IPTV_HOME/memory.json"; echo
 grep -o '"quality": *"[^"]*"' "$BLOOD_IPTV_HOME/settings.json"
