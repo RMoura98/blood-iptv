@@ -1,0 +1,32 @@
+name: site-shots
+# Photographs the Mac app with invented channels, for the website. The pictures land on the branch `shots-site`.
+on:
+  push:
+    branches: ["claude/project-thread-fcjdab"]
+    paths: ["site/shots/**", ".github/workflows/site-shots.yml"]
+  workflow_dispatch:
+    inputs:
+      ref: { description: "Branch or tag of the app", default: main }
+permissions:
+  contents: write
+env:
+  BLOOD_VERSION: 0.0.28
+jobs:
+  shots:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with: { ref: "${{ inputs.ref || 'recording' }}", path: app-source }
+      - run: |
+          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh" -o /tmp/install.sh
+          sh /tmp/install.sh --version "$BLOOD_VERSION"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: app-source/tools/make_app.sh dist
+      - run: brew install ffmpeg && npm install --prefix /tmp/pw playwright@1.56
+      - run: node site/shots/render.js /tmp/drawn
+        env: { NODE_PATH: /tmp/pw/node_modules, CHROME_CHANNEL: chrome }
+      - run: site/shots/mac.sh "app-source/dist/Blood IPTV.app" /tmp/drawn shots
+      - run: tools/push_shots.sh shots-site
+        env: { TOKEN: "${{ github.token }}" }
