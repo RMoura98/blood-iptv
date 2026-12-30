@@ -246,6 +246,10 @@ pub fn State.release(mut s: State, provider: u64, now: u64) {
     s.freed[provider] = now
 }
 
+/// Whether MPEG-TS pieces that follow MP4 ones are announced with their own tables, as the HLS
+/// standard has it. Windows' player refuses the whole channel when it sees that.
+priv fn maps_ts() -> bool { !(std.os.target() is .Windows) }
+
 /// The HLS playlist for a recording: the whole buffer, so players can pause and rewind.
 /// `wrap` has HEVC pieces rewrapped as MP4, for the system players.
 pub fn playlist(l: Live, prefix: str, least: u64, wrap: bool) -> str {
@@ -266,7 +270,7 @@ pub fn playlist(l: Live, prefix: str, least: u64, wrap: bool) -> str {
         let part = "${1000 + x.duration_ms % 1000}"
         if mp4 && x.head != head {
             head = x.head
-            out.push("#EXT-X-MAP:URI=\"$prefix/${l.run}/${if head > 0 { "$head.mp4" } else { "${x.seq}.head" }}\"\n")
+            if head > 0 || maps_ts() { out.push("#EXT-X-MAP:URI=\"$prefix/${l.run}/${if head > 0 { "$head.mp4" } else { "${x.seq}.head" }}\"\n") }
         }
         out.push("#EXTINF:${x.duration_ms / 1000}.${part[1..4]},\n$prefix/${l.run}/${x.seq}.${if mp4 && x.head > 0 { "m4s" } else { "ts" }}\n")
     }

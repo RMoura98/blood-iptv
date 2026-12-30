@@ -98,7 +98,7 @@ pub fn take_playlist(t: Take, root: str) -> str {
         let part = "${1000 + p.ms % 1000}"
         if mp4 && (p.hevc != hevc || (p.hevc && p.jump)) {
             hevc = p.hevc
-            out.push("#EXT-X-MAP:URI=\"$root$i.${if hevc { "mp4" } else { "head" }}\"\n")
+            if hevc || maps_ts() { out.push("#EXT-X-MAP:URI=\"$root$i.${if hevc { "mp4" } else { "head" }}\"\n") }
         }
         out.push("#EXTINF:${p.ms / 1000}.${part[1..4]},\n$root$i.${if p.hevc { "m4s" } else { "ts" }}\n")
     }
