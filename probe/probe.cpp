@@ -66,6 +66,7 @@ int wmain(int n, wchar_t **a) {
         double from = clock_ms(); TvState s;
         do s = spin(.1); while (!s.visible && !s.failed && clock_ms() - from < 20000);
         if (!s.visible) { printf("%s: no picture, failed %d\n", names[k], s.failed); continue; }
+        tv_halves(1);
         double first = clock_ms() - from;
         spin(3);
         TvState b = s = spin(0); LONG start = gap_count; double t = clock_ms();
@@ -77,7 +78,7 @@ int wmain(int n, wchar_t **a) {
         double mean = got ? sum / got : 0;
         printf("%s: %dx%d, first picture %.0f ms, %.1f shown a second (stream says %.2f), skipped %.0f, too early %.0f, too late %.0f, gap %.1f ms +- %.1f, halves %d\n   gaps by 8 ms:",
             names[k], s.wide, s.high, first, (s.shown - b.shown) / t, s.rate, s.missed - b.missed, s.early - b.early, s.late - b.late, mean, got ? sqrt(fmax(0, sq / got - mean * mean)) : 0, s.laced);
-        for (int x : bins) printf(" %d", x); printf(" apart %ld", show ? show->apart : -1);
+        for (int x : bins) printf(" %d", x); printf(" apart %ld split %d torn %.0f", show ? show->apart : -1, s.split, s.torn);
         printf("\n"); fflush(stdout);
         tv_close(); spin(.5);
     }

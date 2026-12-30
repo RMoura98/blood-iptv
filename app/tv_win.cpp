@@ -37,6 +37,8 @@ struct TvState {
     double rate, ahead;     // the stream's frames a second, and seconds of video in hand
     int32_t laced;          // sent as half pictures
     double early, late;     // pictures shown far too soon or too late after the one before
+    int32_t split;          // 0: whole pictures, 1: looking for halves, 2: showing halves, -1: can't
+    double torn;            // torn spots in a million, the most lately
 };
 
 // Listens to one player. The player may still be talking after it has been replaced.
@@ -205,9 +207,11 @@ struct Show {
     volatile LONG step;                 // microseconds from one picture to the next, as the stream says
     volatile LONG apart;                // the same, from the pictures themselves, for streams that don't say
     volatile LONG halves, lower;        // sent as two halves, and whether the lower one comes first
+    volatile LONG split, torn;          // how that goes, and torn spots in a million
     volatile LONG shown, lost, early, late;
 };
 static Show *show;
+static volatile LONG fielded;           // the app knows from the stream itself that it comes in halves
 // For finding out what makes playback uneven: milliseconds between one picture and the next.
 static float gaps[8192];
 static volatile LONG gap_count;
@@ -280,7 +284,7 @@ float4 torn(float4 at : SV_Position) : SV_Target {
     float a = lum(now, p - int2(0, 2)), b = lum(now, p - int2(0, 1)), c = lum(now, p), d = lum(now, p + int2(0, 1)), e = lum(now, p + int2(0, 2));
     float gap = min(abs(c - b), abs(c - d));
     bool light = gap >= .05 && (c - b) * (c - d) > 0 && max(max(abs(a - c), abs(e - c)), abs(b - d)) <= gap * .5;
-    if (light) return 1;
+    if (light && max(abs(c - lum(then, p)), abs(b - lum(then, p - int2(0, 1)))) > .03) return 1;
     // Some graphics chips smooth the brightness and leave the colour torn.
     float3 q = tint(now, p), up = tint(now, p - int2(0, 2)), down = tint(now, p + int2(0, 2)), far = tint(now, p + int2(0, 4)) - q;
     if (!stripes(q, up, down, .04) || dot(far, far) * 4 > dot(q - up, q - up)) discard;
@@ -535,7 +539,8 @@ static DWORD WINAPI show_pictures(void *p) {
             if (own) {
                 split.lock->Enter();
                 double part = tears(c, split);
-                if (part > .0004) torn_at = v;
+                if (part * 1e6 > me->torn) InterlockedExchange(&me->torn, (LONG)(part * 1e6));
+                if (part > .0001) torn_at = v;
                 // A computer too slow for this shows whole pictures instead.
                 if (v - judged > 3000) {
                     if (judged && !patient && me->halves && me->lost - lost_then > 15) { can_split = false; fprintf(stderr, "video: too slow to split pictures\n"); fflush(stderr); }
@@ -543,8 +548,9 @@ static DWORD WINAPI show_pictures(void *p) {
                     lost_then = me->lost;
                 }
                 // A still scene has no torn edges, so remember for a while.
-                bool halves = v - torn_at < 10000;
+                bool halves = fielded || v - torn_at < 10000;
                 InterlockedExchange(&me->halves, halves);
+                InterlockedExchange(&me->split, halves ? 2 : 1);
                 room();
                 render(c, split, line[n].v, wide, high, halves ? (me->lower ? 1 : 0) : -1);
                 line[n++].due = due;
@@ -556,6 +562,7 @@ static DWORD WINAPI show_pictures(void *p) {
                 split.lock->Leave();
             } else {
                 InterlockedExchange(&me->halves, 0);
+                InterlockedExchange(&me->split, can_split ? 0 : -1);
                 room();
                 if (SUCCEEDED(me->of->TransferVideoFrame(line[n].sheet, nullptr, &all, &none))) line[n++].due = due;
             }
@@ -761,6 +768,7 @@ void tv_open(const uint8_t *url, size_t n) {
     stop();
     told = aiming = settled = false;
     shown_at = 0;
+    InterlockedExchange(&fielded, 0);
     SetRectEmpty(&placed);
     ears = new Ears();
     IMFAttributes *a = nullptr;
@@ -789,6 +797,7 @@ void tv_open(const uint8_t *url, size_t n) {
 }
 
 void tv_close(void) { if (window) stop(); }
+void tv_halves(int32_t on) { InterlockedExchange(&fielded, on != 0); }
 void tv_breathe(void) {} // Blood's own loop already delivers the window's messages.
 void tv_play(int32_t on) { if (engine) { if (on) engine->Play(); else engine->Pause(); } }
 void tv_pointer(int32_t on) {
@@ -856,6 +865,8 @@ void tv_state(TvState *out) {
         out->laced = show->halves;
         if (out->laced) out->rate *= 2;
         if (way == 0) { out->shown = show->shown; out->missed += show->lost; }
+        out->split = show->split;
+        out->torn = InterlockedExchange(&show->torn, 0);
         out->early = show->early;
         out->late = show->late;
     }
