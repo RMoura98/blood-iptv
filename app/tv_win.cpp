@@ -313,13 +313,14 @@ float4 lines(int2 p) {
 }
 float4 whole(float4 at : SV_Position) : SV_Target {
     int2 p = int2(at.xy);
-    float4 c = lines(p);
+    float4 full = lines(p);
     float3 own = tint(now, p);
     if (((p.y >> 1) & 1) != half_) {
-        float3 u = tint(now, p - int2(0, 2)), d = tint(now, p + int2(0, 2)), was = own - tint(then, p);
-        if (dot(was, was) > .0002 && stripes(own, u, d, .012)) own = (u + d) * .5;
+        float3 u = tint(now, p - int2(0, 2)), d = tint(now, p + int2(0, 2));
+        float3 a = own - tint(then, p), b = u - tint(then, p - int2(0, 2)), c = d - tint(then, p + int2(0, 2));
+        if (max(dot(a, a), max(dot(b, b), dot(c, c))) > .0002 && stripes(own, u, d, .012)) own = (u + d) * .5;
     }
-    return float4(c.rgb - hue(c.rgb) + own, 1);
+    return float4(full.rgb - hue(full.rgb) + own, 1);
 }
 cbuffer Size : register(b1) { float2 size; float2 unused2; };
 float4 fit(float4 at : SV_Position) : SV_Target { return float4(now.SampleLevel(soft, at.xy / size, 0).rgb, 1); }
