@@ -1,0 +1,158 @@
+/// Opens AES-128 in CBC mode, as encrypted HLS channels use it. Blood's library can't undo this
+/// mode yet. It only decrypts, with keys the playlist hands to every viewer, so it isn't hardened
+/// against someone timing it: don't use it to protect secrets.
+namespace blood_iptv
+
+priv const BLOCK: u64 = 16
+
+pub struct Unlocker {
+    /// The round keys, in the order decryption uses them.
+    keys: Vec<u64>
+    /// Four tables of 256 that each undo one round for one byte of a column.
+    mix: Vec<u64>
+    unbox: Vec<u64>
+    /// The encrypted block before the next one, as four columns.
+    chain: Vec<u64>
+    /// Encrypted bytes not yet making up a block.
+    carry: std.bytes.Bytes
+    /// The last opened block. It waits here because the final one ends in padding.
+    held: Vec<u8>
+}
+
+priv fn word(b: [u8], at: u64) -> u64 {
+    (b[at].to_u64() << 24) | (b[at + 1].to_u64() << 16) | (b[at + 2].to_u64() << 8) | b[at + 3].to_u64()
+}
+
+/// The AES substitution box, worked out from its definition.
+priv fn make_box() -> Vec<u64> {
+    let box: Vec<u64> = Vec.filled(256, 0x63)
+    // `p` runs through every value but zero, and `q` is always its inverse.
+    let p: u64 = 1
+    let q: u64 = 1
+    for _i in 0..255u64 {
+        p = (p ^ (p << 1) ^ (if p & 0x80 != 0 { 0x11b } else { 0 })) & 0xff
+        q = (q ^ (q << 1)) & 0xff
+        q = (q ^ (q << 2)) & 0xff
+        q = (q ^ (q << 4)) & 0xff
+        if q & 0x80 != 0 { q = q ^ 0x09 }
+        let r = q * 0x101
+        box[p] = (q ^ (r >> 7) ^ (r >> 6) ^ (r >> 5) ^ (r >> 4) ^ 0x63) & 0xff
+    }
+    box
+}
+
+priv fn double(x: u64) -> u64 { ((x << 1) ^ (if x & 0x80 != 0 { 0x11b } else { 0 })) & 0xff }
+
+/// `.None` unless both the key and the starting block are 16 bytes.
+pub fn Unlocker.new(key: [u8], iv: [u8]) -> Option<Unlocker> {
+    if key.len() != BLOCK || iv.len() != BLOCK { return .None }
+    let box = make_box()
+    let unbox: Vec<u64> = Vec.filled(256, 0)
+    for i in 0..256u64 { unbox[box[i]] = i }
+    let mix: Vec<u64> = Vec.filled(1024, 0)
+    for i in 0..256u64 {
+        let x = unbox[i]
+        let x2 = double(x)
+        let x4 = double(x2)
+        let x8 = double(x4)
+        let column = ((x8 ^ x4 ^ x2) << 24) | ((x8 ^ x) << 16) | ((x8 ^ x4 ^ x) << 8) | (x8 ^ x2 ^ x)
+        for t in 0..4u64 {
+            mix[t * 256 + i] = column
+            column = (column >> 8) | ((column & 0xff) << 24)
+        }
+    }
+    let w: Vec<u64> = []
+    for i in 0..4u64 { w.push(word(key, i * 4)) }
+    let step: u64 = 1
+    for i in 4..44u64 {
+        let v = w[i - 1]
+        if i % 4 == 0 {
+            v = (box[v >> 16 & 0xff] << 24) | (box[v >> 8 & 0xff] << 16) | (box[v & 0xff] << 8) | box[v >> 24]
+            v = v ^ (step << 24)
+            step = double(step)
+        }
+        w.push(w[i - 4] ^ v)
+    }
+    let keys: Vec<u64> = []
+    for round in 0..11u64 {
+        for i in 0..4u64 {
+            let v = w[(10 - round) * 4 + i]
+            if round > 0 && round < 10 {
+                v = mix[box[v >> 24]] ^ mix[256 + box[v >> 16 & 0xff]] ^ mix[512 + box[v >> 8 & 0xff]] ^ mix[768 + box[v & 0xff]]
+            }
+            keys.push(v)
+        }
+    }
+    let chain: Vec<u64> = []
+    for i in 0..4u64 { chain.push(word(iv, i * 4)) }
+    .Some(Unlocker { keys: keys, mix: mix, unbox: unbox, chain: chain, carry: std.bytes.Bytes.new(), held: [] })
+}
+
+priv fn open_block(mut u: Unlocker, b: [u8], at: u64) {
+    let c0 = word(b, at)
+    let c1 = word(b, at + 4)
+    let c2 = word(b, at + 8)
+    let c3 = word(b, at + 12)
+    let s0 = c0 ^ u.keys[0]
+    let s1 = c1 ^ u.keys[1]
+    let s2 = c2 ^ u.keys[2]
+    let s3 = c3 ^ u.keys[3]
+    for round in 1..10u64 {
+        let k = round * 4
+        let t0 = u.mix[s0 >> 24] ^ u.mix[256 + (s3 >> 16 & 0xff)] ^ u.mix[512 + (s2 >> 8 & 0xff)] ^ u.mix[768 + (s1 & 0xff)] ^ u.keys[k]
+        let t1 = u.mix[s1 >> 24] ^ u.mix[256 + (s0 >> 16 & 0xff)] ^ u.mix[512 + (s3 >> 8 & 0xff)] ^ u.mix[768 + (s2 & 0xff)] ^ u.keys[k + 1]
+        let t2 = u.mix[s2 >> 24] ^ u.mix[256 + (s1 >> 16 & 0xff)] ^ u.mix[512 + (s0 >> 8 & 0xff)] ^ u.mix[768 + (s3 & 0xff)] ^ u.keys[k + 2]
+        let t3 = u.mix[s3 >> 24] ^ u.mix[256 + (s2 >> 16 & 0xff)] ^ u.mix[512 + (s1 >> 8 & 0xff)] ^ u.mix[768 + (s0 & 0xff)] ^ u.keys[k + 3]
+        s0 = t0
+        s1 = t1
+        s2 = t2
+        s3 = t3
+    }
+    push_word(mut u.held, last_round(u.unbox, s0, s3, s2, s1) ^ u.keys[40] ^ u.chain[0])
+    push_word(mut u.held, last_round(u.unbox, s1, s0, s3, s2) ^ u.keys[41] ^ u.chain[1])
+    push_word(mut u.held, last_round(u.unbox, s2, s1, s0, s3) ^ u.keys[42] ^ u.chain[2])
+    push_word(mut u.held, last_round(u.unbox, s3, s2, s1, s0) ^ u.keys[43] ^ u.chain[3])
+    u.chain[0] = c0
+    u.chain[1] = c1
+    u.chain[2] = c2
+    u.chain[3] = c3
+}
+
+priv fn last_round(unbox: Vec<u64>, a: u64, b: u64, c: u64, d: u64) -> u64 {
+    (unbox[a >> 24] << 24) | (unbox[b >> 16 & 0xff] << 16) | (unbox[c >> 8 & 0xff] << 8) | unbox[d & 0xff]
+}
+
+priv fn push_word(mut out: Vec<u8>, w: u64) {
+    out.push((w >> 24).to_u8())
+    out.push((w >> 16 & 0xff).to_u8())
+    out.push((w >> 8 & 0xff).to_u8())
+    out.push((w & 0xff).to_u8())
+}
+
+/// Takes encrypted bytes and returns what they opened, except the last block so far.
+pub fn Unlocker.feed(mut u: Unlocker, bytes: [u8]) -> Vec<u8> {
+    u.carry.push_bytes(bytes)
+    let work = std.mem.replace(mut u.carry, std.bytes.Bytes.new())
+    let all = work.view_of()
+    let at: u64 = 0
+    while at + BLOCK <= all.len() {
+        open_block(mut u, all, at)
+        at += BLOCK
+    }
+    u.carry.push_bytes(all[at..all.len()])
+    if u.held.len() <= BLOCK { return [] }
+    let keep = u.held.slice(u.held.len() - BLOCK, u.held.len())
+    let out = std.mem.replace(mut u.held, keep)
+    for _i in 0..BLOCK { let _ = try out.pop() }
+    out
+}
+
+/// The end of the last block, without its padding. `.None` when the padding is wrong, which means
+/// a wrong key or a part that was cut short.
+pub fn Unlocker.finish(mut u: Unlocker) -> Option<Vec<u8>> {
+    if u.carry.len() != 0 || u.held.len() != BLOCK { return .None }
+    let pad = u.held[BLOCK - 1].to_u64()
+    if pad == 0 || pad > BLOCK { return .None }
+    for i in BLOCK - pad..BLOCK { if u.held[i].to_u64() != pad { return .None } }
+    .Some(u.held.slice(0, BLOCK - pad))
+}
