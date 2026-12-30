@@ -313,6 +313,8 @@ static DWORD WINAPI show_pictures(void *p) {
         int k = 0;
         while (k < n && line[k].due + off + beat * 1.5 <= v) k++;
         if (!k) continue;
+        // Two are due after a missed beat. If the screen is faster than the stream, there is room to catch up.
+        while (k > 1 && v - (line[0].due + off + beat * 1.5) < beat * 2) k--;
         if (k > 1) InterlockedExchangeAdd(&me->lost, k - 1);
         Slide s = line[k - 1];
         ID3D11Texture2D *back = nullptr;
