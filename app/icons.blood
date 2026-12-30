@@ -40,9 +40,16 @@ priv fn paint_sign(mut b: ui.canvas.Ctx, sign: Sign, ink: ui.Color) {
             for i in 0..12u64 { let k = i.to_f64(); b.line(pt(12.5 + k, 10.5 + k * 0.56), pt(12.5 + k, 23.5 - k * 0.56), ui.canvas.StrokeStyle { width: 2.0, ink, caps: ui.CAP_ROUND }) }
         }
         .Pause => for x in [13.0f64, 21.0f64] { b.line(pt(x, 11.5), pt(x, 22.5), ui.canvas.StrokeStyle { width: 3.6, ink, caps: ui.CAP_ROUND }) }
+        // A turn around a 10: ten seconds back, or on.
         .Back | .On => {
             let m = if sign is .Back { 1.0 } else { -1.0 }
-            for x in [16.0f64, 23.0f64] { b.line(pt(17.0 + m * (x - 17.0), 11.5), pt(17.0 + m * (x - 23.0 + 0.5), 17.0), pen); b.line(pt(17.0 + m * (x - 23.0 + 0.5), 17.0), pt(17.0 + m * (x - 17.0), 22.5), pen) }
+            let thin = ui.canvas.StrokeStyle { width: 1.6, ink, caps: ui.CAP_ROUND }
+            if sign is .Back { b.arc(pt(17.0, 18.0), 9.0, -1.5708, 3.9, thin) } else { b.arc(pt(17.0, 18.0), 9.0, -0.7584, 4.7124, thin) }
+            b.line(pt(17.0 - m * 0.5, 9.0), pt(17.0 + m * 3.0, 5.6), thin); b.line(pt(17.0 - m * 0.5, 9.0), pt(17.0 + m * 3.0, 12.4), thin)
+            let digit = ui.canvas.StrokeStyle { width: 1.4, ink, caps: ui.CAP_ROUND }
+            b.line(pt(12.4, 15.9), pt(13.8, 14.9), digit); b.line(pt(13.8, 14.9), pt(13.8, 21.3), digit)
+            b.cubic_bezier(pt(19.0, 14.9), pt(15.9, 14.9), pt(15.9, 21.3), pt(19.0, 21.3), digit)
+            b.cubic_bezier(pt(19.0, 14.9), pt(22.1, 14.9), pt(22.1, 21.3), pt(19.0, 21.3), digit)
         }
         .Sound | .Quiet => {
             for l in [(9.0f64, 14.5f64, 12.5f64, 14.5f64), (12.5, 14.5, 17.0, 10.5), (17.0, 10.5, 17.0, 23.5), (17.0, 23.5, 12.5, 19.5), (12.5, 19.5, 9.0, 19.5), (9.0, 19.5, 9.0, 14.5)] { b.line(pt(l.0, l.1), pt(l.2, l.3), pen) }
@@ -80,14 +87,16 @@ priv fn paint_sign(mut b: ui.canvas.Ctx, sign: Sign, ink: ui.Color) {
             }
         }
         .New => { b.line(pt(17.0, 8.5), pt(17.0, 18.5), pen); b.line(pt(12.5, 14.2), pt(17.0, 18.7), pen); b.line(pt(21.5, 14.2), pt(17.0, 18.7), pen); b.line(pt(10.0, 23.0), pt(24.0, 23.0), pen) }
+        // Up and down, as on a TV remote.
         .Before | .After => {
             let m = if sign is .After { 1.0 } else { -1.0 }
-            for i in 0..9u64 { let k = i.to_f64(); b.line(pt(17.0 + m * (k - 6.0), 11.5 + k * 0.6), pt(17.0 + m * (k - 6.0), 22.5 - k * 0.6), ui.canvas.StrokeStyle { width: 1.8, ink, caps: ui.CAP_ROUND }) }
-            b.line(pt(17.0 + m * 5.5, 11.5), pt(17.0 + m * 5.5, 22.5), ui.canvas.StrokeStyle { width: 2.2, ink, caps: ui.CAP_ROUND })
+            let thick = ui.canvas.StrokeStyle { width: 2.2, ink, caps: ui.CAP_ROUND }
+            b.line(pt(10.5, 17.0 - m * 3.2), pt(17.0, 17.0 + m * 3.2), thick); b.line(pt(23.5, 17.0 - m * 3.2), pt(17.0, 17.0 + m * 3.2), thick)
         }
+        // Back to the very start.
         .Again => {
-            b.arc(pt(17.0, 17.0), 6.6, -1.9, 3.4, pen)
-            b.line(pt(14.9, 10.7), pt(18.6, 8.6), pen); b.line(pt(14.9, 10.7), pt(17.6, 13.8), pen)
+            for i in 0..9u64 { let k = i.to_f64(); b.line(pt(23.0 - k, 11.5 + k * 0.6), pt(23.0 - k, 22.5 - k * 0.6), ui.canvas.StrokeStyle { width: 1.8, ink, caps: ui.CAP_ROUND }) }
+            b.line(pt(11.5, 11.5), pt(11.5, 22.5), ui.canvas.StrokeStyle { width: 2.2, ink, caps: ui.CAP_ROUND })
         }
     }
 }

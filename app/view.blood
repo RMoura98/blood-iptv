@@ -92,6 +92,7 @@ priv fn setup(s: Desk, mut v: ui.View<Msg>) {
         let bad = v.style(words(c.blood, 13.0, ui.FACE_MEDIUM))
         v.col("form", ui.Box { w: .Fixed(400.0), gap: 18.0 }) { mut v =>
             v.col("head", ui.Box { gap: 6.0 }) { mut v =>
+                if s.cfg.providers.len() == 0 && !(s.editing is .Some(_)) { logo(mut v, "logo", c.ground); v.spacer("under", .Fixed(1.0), .Fixed(8.0)) }
                 v.text("title", if s.editing is .Some(_) { "Change provider" } else if s.cfg.providers.len() > 0 { "Add a provider" } else { "Connect your provider" }, big)
                 v.text("sub", if s.by_link { "Paste the playlist link they gave you." } else { "Use the Xtream login they gave you." }, small)
             }
@@ -513,13 +514,14 @@ priv fn controls(s: Desk, mut v: ui.View<Msg>) {
     // Where the hint goes: this far from the left, or from the right when negative.
     let spot: f32 = 0.0
     v.col("over", ui.Box { h: .Fill }) { mut v =>
-        v.col("names", ui.Box { h: .Fixed(120.0), gap: 4.0, pad: ui.Insets.xy(20.0, 16.0), style: above }) { mut v =>
+        // Each fade is two on top of each other: dark behind the words, and soft where it ends.
+        v.col("top", ui.Box { h: .Fixed(150.0), style: above }) { mut v => v.col("names", ui.Box { h: .Fill, gap: 4.0, pad: ui.Insets.xy(20.0, 16.0), style: above }) { mut v =>
             line(mut v, "title", s.title, inner, title, ui.Font.sized(18.0, ui.FACE_SEMIBOLD))
             if s.now_on.len() > 0 && s.now_on != s.title { line(mut v, "now", s.now_on, inner, small, ui.Font.sized(13.0, ui.FACE_REGULAR)) }
-        }
+        } }
         v.spacer("clear", .Fill, .Fill)
         if s.choosing { v.row("menu", ui.Box { justify: .End, pad: ui.Insets.xy(20.0, 0.0) }) { mut v => gear_menu(s, mut v) } }
-        v.col("low", ui.Box { h: .Fixed(140.0), justify: .End, gap: 6.0, pad: ui.Insets { left: 20.0, top: 0.0, right: 20.0, bottom: 10.0 }, style: below }) { mut v =>
+        v.col("foot", ui.Box { h: .Fixed(180.0), style: below }) { mut v => v.col("low", ui.Box { h: .Fill, justify: .End, gap: 6.0, pad: ui.Insets { left: 20.0, top: 0.0, right: 20.0, bottom: 10.0 }, style: below }) { mut v =>
             seek_line(s, inner, mut v)
             v.row("keys", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
                 v.on_click(.Nothing)
@@ -552,7 +554,7 @@ priv fn controls(s: Desk, mut v: ui.View<Msg>) {
                 let from = right.len().to_f32() * 38.0 + 16.0
                 for b in right { if tool(mut v, b.0, b.1, b.2, b.3.clone()) { hint = b.1.clone(); spot = 0.0 - from }; from -= 38.0 }
             }
-        }
+        } }
     }
     // The name of the button under the mouse.
     if hint.len() > 0 && !s.choosing {
