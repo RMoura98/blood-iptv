@@ -99,6 +99,7 @@ priv fn read_ask(fd: std.os.Fd) -> Option<Ask> needs { Outside } {
 
 pub fn serve_client(cfg: Config, hub: Shared<Mutex<State>>, starts: std.sync.Channel<(u64, u64)>, fd: std.os.Fd, peer: u32) needs { Outside } {
     let .Some(a) = read_ask(fd) else { return }
+    std.sys.Stdio.eprintln("  ask ${std.sys.Clock.now() / 1_000_000 % 1_000_000} ${stem(a.path).len()} ...${a.path[std.num.max(a.path.len(), 24) - 24..a.path.len()]}")
     if a.method == "OPTIONS" { reply(fd, "204 No Content", "text/plain", ""); return }
     if a.method == "HEAD" { let _ = send_head(fd, "200 OK", "application/octet-stream", .None); return }
     if a.method != "GET" && a.method != "POST" { reply(fd, "405 Method Not Allowed", "text/plain", ""); return }
@@ -198,6 +199,7 @@ priv fn hls(cfg: Config, hub: Shared<Mutex<State>>, starts: std.sync.Channel<(u6
         if s.running(id, run) is .Some(i) { playlist(s.lives[i], prefix) } else { "" }
     })
     if text.len() == 0 { unavailable(fd); return }
+    std.sys.Stdio.eprintln("  LIST ${text.replace("\n", "|")[0..std.num.min(text.len(), 420)]}")
     reply(fd, "200 OK", "application/vnd.apple.mpegurl", text)
 }
 

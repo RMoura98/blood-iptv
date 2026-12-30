@@ -126,6 +126,12 @@ void tv_state(TvState *out) {
         started = YES;
         if (wanted) [player playImmediatelyAtRate:1];
     }
+    static int n; if (getenv("PROBE") && n++ % 4 == 0) {
+        NSValue *l = item.loadedTimeRanges.firstObject;
+        CMTimeRange r = l ? l.CMTimeRangeValue : kCMTimeRangeZero;
+        AVPlayerItemErrorLogEvent *e = item.errorLog.events.lastObject;
+        fprintf(stderr, "  p status=%ld tc=%ld why=%s loaded=%.1f+%.1f pos=%.1f disp=%d access=%lu err=%s %ld\n", (long)item.status, (long)player.timeControlStatus, player.reasonForWaitingToPlay.UTF8String ?: "-", CMTimeGetSeconds(r.start), CMTimeGetSeconds(r.duration), CMTimeGetSeconds(item.currentTime), layer.readyForDisplay, (unsigned long)item.accessLog.events.count, e.errorComment.UTF8String ?: "-", (long)e.errorStatusCode);
+    }
     out->playing = player.rate > 0;
     out->waiting = player.timeControlStatus == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate;
 }
