@@ -6,12 +6,12 @@ pub const LIST_MAX: u64 = 300
 /// This close to the newest moment still counts as live, in seconds.
 pub const LIVE_SLACK: f64 = 8.0
 
-@derive(Copy, Eq) pub enum Phase { Setup, Loading, Ready }
+@derive(Copy, Eq) pub enum Phase { Setup, Loading, Ready, Settings }
 @derive(Copy, Eq) pub enum Tab { All, Groups, Favourites }
 @derive(Copy, Eq) pub enum Section { Tv, Movies, Series, Tapes }
 /// What is on screen: a channel as it airs, one of its past programmes, or a film or episode.
 @derive(Copy, Eq) pub enum Kind { Live, Past, Film }
-@derive(Copy, Eq) pub enum Entry { Address, Username, Password, Guide }
+@derive(Copy, Eq) pub enum Entry { Name, Address, Username, Password, Guide }
 
 pub struct Row {
     pub id: u64
@@ -54,6 +54,10 @@ pub struct Place { pub id: u64, pub at: f64, pub of: f64 }
 pub struct Memory {
     pub channel: u64 = 0
     pub places: Vec<Place> = []
+    /// Whether to look for a newer version once a day.
+    pub updates: bool = true
+    /// The left side is only a strip of logos.
+    pub folded: bool = false
 }
 
 pub enum Msg {
@@ -61,8 +65,19 @@ pub enum Msg {
     Edit(Entry, str)
     SwapKind
     Connect
-    ChangeProvider
-    BackToTv
+    Settings
+    /// Out of the login form or the settings.
+    Leave
+    AddProvider
+    EditProvider(u64)
+    /// Again to be sure.
+    DropProvider(u64)
+    Reload
+    /// Minutes of live TV to keep.
+    Rewind(u64)
+    CheckUpdates(bool)
+    CheckNow
+    GetUpdate
     Search(str)
     Show(Tab)
     Enter(u64)
@@ -89,10 +104,24 @@ pub enum Msg {
     Prefer(str)
     Wide
     Narrow
+    Fold
 }
 
 pub struct Desk {
     pub phase: Phase = .Setup
+    /// The settings in use, with every provider.
+    pub cfg: blood_iptv.Config = blood_iptv.Config { username: "", password: "", providers: [] }
+    pub suppliers: Vec<Supplier> = []
+    /// The provider in the login form, or none for a new one.
+    pub editing: Option<u64> = .None
+    /// The login being tried was just typed in.
+    pub typing: bool = false
+    /// The provider that a second click removes.
+    pub dropping: Option<u64> = .None
+    /// A version newer than this one, and how the last check went.
+    pub newest: str = ""
+    pub checked: str = "Not checked yet"
+    pub name: str = ""
     pub by_link: bool = false
     pub address: str = ""
     pub username: str = ""
@@ -222,6 +251,9 @@ pub fn Desk.star(mut d: Desk, id: u64) {
 pub fn Desk.waiting(d: Desk) -> bool {
     d.phase is .Loading || (d.phase is .Ready && d.fetching && !d.wide) || (d.phase is .Ready && d.current is .Some(_) && (!d.picture || d.lost))
 }
+
+/// How wide the left side is.
+pub fn Desk.side(d: Desk) -> f32 { if d.memory.folded { STRIP } else { SIDE } }
 
 pub fn Section.index(s: Section) -> u64 { match s { .Tv => 0, .Movies => 1, .Series => 2, .Tapes => 3 } }
 

@@ -12,6 +12,9 @@ pub struct Desktop {
     pub guided: u64 = 0
     pub shelved: Vec<Shelved> = []
     pub logos: Vec<Logo> = []
+    /// Goes up each time GitHub was asked, with the version it named.
+    pub checked: u64 = 0
+    pub latest: str = ""
 }
 
 /// A list the window asked for: movies, series, or a series' episodes.
@@ -71,7 +74,7 @@ pub fn main() -> u8 {
         Shared.with_mutex(hub, { mut s => s.takes = earlier.clone() })
         let post = std.sync.Shared.new_mutex(Desktop {})
         defer std.sync.Shared.release_mutex(move post)
-        let logins: std.sync.Channel<blood_iptv.Config> = std.sync.Channel.new(0)
+        let logins: std.sync.Channel<Login> = std.sync.Channel.new(0)
         defer std.sync.Channel.release(move logins)
         let asks: std.sync.Channel<u64> = std.sync.Channel.new(0)
         defer std.sync.Channel.release(move asks)
@@ -83,16 +86,21 @@ pub fn main() -> u8 {
         let logo_dir = std.path.join(dir, "logos")
         std.sys.Fs.make_dir_all(logo_dir) ?? ()
 
+        let checks: std.sync.Channel<u64> = std.sync.Channel.new(0)
+        defer std.sync.Channel.release(move checks)
+
         let d = Desk {}
+        d.cfg = blank.clone()
         d.memory = std.json.decode<Memory>(std.sys.Fs.read_text(std.path.join(dir, "memory.json")) ?? "{}") ?? Memory {}
         d.favourites = std.json.decode<Vec<u64>>(std.sys.Fs.read_text(stars) ?? "[]") ?? []
         let text = std.sys.Fs.read_text(settings) ?? ""
         if text.len() > 0 {
             if (try std.json.decode<blood_iptv.Config>(text)) is .Ok(saved) {
                 if saved.providers.len() > 0 {
-                    fill_form(mut d, saved)
+                    d.cfg = with_login(saved, blank)
+                    d.quality = saved.quality.clone()
                     d.phase = .Loading
-                    let _ = logins.try_send(with_login(saved, blank))
+                    let _ = logins.try_send(Login { cfg: d.cfg.clone(), at: .None })
                 }
             }
         }
@@ -103,11 +111,12 @@ pub fn main() -> u8 {
             let guide = fork { guide_all(hub, post, asks) }
             let whole = fork { keep_guide(hub, post) }
             let shelves = fork { shelve_all(hub, post, wishes) }
+            let news = fork { watch_updates(post, checks) }
             let art1 = fork { fetch_logos(post, pictures, logo_dir) }
             let art2 = fork { fetch_logos(post, pictures, logo_dir) }
             let art3 = fork { fetch_logos(post, pictures, logo_dir) }
             let art4 = fork { fetch_logos(post, pictures, logo_dir) }
-            window(mut d, hub, post, logins, asks, wishes, pictures, blank, base, dir)
+            window(mut d, hub, post, logins, asks, wishes, pictures, checks, blank, base, dir)
             // Recordings and downloads would otherwise keep the scope open.
             Tv.close()
             let _ = blood_iptv.clear_buffer(blood_iptv.buffer_path(blank))
@@ -117,6 +126,7 @@ pub fn main() -> u8 {
             guide.join_ok()
             whole.join_ok()
             shelves.join_ok()
+            news.join_ok()
             art1.join_ok()
             art2.join_ok()
             art3.join_ok()
@@ -136,30 +146,43 @@ priv fn with_login(saved: blood_iptv.Config, blank: blood_iptv.Config) -> blood_
     c
 }
 
-priv fn fill_form(mut d: Desk, c: blood_iptv.Config) {
-    d.by_link = c.providers[0].kind == "m3u"
-    d.address = c.providers[0].url.clone()
-    d.username = c.providers[0].username.clone()
-    d.password = c.providers[0].password.clone()
-    d.guide_link = c.providers[0].guide_url.clone()
-    d.quality = c.quality.clone()
+/// Puts a provider in the login form, or empties it for a new one.
+priv fn fill_form(mut d: Desk, at: Option<u64>) {
+    let p = if at is .Some(i) && i < d.cfg.providers.len() { d.cfg.providers[i].clone() } else { blood_iptv.Provider { url: "" } }
+    d.editing = at
+    d.name = p.name.clone()
+    d.by_link = p.kind == "m3u"
+    d.address = p.url.clone()
+    d.username = p.username.clone()
+    d.password = p.password.clone()
+    d.guide_link = p.guide_url.clone()
 }
 
-/// Tries each login sent from the window. A good one replaces the current provider and is saved.
-priv fn connect_all(hub: Shared<Mutex<blood_iptv.State>>, post: Shared<Mutex<Desktop>>, logins: std.sync.Channel<blood_iptv.Config>, settings: str) needs { blood_iptv.Outside } {
+/// Tries each set of providers sent from the window. A good one replaces the current set and is saved.
+priv fn connect_all(hub: Shared<Mutex<blood_iptv.State>>, post: Shared<Mutex<Desktop>>, logins: std.sync.Channel<Login>, settings: str) needs { blood_iptv.Outside } {
     loop {
-        let cfg = logins.recv() catch { _ => return }
-        let found = blood_iptv.try_catalog(cfg)
-        let problem = ""
-        if found.stations.len() == 0 {
-            problem = if found.problems.len() > 0 { found.problems[0].clone() } else { "it has no live channels" }
-        } else {
-            save(settings, std.json.encode<blood_iptv.Config>(cfg))
-            Shared.with_mutex(hub, { mut s => s.replace(cfg, found.clone()) })
+        let l = logins.recv() catch { _ => return }
+        let found = blood_iptv.try_catalog(l.cfg)
+        let problem = verdict(found, l.at)
+        if problem.len() == 0 {
+            save(settings, std.json.encode<blood_iptv.Config>(l.cfg))
+            Shared.with_mutex(hub, { mut s => s.replace(l.cfg, found.clone()) })
         }
         Shared.with_mutex(post, { mut p => p.tried += 1; p.problem = problem.clone() })
     }
 }
+
+/// Sends a set of providers off to be tried.
+priv fn try_login(mut d: Desk, logins: std.sync.Channel<Login>, move cfg: blood_iptv.Config, at: Option<u64>) needs { Tv } {
+    d.problem = ""
+    d.dropping = .None
+    d.phase = .Loading
+    d.current = .None
+    Tv.close()
+    let _ = logins.try_send(Login { cfg: move cfg, at })
+}
+
+priv fn save_settings(d: Desk, dir: str) needs { blood_iptv.Outside } { save(std.path.join(dir, "settings.json"), std.json.encode<blood_iptv.Config>(d.cfg)) }
 
 /// Looks up the programmes of the channel being watched.
 priv fn guide_all(hub: Shared<Mutex<blood_iptv.State>>, post: Shared<Mutex<Desktop>>, asks: std.sync.Channel<u64>) needs { blood_iptv.Outside } {
@@ -216,7 +239,7 @@ priv fn shelve_all(hub: Shared<Mutex<blood_iptv.State>>, post: Shared<Mutex<Desk
 
 priv fn window(
     mut d: Desk, hub: Shared<Mutex<blood_iptv.State>>, post: Shared<Mutex<Desktop>>,
-    logins: std.sync.Channel<blood_iptv.Config>, asks: std.sync.Channel<u64>, wishes: std.sync.Channel<Wish>, pictures: std.sync.Channel<str>,
+    logins: std.sync.Channel<Login>, asks: std.sync.Channel<u64>, wishes: std.sync.Channel<Wish>, pictures: std.sync.Channel<str>, checks: std.sync.Channel<u64>,
     blank: blood_iptv.Config, base: str, dir: str,
 ) needs { blood_iptv.Outside, std.sys.Env, ui.WindowHost, Tv } {
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
@@ -229,6 +252,8 @@ priv fn window(
     let guide_due: u64 = 0
     let names_due: u64 = 0
     let tapes_due: u64 = 0
+    let asked: u64 = 0
+    let checks_due: u64 = 0
     let saved = std.json.encode<Memory>(d.memory)
     let save_due: u64 = 0
     let fetching_logos: u64 = 0
@@ -237,7 +262,7 @@ priv fn window(
     while r.next(mut d,
         { _, mut sh => sh.window(ui.app.MAIN, "Blood IPTV", 1180.0, 720.0) },
         { _, s, mut v => draw(s, mut v) },
-        { mut s, move m, mut cmds => act(mut s, move m, mut cmds, logins, asks, wishes, blank, base, dir, hub) },
+        { mut s, move m, mut cmds => act(mut s, move m, mut cmds, logins, asks, wishes, checks, blank, base, dir, hub) },
     ) {
         let now = std.sys.Clock.now()
         // Smooth while the drop falls, idle the rest of the time. Between frames the loop
@@ -255,9 +280,16 @@ priv fn window(
         })
         if got is .Some(problem) {
             if problem.len() > 0 {
-                d.problem = "That didn't work: $problem."
-                d.phase = .Setup
+                // Unless one was just typed in, this isn't about any one login.
+                if !d.typing && d.cfg.providers.len() > 0 {
+                    d.suppliers = suppliers(d.cfg, blood_iptv.Catalog.empty())
+                    fill_form(mut d, .Some(0))
+                }
+                d.phase = if d.cfg.providers.len() > 1 && !d.typing { .Settings } else { .Setup }
+                d.problem = if d.phase is .Settings { "No provider answered: $problem. Check your internet connection, then reload." } else { "That didn't work: $problem." }
             } else {
+                d.cfg = Shared.with_mutex(hub, { mut s => s.cfg.clone() })
+                d.suppliers = Shared.with_mutex(hub, { mut s => suppliers(s.cfg, s.catalog) })
                 d.books = [channels_of(hub), Book {}, Book {}, d.books[3].clone()]
                 d.section = .Tv
                 d.series = ""
@@ -269,7 +301,25 @@ priv fn window(
                 let last = d.memory.channel
                 if d.rows.find_index({ x => x.id == last }) is .Some(_) { play(mut d, last, asks, blank, base) }
                 else if autoplay { play(mut d, d.rows[0].id, asks, blank, base) }
+                if d.suppliers.find_index({ x => x.bad }) is .Some(i) {
+                    d.toast = "${d.suppliers[i].name} didn't answer, so its channels are missing."
+                    d.toast_until = now + 8 * blood_iptv.SECOND_NS
+                }
             }
+            d.typing = false
+        }
+        if d.memory.updates && now > checks_due {
+            checks_due = now + 24 * 3600 * blood_iptv.SECOND_NS
+            let _ = checks.try_send(1)
+        }
+        let news: Option<str> = Shared.with_mutex(post, { mut p =>
+            if p.checked == asked { return .None }
+            asked = p.checked
+            .Some(p.latest.clone())
+        })
+        if news is .Some(tag) {
+            d.newest = if newer(tag, VERSION) { tag.clone() } else { "" }
+            d.checked = if tag.len() == 0 { "GitHub didn't answer" } else if d.newest.len() > 0 { "A newer version is out" } else { "This is the newest version" }
         }
         take_shelves(mut d, hub, post)
         let came: Vec<Logo> = Shared.with_mutex(post, { mut p => let all = p.logos.clone(); p.logos = []; all })
@@ -442,7 +492,7 @@ priv fn watch(mut d: Desk, start: i64, hub: Shared<Mutex<blood_iptv.State>>, bla
 /// Brings the window up to date, four times a second.
 priv fn tick(mut d: Desk, hub: Shared<Mutex<blood_iptv.State>>, post: Shared<Mutex<Desktop>>, now: u64) needs { Tv, blood_iptv.Outside } {
     if d.wide || !(d.phase is .Ready) { Tv.inset(0.0, 0.0, 0.0, 0.0, 0.0, FRAME) }
-    else { Tv.inset(SIDE.to_f64(), GAP.to_f64(), GAP.to_f64(), (if d.current is .Some(_) { BAR } else { GAP }).to_f64(), ROUND.to_f64(), FRAME) }
+    else { Tv.inset(d.side().to_f64(), GAP.to_f64(), GAP.to_f64(), (if d.current is .Some(_) { BAR } else { GAP }).to_f64(), ROUND.to_f64(), FRAME) }
     Tv.state(mut d.tv)
     if d.toast.len() > 0 && now > d.toast_until { d.toast = "" }
     let .Some(id) = d.current else { return }
@@ -525,13 +575,14 @@ priv fn tick(mut d: Desk, hub: Shared<Mutex<blood_iptv.State>>, post: Shared<Mut
 }
 
 priv fn act(
-    mut d: Desk, move m: Msg, mut cmds: ui.Cmds<Msg>, logins: std.sync.Channel<blood_iptv.Config>,
-    asks: std.sync.Channel<u64>, wishes: std.sync.Channel<Wish>, blank: blood_iptv.Config, base: str, dir: str,
+    mut d: Desk, move m: Msg, mut cmds: ui.Cmds<Msg>, logins: std.sync.Channel<Login>,
+    asks: std.sync.Channel<u64>, wishes: std.sync.Channel<Wish>, checks: std.sync.Channel<u64>, blank: blood_iptv.Config, base: str, dir: str,
     hub: Shared<Mutex<blood_iptv.State>>,
 ) needs { Tv, blood_iptv.Outside } {
     match move m {
         .Nothing => ()
         .Edit(which, text) => match which {
+            .Name => d.name = text.clone()
             .Address => d.address = text.clone()
             .Username => d.username = text.clone()
             .Password => d.password = text.clone()
@@ -539,25 +590,59 @@ priv fn act(
         }
         .SwapKind => { d.by_link = !d.by_link; d.problem = "" }
         .Connect => {
-            let c = blank.clone()
-            c.quality = d.quality.clone()
-            c.providers = [blood_iptv.Provider {
-                name: "My provider", kind: if d.by_link { "m3u" } else { "xtream" }, url: d.address.trim().clone()
+            let c = d.cfg.clone()
+            let p = blood_iptv.Provider {
+                name: if d.name.trim().len() > 0 { d.name.trim().clone() } else { blood_iptv.safe_name(d.address.trim()) }
+                kind: if d.by_link { "m3u" } else { "xtream" }, url: d.address.trim().clone()
                 username: if d.by_link { "" } else { d.username.trim().clone() }, password: if d.by_link { "" } else { d.password.trim().clone() }
                 guide_url: if d.by_link { d.guide_link.trim().clone() } else { "" }
-            }]
+            }
+            let at = d.editing ?? c.providers.len()
+            if at < c.providers.len() {
+                // What the form doesn't show stays as it was.
+                p.backup_urls = c.providers[at].backup_urls.clone()
+                p.max_connections = c.providers[at].max_connections
+                c.providers[at] = move p
+            } else { c.providers.push(move p) }
             if d.address.trim().len() == 0 { d.problem = if d.by_link { "Paste the playlist link first." } else { "Fill in the server address first." } }
             else if c.problem() is .Some(why) { d.problem = "Check this: $why." }
-            else {
-                d.problem = ""
-                d.phase = .Loading
+            else { d.typing = true; try_login(mut d, logins, move c, .Some(at)) }
+        }
+        .Settings => { d.phase = .Settings; d.problem = ""; d.dropping = .None }
+        .Leave => {
+            // The form goes back to the settings, and those to the channels.
+            d.problem = ""
+            d.dropping = .None
+            if d.phase is .Setup { d.phase = .Settings } else if d.rows.len() > 0 || d.books[0].rows.len() > 0 { d.phase = .Ready }
+        }
+        .AddProvider => { fill_form(mut d, .None); d.problem = ""; d.phase = .Setup }
+        .EditProvider(i) => { fill_form(mut d, .Some(i)); d.problem = ""; d.phase = .Setup }
+        .DropProvider(i) => if !(d.dropping is .Some(k) && k == i) { d.dropping = .Some(i) } else {
+            let c = d.cfg.clone()
+            let _ = try c.providers.remove(i)
+            d.cfg = c.clone()
+            save_settings(d, dir)
+            if c.providers.len() > 0 { try_login(mut d, logins, move c, .None) } else {
+                Shared.with_mutex(hub, { mut s => s.replace(c, blood_iptv.Catalog.empty()) })
+                d.books = [Book {}, Book {}, Book {}, d.books[3].clone()]
+                d.show_list(Book {})
+                d.suppliers = []
+                d.dropping = .None
                 d.current = .None
                 Tv.close()
-                let _ = logins.try_send(move c)
+                fill_form(mut d, .None)
+                d.phase = .Setup
             }
         }
-        .ChangeProvider => { d.phase = .Setup; d.problem = ""; d.current = .None; Tv.close() }
-        .BackToTv => { d.phase = .Ready; d.problem = "" }
+        .Reload => { let c = d.cfg.clone(); try_login(mut d, logins, move c, .None) }
+        .Rewind(m) => {
+            d.cfg.buffer_minutes = m
+            Shared.with_mutex(hub, { mut s => s.cfg.buffer_minutes = m })
+            save_settings(d, dir)
+        }
+        .CheckUpdates(on) => { d.memory.updates = on; if !on { d.newest = ""; d.checked = "Not checking" } else { d.checked = "Checking"; let _ = checks.try_send(1) } }
+        .CheckNow => { d.checked = "Checking"; let _ = checks.try_send(1) }
+        .GetUpdate => Tv.browse(std.bytes.of_str("https://github.com/RMoura98/blood-iptv/releases/latest"))
         .Search(text) => { d.query = text.clone(); d.sift() }
         .Show(t) => { d.tab = t; d.group = .None; d.sift() }
         .Enter(g) => { d.group = .Some(g); d.sift() }
@@ -572,7 +657,7 @@ priv fn act(
             if d.fetching { wish(d, wishes, hub, "", 0) }
         }
         .LeaveSeries => { d.series = ""; d.fetching = false; d.shelf_problem = ""; d.show_list(d.books[2].clone()) }
-        .Guide => { d.guide = !d.guide && d.channel() is .Some(_); d.earlier = false }
+        .Guide => { d.guide = !d.guide && d.channel() is .Some(_); d.earlier = false; if d.guide { d.memory.folded = false } }
         .Earlier(on) => d.earlier = on
         .Watch(start) => watch(mut d, start, hub, blank, base)
         .Play(id) => {
@@ -608,7 +693,8 @@ priv fn act(
             if q != d.quality {
                 d.quality = q.clone()
                 Shared.with_mutex(hub, { mut s => s.prefer(q) })
-                save(std.path.join(dir, "settings.json"), std.json.encode<blood_iptv.Config>(Shared.with_mutex(hub, { mut s => s.cfg.clone() })))
+                d.cfg.quality = q.clone()
+                save_settings(d, dir)
                 // The buffer stays, so a viewer who is behind keeps their place.
                 if d.kind is .Live && d.current is .Some(_) {
                     let behind = d.tv.end - d.tv.pos
@@ -619,6 +705,7 @@ priv fn act(
         }
         .Details => d.details = !d.details
         .Mute => { d.muted = !d.muted; Tv.mute(if d.muted { 1 } else { 0 }) }
+        .Fold => { d.memory.folded = !d.memory.folded; d.guide = false }
         .Wide => { d.wide = !d.wide; cmds.fullscreen() }
         .Narrow => if d.wide { d.wide = false; cmds.fullscreen() }
     }

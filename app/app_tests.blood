@@ -121,3 +121,21 @@ test "logos are asked for once, and letters stand in" {
     assert initials("RTP 1") == "R1" && initials("sic") == "S" && initials("Sport TV 1") == "ST"
     assert fit_logo(std.bytes.of_str("not a picture")).len() == 0
 }
+
+test "a newer version is told from an older one" {
+    assert newer("v0.5.1", "0.5.0")
+    assert newer("v0.10.0", "0.9.9")
+    assert !newer("v0.5.0", "0.5.0")
+    assert !newer("v0.4.9", "0.5.0")
+    assert !newer("", "0.5.0")
+    assert !newer("nightly", "0.5.0")
+}
+
+test "a login that fails is told apart from the others" {
+    let c = blood_iptv.Catalog.empty()
+    c.accounts = [blood_iptv.Account { limit: 1, offset_s: 0, loaded: false, root: "" }, blood_iptv.Account { limit: 1, offset_s: 0, loaded: true, root: "" }, blood_iptv.Account { limit: 1, offset_s: 0, loaded: false, root: "" }]
+    c.problems = ["first", "third"]
+    assert verdict(c, .Some(2)) == "third"
+    assert verdict(c, .Some(1)) == "first"
+    assert verdict(c, .None) == "first"
+}

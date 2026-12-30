@@ -9,6 +9,7 @@
 #endif
 #include <windows.h>
 #include <commctrl.h>
+#include <shellapi.h>
 #include <d3d11.h>
 #include <d3d10.h>
 #include <dcomp.h>
@@ -346,6 +347,13 @@ void tv_state(TvState *out) {
 }
 
 // This computer's time zone at a moment, in seconds ahead of UTC.
+void tv_browse(const uint8_t *url, size_t n) {
+    wchar_t w[512];
+    int k = MultiByteToWideChar(CP_UTF8, 0, (const char *)url, (int)n, w, 511);
+    if (k <= 0) return;
+    w[k] = 0;
+    ShellExecuteW(nullptr, L"open", w, nullptr, nullptr, SW_SHOWNORMAL);
+}
 int32_t tv_zone(double at) {
     ULONGLONG n = (ULONGLONG)((at + 11644473600.0) * 1e7);
     FILETIME f = { (DWORD)n, (DWORD)(n >> 32) }, g;

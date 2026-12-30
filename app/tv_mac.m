@@ -159,4 +159,9 @@ void tv_state(TvState *out) {
 }
 
 // This Mac's time zone at a moment, in seconds ahead of UTC.
+void tv_browse(const uint8_t *url, size_t n) {
+    NSString *s = [[NSString alloc] initWithBytes:url length:n encoding:NSUTF8StringEncoding];
+    NSURL *to = s ? [NSURL URLWithString:s] : nil;
+    if (to) [NSWorkspace.sharedWorkspace openURL:to];
+}
 int32_t tv_zone(double at) { return (int32_t)[NSTimeZone.localTimeZone secondsFromGMTForDate:[NSDate dateWithTimeIntervalSince1970:at]]; }

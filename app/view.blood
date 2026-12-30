@@ -2,6 +2,8 @@
 namespace blood_iptv.app
 
 pub const SIDE: f32 = 320.0
+/// The left side when folded: just the logos.
+pub const STRIP: f32 = 78.0
 pub const BAR: f32 = 104.0
 /// The picture is a rounded panel this far from the window's edges.
 pub const GAP: f32 = 10.0
@@ -39,6 +41,7 @@ pub fn draw(s: Desk, mut v: ui.View<Msg>) {
         .Setup => setup(s, mut v)
         .Loading => loading(mut v)
         .Ready => ready(s, mut v)
+        .Settings => settings_page(s, mut v)
     }
 }
 
@@ -84,7 +87,7 @@ priv fn setup(s: Desk, mut v: ui.View<Msg>) {
         let bad = v.style(words(c.blood, 13.0, ui.FACE_MEDIUM))
         v.col("form", ui.Box { w: .Fixed(400.0), gap: 18.0 }) { mut v =>
             v.col("head", ui.Box { gap: 6.0 }) { mut v =>
-                v.text("title", "Connect your provider", big)
+                v.text("title", if s.editing is .Some(_) { "Change provider" } else if s.cfg.providers.len() > 0 { "Add a provider" } else { "Connect your provider" }, big)
                 v.text("sub", if s.by_link { "Paste the playlist link they gave you." } else { "Use the Xtream login they gave you." }, small)
             }
             if s.by_link {
@@ -96,11 +99,12 @@ priv fn setup(s: Desk, mut v: ui.View<Msg>) {
                 entry(mut v, "user", "Username", s.username, "", "", .Username)
                 entry(mut v, "pass", "Password", s.password, "", "", .Password)
             }
-            if s.problem.len() > 0 { v.text("bad", s.problem, bad) }
+            if s.cfg.providers.len() > 0 { entry(mut v, "name", "Name (optional)", s.name, "My provider", "", .Name) }
+            if s.problem.len() > 0 { v.text_box("bad", s.problem, .Fill, .Hug, bad) }
             primary(mut v, "go", "Connect", .Connect)
             v.row("other", ui.Box { justify: .Center, gap: 16.0 }) { mut v =>
                 quiet(mut v, "swap", if s.by_link { "Use an Xtream login instead" } else { "Use a playlist link instead" }, .SwapKind)
-                if s.rows.len() > 0 { quiet(mut v, "back", "Cancel", .BackToTv) }
+                if s.cfg.providers.len() > 0 { quiet(mut v, "back", "Cancel", .Leave) }
             }
         }
     }
@@ -157,7 +161,7 @@ priv fn tab(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg) 
 
 priv fn ready(s: Desk, mut v: ui.View<Msg>) {
     v.row("root", ui.Box { h: .Fill }) { mut v =>
-        if !s.wide { sidebar(s, mut v) }
+        if !s.wide { if s.memory.folded { strip(s, mut v) } else { sidebar(s, mut v) } }
         stage(s, mut v)
     }
     v.key(ui.KeyIn.Space, ui.Mods {}, .Toggle)
@@ -167,6 +171,7 @@ priv fn ready(s: Desk, mut v: ui.View<Msg>) {
     v.key(ui.KeyIn.Right, ui.Mods { shift: true }, .Skip(60))
     v.key(ui.KeyIn.Char { ch: 'g' }, ui.Mods {}, .Guide)
     v.key(ui.KeyIn.Char { ch: 'r' }, ui.Mods {}, .Tape(0))
+    v.key(ui.KeyIn.Char { ch: 'b' }, ui.Mods {}, .Fold)
     v.key(ui.KeyIn.Up, ui.Mods {}, .Zap(-1))
     v.key(ui.KeyIn.Down, ui.Mods {}, .Zap(1))
     v.key(ui.KeyIn.Escape, ui.Mods {}, .Narrow)
@@ -227,7 +232,10 @@ priv fn sidebar(s: Desk, mut v: ui.View<Msg>) {
         v.row("foot", ui.Box { align: .Center, pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
             v.text("count", "${s.rows.len()} ${match s.section { .Tv => "channels", .Movies => "movies", .Series => if s.series.len() > 0 { "episodes" } else { "series" }, .Tapes => if s.rows.len() == 1 { "recording" } else { "recordings" } }}", note)
             v.space()
-            quiet(mut v, "change", "Change provider", .ChangeProvider)
+            if s.newest.len() > 0 { chip(mut v, "new", "Update", true, .Settings); v.spacer("sp", .Fixed(6.0), .Fixed(1.0)) }
+            quiet(mut v, "settings", "Settings", .Settings)
+            v.spacer("sp2", .Fixed(6.0), .Fixed(1.0))
+            quiet(mut v, "fold", "‹", .Fold)
         }
     }
 }
@@ -323,6 +331,40 @@ priv fn groups(s: Desk, mut v: ui.View<Msg>) {
     }
 }
 
+/// A channel's logo, or its initials.
+priv fn badge(s: Desk, r: Row, mut v: ui.View<Msg>) {
+    let c = paint()
+    let tile = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x35303a, 1.0)), radius: 9.0 })
+    let blank = v.style(ui.Style {})
+    let letters = v.style(words(c.dim, 12.0, ui.FACE_SEMIBOLD))
+    let art = s.logos.get_cloned(r.logo) ?? ui.ImageId.none()
+    v.row("logo", ui.Box { w: .Fixed(LOGO_W), h: .Fixed(LOGO_H), align: .Center, justify: .Center, style: if art.is_none() { tile } else { blank } }) { mut v =>
+        if art.is_none() { v.text("letters", initials(r.title), letters) } else { v.image("art", ui.Size { w: LOGO_W, h: LOGO_H }, art) }
+    }
+}
+
+/// The left side folded away: the same list, as logos only.
+priv fn strip(s: Desk, mut v: ui.View<Msg>) {
+    let c = paint()
+    let side = v.style(ui.Style { bg: .Some(c.ground) })
+    let plain = v.style(row_style(false))
+    let lit = v.style(row_style(true))
+    v.col("strip", ui.Box { w: .Fixed(STRIP), h: .Fill, style: side }) { mut v =>
+        v.spacer("bar", .Fill, .Fixed(if on_windows() { 12.0 } else { 40.0 }))
+        v.scroll("logos", ui.Box { h: .Fill, pad: ui.Insets.xy(7.0, 0.0) }) { mut v =>
+            for n in 0..std.num.min(s.shown.len(), LIST_MAX) {
+                let r = s.rows[s.shown[n]].clone()
+                let on = s.current is .Some(id) && id == r.id
+                v.row_ix(r.id, ui.Box { h: .Fixed(48.0), align: .Center, justify: .Center, style: if on { lit } else { plain } }) { mut v =>
+                    v.on_click(.Play(r.id))
+                    badge(s, r, mut v)
+                }
+            }
+        }
+        v.row("foot", ui.Box { justify: .Center, pad: ui.Insets.xy(0.0, 8.0) }) { mut v => quiet(mut v, "unfold", "›", .Fold) }
+    }
+}
+
 priv fn channels(s: Desk, mut v: ui.View<Msg>) {
     let c = paint()
     let plain = v.style(row_style(false))
@@ -332,21 +374,13 @@ priv fn channels(s: Desk, mut v: ui.View<Msg>) {
     let note = v.style(words(c.faint, 11.5, ui.FACE_REGULAR))
     let star_off = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(c.faint), hover_color: .Some(c.ink), font: ui.Font.aligned(14.0, ui.FACE_REGULAR, .Center) })
     let star_on = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(c.blood), font: ui.Font.aligned(14.0, ui.FACE_REGULAR, .Center) })
-    let tile = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x35303a, 1.0)), radius: 9.0 })
-    let blank = v.style(ui.Style {})
-    let letters = v.style(words(c.dim, 12.0, ui.FACE_SEMIBOLD))
     for n in 0..std.num.min(s.shown.len(), LIST_MAX) {
         let r = s.rows[s.shown[n]].clone()
         let on = s.current is .Some(id) && id == r.id
         let small = s.second_line(r)
         v.row_ix(r.id, ui.Box { h: .Fixed(if small.len() > 0 { 48.0 } else { 40.0 }), align: .Center, gap: 10.0, pad: ui.Insets.xy(8.0, 0.0), style: if on { lit } else { plain } }) { mut v =>
             v.on_click(.Play(r.id))
-            if s.section is .Tv {
-                let art = s.logos.get_cloned(r.logo) ?? ui.ImageId.none()
-                v.row("logo", ui.Box { w: .Fixed(LOGO_W), h: .Fixed(LOGO_H), align: .Center, justify: .Center, style: if art.is_none() { tile } else { blank } }) { mut v =>
-                    if art.is_none() { v.text("letters", initials(r.title), letters) } else { v.image("art", ui.Size { w: LOGO_W, h: LOGO_H }, art) }
-                }
-            }
+            if s.section is .Tv { badge(s, r, mut v) }
             v.col("words", ui.Box { gap: 2.0 }) { mut v =>
                 let room = SIDE - 78.0 - (if s.section is .Tv { LOGO_W + 10.0 } else if s.deleting == r.id { 26.0 } else { 0.0 })
                 line(mut v, "name", r.title, room, if on { name_on } else { name }, ui.Font.sized(13.5, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }))
@@ -441,7 +475,7 @@ priv fn bar(s: Desk, mut v: ui.View<Msg>) {
         hover_bg: .Some(if live { c.blood } else { c.line }), font: ui.Font.aligned(11.5, ui.FACE_BOLD, .Center)
     })
     let time = v.style(ui.Style { color: .Some(c.dim), font: ui.Font.aligned(12.0, ui.FACE_TABULAR_MONO, .Right) })
-    let room = v.vp().w - (if s.wide { 0.0 } else { SIDE + GAP })
+    let room = v.vp().w - (if s.wide { 0.0 } else { s.side() + GAP })
     v.col("controls", ui.Box { h: .Fixed(BAR), pad: ui.Insets.xy(18.0, 12.0), gap: 10.0, style: panel }) { mut v =>
         v.row("about", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
             v.text("title", s.title, title)

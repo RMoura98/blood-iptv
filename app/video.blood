@@ -32,6 +32,8 @@ pub extern service Tv {
     fn seek(at: f64) = "tv_seek"
     /// Keeps the computer from falling asleep while recordings are planned.
     fn awake(on: i32) = "tv_awake"
+    /// Opens a web page in the browser.
+    fn browse(url: [u8]) = "tv_browse"
     fn zone(at: f64) -> i32 = "tv_zone"
     fn state(mut out: TvState) = "tv_state"
 }
