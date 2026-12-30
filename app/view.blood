@@ -55,18 +55,18 @@ priv fn loading(mut v: ui.View<Msg>) {
     }
 }
 
-priv fn entry(mut v: ui.View<Msg>, key: str, label: str, value: str, hint: str, which: Entry) {
+priv fn entry(mut v: ui.View<Msg>, key: str, label: str, value: str, hint: str, note: str, which: Entry) {
     let c = paint()
     let name = v.style(words(c.dim, 12.0, ui.FACE_MEDIUM))
-    let note = v.style(words(c.faint, 12.0, ui.FACE_REGULAR))
+    let small = v.style(words(c.faint, 12.0, ui.FACE_REGULAR))
     let box_style = v.style(ui.Style {
         bg: .Some(c.raised), border: .Some(c.line), border_w: 1.0, radius: 8.0
-        pad: ui.Insets.xy(10.0, 7.0), color: .Some(c.ink)
+        pad: ui.Insets.xy(10.0, 7.0), color: .Some(if value.len() > 0 { c.ink } else { c.faint })
     })
     v.col(key, ui.Box { gap: 6.0 }) { mut v =>
         v.text("name", label, name)
-        v.field("value", label, value, ui.FieldSpec { font: .Some(ui.Font.sized(14.0, ui.FACE_REGULAR)), style: box_style }) { move t => Msg.Edit(which, move t) }
-        if hint.len() > 0 { v.text("hint", hint, note) }
+        v.field("value", if hint.len() > 0 { hint } else { label }, value, ui.FieldSpec { font: .Some(ui.Font.sized(14.0, ui.FACE_REGULAR)), style: box_style }) { move t => Msg.Edit(which, move t) }
+        if note.len() > 0 { v.text("note", note, small) }
     }
 }
 
@@ -81,13 +81,13 @@ priv fn setup(s: Desk, mut v: ui.View<Msg>) {
                 v.text("title", "Connect your provider", big)
                 v.text("sub", if s.by_link { "Paste the playlist link they gave you." } else { "Use the Xtream login they gave you." }, small)
             }
-            if s.by_link { entry(mut v, "link", "Playlist link", s.address, "", .Address) }
+            if s.by_link { entry(mut v, "link", "Playlist link", s.address, "http://", "", .Address) }
             else {
-                entry(mut v, "server", "Server", s.address, "For example http://tv.example.com:8080", .Address)
-                entry(mut v, "user", "Username", s.username, "", .Username)
-                entry(mut v, "pass", "Password", s.password, "", .Password)
+                entry(mut v, "server", "Server", s.address, "http://tv.example.com:8080", "", .Address)
+                entry(mut v, "user", "Username", s.username, "", "", .Username)
+                entry(mut v, "pass", "Password", s.password, "", "", .Password)
             }
-            entry(mut v, "country", "Country", s.country, "Two letters, such as PT. It helps match copies of a channel.", .Country)
+            entry(mut v, "country", "Country", s.country, "PT", "Two letters. It helps match copies of the same channel.", .Country)
             if s.problem.len() > 0 { v.text("bad", s.problem, bad) }
             primary(mut v, "go", "Connect", .Connect)
             v.row("other", ui.Box { justify: .Center, gap: 16.0 }) { mut v =>
@@ -146,7 +146,7 @@ priv fn ready(s: Desk, mut v: ui.View<Msg>) {
 priv fn sidebar(s: Desk, mut v: ui.View<Msg>) {
     let c = paint()
     let side = v.style(ui.Style { bg: .Some(c.ground) })
-    let find = v.style(ui.Style { bg: .Some(c.raised), border: .Some(c.line), border_w: 1.0, radius: 8.0, pad: ui.Insets.xy(10.0, 7.0), color: .Some(c.ink) })
+    let find = v.style(ui.Style { bg: .Some(c.raised), border: .Some(c.line), border_w: 1.0, radius: 8.0, pad: ui.Insets.xy(10.0, 7.0), color: .Some(if s.query.len() > 0 { c.ink } else { c.faint }) })
     let note = v.style(words(c.faint, 12.0, ui.FACE_REGULAR))
     let group = v.style(words(c.ink, 13.0, ui.FACE_SEMIBOLD))
     v.col("side", ui.Box { w: .Fixed(SIDE), h: .Fill, style: side }) { mut v =>
@@ -207,7 +207,7 @@ priv fn channels(s: Desk, mut v: ui.View<Msg>) {
     let name = v.style(words(c.ink, 13.5, ui.FACE_REGULAR))
     let name_on = v.style(words(c.ink, 13.5, ui.FACE_SEMIBOLD))
     let note = v.style(words(c.faint, 11.5, ui.FACE_REGULAR))
-    let star_off = v.style(ui.Style { color: .Some(c.line), hover_color: .Some(c.ink), font: ui.Font.aligned(14.0, ui.FACE_REGULAR, .Center) })
+    let star_off = v.style(ui.Style { color: .Some(c.faint), hover_color: .Some(c.ink), font: ui.Font.aligned(14.0, ui.FACE_REGULAR, .Center) })
     let star_on = v.style(ui.Style { color: .Some(c.blood), font: ui.Font.aligned(14.0, ui.FACE_REGULAR, .Center) })
     let mark = v.style(ui.Style { bg: .Some(c.blood), radius: 1.5 })
     let blank = v.style(ui.Style {})
@@ -291,12 +291,12 @@ priv fn bar(s: Desk, mut v: ui.View<Msg>) {
             v.text("copy", s.copy_line, small)
         }
         v.row("keys", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-            ui.kit.icon_button(mut v, "back", "Back 10 seconds", "gobackward.10", .Md, .Ghost, .Dark, .Skip(-10))
-            ui.kit.icon_button(mut v, "play", if s.tv.playing != 0 { "Pause" } else { "Play" }, if s.tv.playing != 0 { "pause.fill" } else { "play.fill" }, .Md, .Ghost, .Dark, .Toggle)
-            ui.kit.icon_button(mut v, "on", "Forward 10 seconds", "goforward.10", .Md, .Ghost, .Dark, .Skip(10))
+            ui.kit.icon_button(mut v, "back", "Back 10 seconds", "gobackward.10", .Lg, .Ghost, .Dark, .Skip(-10))
+            ui.kit.icon_button(mut v, "play", if s.tv.playing != 0 { "Pause" } else { "Play" }, if s.tv.playing != 0 { "pause.fill" } else { "play.fill" }, .Lg, .Ghost, .Dark, .Toggle)
+            ui.kit.icon_button(mut v, "on", "Forward 10 seconds", "goforward.10", .Lg, .Ghost, .Dark, .Skip(10))
             let span = s.tv.end - s.tv.start
             let at: f64 = if span > 1.0 { (s.tv.pos - s.tv.start) / span } else { 1.0 }
-            ui.kit.slider(mut v, "line", "Position", at.to_f32(), ui.kit.SliderSpec { width: std.num.max(room - 330.0, 120.0) }, .Dark) { x => Msg.Seek(x) }
+            ui.kit.slider(mut v, "line", "Position", at.to_f32(), ui.kit.SliderSpec { width: std.num.max(room - 350.0, 120.0) }, .Dark) { x => Msg.Seek(x) }
             v.text_box("time", if live { "" } else { "-${clock(behind)}" }, .Fixed(58.0), .Hug, time)
             v.button_box("live", "LIVE", .Fixed(46.0), .Fixed(22.0), live_style, .GoLive)
             v.space()

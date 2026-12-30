@@ -21,6 +21,12 @@ sleep 14; shot 2-playing
 curl -s http://127.0.0.1:19001/ctl/kill/101 >/dev/null
 sleep 5; shot 3-switching
 sleep 15; shot 4-switched
+key() { osascript -e "tell application \"System Events\" to $1" || echo "no keyboard access"; }
+key 'keystroke " "'; sleep 7; shot 5-paused
+key 'keystroke " "'; key 'key code 123'; key 'key code 123'; sleep 4; shot 6-behind
+key 'key code 125'; sleep 7; shot 7-next-channel
+key 'keystroke "f"'; sleep 7; shot 8-full-screen
+key 'key code 53'; sleep 3; shot 9-back
 ps -o rss=,pcpu= -p $pid
 ls "$BLOOD_IPTV_HOME" "$BLOOD_IPTV_HOME/blood-iptv-buffer"
 cat "$shots/play.log"
