@@ -24,11 +24,11 @@ sleep 15; shot 4-switched
 key() { osascript -e "tell application \"System Events\" to $1" || echo "no keyboard access"; }
 key 'keystroke " "'; sleep 7; shot 5-paused
 key 'keystroke " "'; key 'key code 123'; key 'key code 123'; sleep 4; shot 6-behind
-key 'key code 125'; sleep 7; shot 7-next-channel
+key 'key code 125'; sleep 12; shot 7-next-channel
 key 'keystroke "f"'; sleep 7; shot 8-full-screen
 key 'key code 53'; sleep 3
 curl -s http://127.0.0.1:19001/ctl/revive/101 >/dev/null
-key 'key code 126'; sleep 7
+key 'key code 126'; sleep 12
 frame() { osascript -e "tell application \"System Events\" to tell (first process whose unix id is $pid) to get {position, size} of window 1"; }
 echo "window after full screen: $(frame)"
 osascript -e "tell application \"System Events\" to tell (first process whose unix id is $pid)
