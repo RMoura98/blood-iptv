@@ -133,7 +133,7 @@ A provider's `kind` is `xtream` or `m3u` (a web address or a file). `backup_urls
 It's early. Not there yet:
 
 - **The Linux app is new.** It comes as a package for Ubuntu and Debian only, and has been tested less than the others.
-- **Some old films on a Mac.** AVI films with H.264 video play, but ones with Xvid or DivX video, and WMV, only play on Windows and Linux. An MKV without an index doesn't play on a Mac or Windows.
+- **Some old films on a Mac.** AVI films with H.264 video play, but ones with Xvid or DivX video, and WMV, only play on Windows and Linux.
 - **HEVC channels** need the HEVC Video Extensions from the Microsoft Store on Windows. Auto still tries 4K last.
 - **MPEG-2 channels** don't play in the app, because the Mac and Windows players don't take them. It uses another copy when there is one, and says so when there isn't.
 - **HLS channels with DRM** don't play.

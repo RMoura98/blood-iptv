@@ -53,6 +53,11 @@ sh("ffmpeg","-v","error","-y","-i",f"{W}/f1.mkv","-c","copy",f"{W}/f2.mp4")
 sh("ffmpeg",*L,"-map","2","-c:v","libx264","-preset","ultrafast","-g","48","-pix_fmt","yuv420p","-c:a:0","ac3","-c:a:1","eac3","-t","40",f"{W}/f3.mkv")
 sh("ffmpeg",*L,"-c:v","libx264","-preset","veryfast","-x264-params","open-gop=1:keyint=48:b-pyramid=normal","-bf","4","-pix_fmt","yuv420p","-c:a","libmp3lame","-ar","44100","-t","40",f"{W}/f4.avi")
 sh("ffmpeg",*L,"-c:v","mpeg4","-vtag","XVID","-bf","2","-c:a","libmp3lame","-t","20",f"{W}/f5.avi")
+# Films without an index. f6 also hides its length, as if made while it aired: six minutes, keyframes ten seconds
+# apart, and a middle with far more in it than the rest. f7 only lost its index. f8 was cut off half-way.
+sh("ffmpeg","-v","error","-y","-f","lavfi","-i","testsrc2=s=320x180:r=24,format=yuv420p,noise=alls=40:allf=t:enable='between(t,120,210)'","-f","lavfi","-i","sine=440:r=48000","-t","360","-c:v","libx264","-preset","ultrafast","-g","250","-bf","3","-c:a","aac",f"{W}/long.mkv")
+with open(f"{W}/f6.mkv","wb") as h:subprocess.run(["ffmpeg","-v","error","-i",f"{W}/long.mkv","-c","copy","-f","matroska","-"],stdout=h,check=True)
+raw=open(f"{W}/f1.mkv","rb").read();open(f"{W}/f7.mkv","wb").write(raw.replace(b"\x1c\x53\xbb\x6b",b"\x1c\x53\xbb\x6c"));open(f"{W}/f8.mkv","wb").write(raw[:len(raw)//2])
 def frames(f,*sel):
     """A fingerprint of every decoded frame and sample."""
     r=subprocess.run(["ffmpeg","-v","error","-i",f,"-map",*sel,"-f","framehash","-hash","md5","-"],capture_output=True,text=True)
@@ -167,6 +172,22 @@ try:
     ok("a film's pieces are spelled out in full, for Windows",b"\n/film/home/tv/" in get(f"{F}/501.mkv.m3u8")[1])
     u=urllib.request.urlopen(f"{F}/501.mkv.m3u8").url.rsplit("/",1)[0];open(f"{W}/late.mp4","wb").write(get(f"{u}/init.mp4?a=0")[1]+get(f"{u}/4.m4s?a=0")[1])
     x=frames(f"{W}/late.mp4","0:v");y=frames(f"{W}/f1.mkv","0:v")[0];ok("skipping ahead lands on the right frames",len(x[0])>90 and x[0]==y[4*144:4*144+len(x[0])] and not x[1],f"{len(x[0])} frames {x[1][:200]}")
+    # Films without an index
+    def pieces(i):r=urllib.request.urlopen(f"{F}/{i}.mkv.m3u8");return r.url.rsplit("/",1)[0],re.findall(r"#EXTINF:([\d.]+)",r.read().decode())
+    whole=frames(f"{W}/long.mkv","0:v")[0];size=os.path.getsize(f"{W}/f6.mkv");ctl("freeze","slow")
+    # Counted in bytes and connections, since the pretend provider is not equally fast everywhere.
+    def cost(f):a=ctl("stats");t0=time.time();r=f();b=ctl("stats");return r,(b["film_bytes"]-a["film_bytes"])/size,b["films"]-a["films"],time.time()-t0
+    (u,q),part,n,took=cost(lambda:pieces(506))
+    ok("a film without an index opens without a full download",part<.2 and len(q)==30 and abs(sum(map(float,q))-360)<1,f"{part:.0%} of it in {took:.1f}s, {len(q)} pieces, {sum(map(float,q)):.1f}s long")
+    head=get(f"{u}/init.mp4?a=0")[1]
+    for k in(24,12,14,29,3):
+        b,part,tries,took=cost(lambda:get(f"{u}/{k}.m4s?a=0",60)[1]);open(f"{W}/late.mp4","wb").write(head+b);x=frames(f"{W}/late.mp4","0:v");n=k*288//250*250
+        ok(f"skipping to {k*12}s in it lands on the right frames",len(x[0])>30 and x[0]==whole[n:n+len(x[0])] and not x[1] and part<.35 and tries<=5,f"{len(x[0])} frames for {part:.0%} of the film, {tries} connections, {took:.1f}s {x[1][:200]}")
+    ctl("revive","slow")
+    for i,like in((506,"long"),(507,"f1"),(508,"f8")):
+        x=frames(f"{F}/{i}.mkv.m3u8","0:v");y=frames(f"{W}/{like}.mkv","0:v");d=len(y[0])-len(x[0])
+        ok(f"every frame of film {i} plays",0<=d<=(3 if i==508 else 0) and x[0][:-3]==y[0][:len(x[0])-3] and not x[1],f"{len(x[0])}/{len(y[0])} {x[1][:200]}")
+        x=frames(f"{F}/{i}.mkv.m3u8","0:a");y=frames(f"{W}/{like}.mkv","0:a");ok("and its sound",len(x[0])>400 and abs(len(x[0])-len(y[0]))<=3 and not x[1],f"{len(x[0])}/{len(y[0])} {x[1][:200]}")
     # Windows asks for four pieces at once. They should come over one download.
     ctl("freeze","slow");before=ctl("stats")["films"];u=urllib.request.urlopen(f"{F}/501.mkv.m3u8").url.rsplit("/",1)[0];got=[];t0=time.time()
     q=[threading.Thread(target=lambda k=k:got.append(len(get(f"{u}/{k}.m4s?a=0",60)[1]))) for k in range(4)];[x.start() for x in q];[x.join() for x in q];ctl("revive","slow")

@@ -11,6 +11,8 @@ for n,src,hz in(("a","testsrc2",440),("b","smptebars",880)):
 def film(*a):ff("-f","lavfi","-i","testsrc2=s=1280x720:r=24,format=yuv420p","-f","lavfi","-i","sine=440:r=48000","-t","600","-c:v","libx264","-preset","ultrafast","-g","48","-bf","3",*a)
 film("-c:a","aac",f"{w}/f1.mkv");film("-c:a","ac3",f"{w}/f3.mkv");ff("-i",f"{w}/f1.mkv","-c","copy",f"{w}/f2.mp4")
 film("-c:a","libmp3lame",f"{w}/f4.avi");ff("-i",f"{w}/f4.avi","-t","60","-c:v","mpeg4","-vtag","XVID","-bf","2","-c:a","copy",f"{w}/f5.avi")
+film("-g","250","-c:a","aac",f"{w}/g.mkv")
+with open(f"{w}/f6.mkv","wb") as o:S.run(["ffmpeg","-v","error","-i",f"{w}/g.mkv","-c","copy","-f","matroska","-"],stdout=o,check=True)
 shutil.copy(here+"/fake_provider.py",w)
 fake=S.Popen([sys.executable,w+"/fake_provider.py","19001"],stdout=S.DEVNULL,stderr=S.DEVNULL);time.sleep(2)
 home=w+"/home";os.makedirs(home);env=dict(os.environ,BLOOD_IPTV_HOME=home)
@@ -66,6 +68,8 @@ click(650,614);time.sleep(6);shot("24-film-skipped")
 click(145,26);time.sleep(3);click(120,150);time.sleep(3);shot("25-episodes");click(120,190);time.sleep(6);shot("26-episode-mp4")
 click(75,26);time.sleep(1);click(120,230);time.sleep(8);shot("27-dolby")
 click(75,26);time.sleep(1);click(120,270);time.sleep(8);shot("29-avi");click(650,614);time.sleep(6);shot("30-avi-skipped");click(120,310);time.sleep(8);shot("31-xvid")
+# A film without an index has to play, and carry on after a skip.
+click(120,365);time.sleep(8);shot("32-no-index");loose=[moving()];click(650,614);time.sleep(8);shot("32-no-index-skipped");loose.append(moving());shot("32-no-index-later");print("no index, moving at first and after a skip:",loose)
 click(25,26);time.sleep(1);click(120,202);time.sleep(8);shot("28-tv-again")
 # Record what is on, stop, and watch it.
 key(0x52);time.sleep(9);shot("40-recording");key(0x52);time.sleep(2);click(235,26);time.sleep(2);shot("41-recordings");click(120,110);time.sleep(7);shot("42-watching-it")
@@ -89,4 +93,4 @@ json.dump({"port":8080,"username":"x","password":"y","buffer_dir":".","providers
 log4=open(shots+"/boxed.log","w");b=S.Popen([exe],env=dict(env,BLOOD_IPTV_AUTOPLAY="1"),stderr=log4,stdout=log4);time.sleep(16);shot("60-fragmented-mp4");b.kill();boxed.kill();b.wait()
 boxed=open(shots+"/boxed.log",encoding="utf-8",errors="replace").read();print(boxed)
 fake.kill();log.close();text=open(shots+"/play.log",encoding="utf-8",errors="replace").read();print(text);print(open(shots+"/setup.log").read())
-n=text.count("picture after");print("still running:",alive,"pictures:",n);sys.exit(not(alive and all(dragged) and n>=9 and "picture after" in boxed and "playing PT: RTP1 HD" in text))
+n=text.count("picture after");print("still running:",alive,"pictures:",n);sys.exit(not(alive and all(dragged) and all(loose) and n>=10 and "picture after" in boxed and "playing PT: RTP1 HD" in text))

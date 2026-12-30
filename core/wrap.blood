@@ -340,7 +340,7 @@ pub fn wrap_head(ts: [u8]) -> Vec<u8> {
     let sounds: Vec<Track> = []
     let list = beats(s)
     if list.len() > 0 { if sound_track(s, list[0]) is .Some(t) { sounds.push(t.clone()) } }
-    std.bytes.Bytes.into_vec(Reel { parts: [], video, sounds, scale: 1, trouble: "" }.init(0))
+    std.bytes.Bytes.into_vec(Reel { parts: [], video, sounds, scale: 1, trouble: "", marks: [], step: 0 }.init(0))
 }
 
 /// Rewraps piece `ts`. `before` is the piece it follows on from, or empty: sound is spread more
