@@ -197,6 +197,10 @@ pub struct Desk {
     pub missed_then: f64 = 0.0
     pub details: bool = false
     pub pace: str = ""
+    /// How long the first picture took, and how often the player ran out of video since.
+    pub opened_ms: u64 = 0
+    pub waits: u64 = 0
+    pub dry: bool = false
     pub muted: bool = false
     pub wide: bool = false
 }

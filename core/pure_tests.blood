@@ -343,3 +343,14 @@ test "a film without pictures or an index says so" {
     let m = open_reel({ at, len => .Some(bit_of(film, at, len)) }, { => film.len() })
     assert m.trouble.len() > 0
 }
+
+test "Windows is told of a long past, and the real pieces keep their numbers" {
+    let s = State.new(Config { username: "u", password: "p", providers: [] }, Catalog.empty())
+    let _ = s.join(5, 1, 1)
+    let l = s.lives[0].clone()
+    l.segments = [Segment { seq: 3, at_ms: 1000, duration_ms: 1500, bytes: 1, jump: false }, Segment { seq: 4, at_ms: 2500, duration_ms: 3000, bytes: 1, jump: false }]
+    let a = playlist(l, "/x", true)
+    assert a.contains("/past/${PAST - 1}\n#EXT-X-PROGRAM-DATE-TIME")
+    assert a.contains("#EXT-X-START:TIME-OFFSET=-4.500,")
+    assert !playlist(l, "/x", false).contains("/past/")
+}

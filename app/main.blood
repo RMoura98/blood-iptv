@@ -427,6 +427,8 @@ priv fn open(mut d: Desk, kind: Kind, id: u64, title: str, url: str) needs { Tv,
     d.still_since = d.opened_at
     d.counted_at = 0
     d.pace = ""
+    d.waits = 0
+    d.dry = false
     d.tv = TvState {}
     if url.len() > 0 { Tv.open(std.bytes.of_str(url)) }
 }
@@ -485,8 +487,6 @@ priv fn watch(mut d: Desk, start: i64, hub: Shared<Mutex<blood_iptv.State>>, bla
     open(mut d, .Past, r.id, r.title, "$base/live/${blank.username}/${blank.password}/$id.m3u8${if on_windows() { "?as=windows" } else { "" }}")
     d.playing = id
     d.now_on = x.title.clone()
-    // Windows would begin at the newest piece.
-    if on_windows() { d.resume = 0.1 }
 }
 
 /// Brings the window up to date, four times a second.
@@ -509,6 +509,8 @@ priv fn tick(mut d: Desk, hub: Shared<Mutex<blood_iptv.State>>, post: Shared<Mut
         }
         s.touch(d.playing, now)
         let i = s.live(d.playing) ?? return .None
+        // Windows was told of a longer past than there is.
+        if on_windows() && d.tv.end > 0.0 && s.lives[i].told_long > 0 { d.tv.start = std.num.max(d.tv.end - s.lives[i].told_long.to_f64() / 1000.0, 0.0) }
         // Windows doesn't pass on the stream's clock, but its last playlist ended at a known time.
         if d.tv.date == 0.0 && d.tv.end > 0.0 && s.lives[i].told_ms > 0 { d.tv.date = s.lives[i].told_ms.to_f64() / 1000.0 - (d.tv.end - d.tv.pos) }
         let late: Option<i64> = if d.kind is .Live && d.tv.date > 0.0 { s.delay(d.playing, (d.tv.date * 1000.0).to_i64(), wall_ms) } else { .None }
@@ -539,8 +541,14 @@ priv fn tick(mut d: Desk, hub: Shared<Mutex<blood_iptv.State>>, post: Shared<Mut
     d.picture = d.tv.visible != 0 || (d.tv.ready != 0 && waited > 8 * blood_iptv.SECOND_NS)
     if d.picture && !d.seen {
         d.seen = true
+        d.opened_ms = waited / 1_000_000
         std.sys.Stdio.eprintln("${d.title}: picture after ${waited / 1_000_000} ms")
     }
+
+    // Each time it runs out of video.
+    let dry = d.seen && d.tv.waiting != 0 && d.tv.playing != 0
+    if dry && !d.dry { d.waits += 1 }
+    d.dry = dry
 
     // A player that got stuck gets a fresh start at the same moment.
     let moved = d.tv.pos - d.still_at
@@ -551,15 +559,15 @@ priv fn tick(mut d: Desk, hub: Shared<Mutex<blood_iptv.State>>, post: Shared<Mut
         d.still_since = now
         d.opened_at = now
         Tv.open(std.bytes.of_str(d.url))
-        d.resume = back
+        d.resume = if on_windows() && !(d.kind is .Film) { back + blood_iptv.PAST_S.to_f64() } else { back }
     }
     if now - d.counted_at > 2 * blood_iptv.SECOND_NS {
         let secs = (now - d.counted_at).to_f64() / 1e9
         if d.counted_at > 0 && d.picture {
             let n = (d.tv.shown - d.shown_then) / secs
             let gone = std.num.max(d.tv.missed - d.missed_then, 0.0)
-            d.pace = "${d.tv.wide}×${d.tv.high}${if d.tv.shown > 0.0 { " · ${(n + 0.5).to_u64()} pictures a second" } else { "" }} · ${gone.to_u64()} skipped"
-            if std.sys.Clock.wall().ns / 1_000_000_000 % 10 < 2 { std.sys.Stdio.eprintln("${d.title}: ${d.pace}") }
+            d.pace = "Opened in ${d.opened_ms / 100 / 10}.${d.opened_ms / 100 % 10} s · ${d.tv.wide}×${d.tv.high}${if d.tv.shown > 0.0 { " · ${(n + 0.5).to_u64()} pictures a second" } else { "" }} · ${gone.to_u64()} skipped${if d.waits > 0 { " · waited ${d.waits}×" } else { "" }}"
+            if std.sys.Clock.wall().ns / 1_000_000_000 % 10 < 2 { std.sys.Stdio.eprintln("${d.title}: ${d.pace} · ${std.num.max(d.tv.end - d.tv.pos, 0.0).to_u64()} s behind") }
         }
         d.counted_at = now
         d.shown_then = d.tv.shown

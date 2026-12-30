@@ -183,12 +183,12 @@ priv fn fetch(cfg: Config, hub: Shared<Mutex<State>>, f: Film) needs { Outside }
         if done > 0 { misses = 0 }
         if ending is .Failed(why) {
             misses += 1
-            if misses > 10 {
+            if misses > 14 {
                 Shared.with_mutex(hub, { mut s => if s.film(f.id) is .Some(i) { s.films[i].trouble = "The provider couldn't play this: $why." } })
                 return
             }
             // Often just the provider being slow to notice that the last connection closed.
-            std.sys.Clock.sleep(std.time.millis(700))
+            std.sys.Clock.sleep(std.time.millis(if misses < 6 { 250 } else { 900 }))
         }
     }
 }
