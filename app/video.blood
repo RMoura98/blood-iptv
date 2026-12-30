@@ -19,6 +19,7 @@ pub extern service Tv {
     fn inset(left: f64, top: f64, right: f64, bottom: f64) = "tv_inset"
     fn open(url: [u8]) = "tv_open"
     fn close() = "tv_close"
+    fn breathe() = "tv_breathe"
     fn play(on: i32) = "tv_play"
     fn mute(on: i32) = "tv_mute"
     fn seek(at: f64) = "tv_seek"

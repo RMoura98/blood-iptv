@@ -82,6 +82,12 @@ void tv_close(void) {
     view.hidden = YES;
 }
 
+// Lets macOS deliver what is waiting for the main thread, such as the player becoming ready.
+void tv_breathe(void) {
+    for (int i = 0; i < 16; i++)
+        if (CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0, true) != kCFRunLoopRunHandledSource) break;
+}
+
 void tv_play(int32_t on) { wanted = on != 0; if (on) [player play]; else [player pause]; }
 void tv_mute(int32_t on) { player.muted = on != 0; }
 

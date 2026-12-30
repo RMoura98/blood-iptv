@@ -135,6 +135,7 @@ priv fn window(
     defer r.close()
     r.set_idle_wait_ms(100)
     let due: u64 = 0
+    let drawn: u64 = 0
     let tried: u64 = 0
     let guide_due: u64 = 0
     // Lets the automatic Mac test start a channel without anyone clicking.
@@ -145,9 +146,10 @@ priv fn window(
         { mut s, move m, mut cmds => act(mut s, move m, mut cmds, logins, asks, blank, base, stars, hub, settings) },
     ) {
         let now = std.sys.Clock.now()
-        // Smooth while the drop bounces, idle the rest of the time.
-        r.set_idle_wait_ms(if d.waiting() { 33 } else { 100 })
-        if d.waiting() { r.invalidate_all() }
+        // Smooth while the drop falls, idle the rest of the time. Between frames the loop must
+        // really rest: macOS delivers the player's news in those gaps.
+        r.set_idle_wait_ms(if d.waiting() { 12 } else { 100 })
+        if d.waiting() && now > drawn + 32_000_000 { drawn = now; Tv.breathe(); r.invalidate_all() }
         if now < due { continue }
         due = now + TICK_NS
         if Tv.attach() == 0 { continue }
