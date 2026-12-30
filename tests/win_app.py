@@ -56,5 +56,7 @@ alive=a.poll() is None
 u.PostMessageW(h,0x10,0,0)
 try:print("closed by its own button:",a.wait(10))
 except S.TimeoutExpired:print("did not close");a.kill()
+json.dump({"port":8080,"username":"x","password":"y","country":"PT","buffer_dir":".","providers":[{"name":"T","kind":"m3u","url":"http://127.0.0.1:19001/list.m3u"}]},open(home+"/settings.json","w"))
+log2=open(shots+"/playlist.log","w");b=S.Popen([exe],env=dict(env,BLOOD_IPTV_AUTOPLAY="1"),stderr=log2,stdout=log2);time.sleep(16);h=window(b.pid);front(h);key(0x47);time.sleep(2);shot("30-playlist-guide");b.kill()
 fake.kill();log.close();text=open(shots+"/play.log",encoding="utf-8",errors="replace").read();print(text);print(open(shots+"/setup.log").read())
 n=text.count("picture after");print("still running:",alive,"pictures:",n);sys.exit(not(alive and n>=8 and "playing PT: RTP1 HD" in text))

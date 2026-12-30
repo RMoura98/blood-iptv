@@ -35,7 +35,7 @@ class H(BaseHTTPRequestHandler):
             if a=="get_series_info":return s.j({"info":{},"episodes":{"1":[{"id":"501","episode_num":1,"title":"Pilot","container_extension":"mkv","season":1},{"id":"502","episode_num":"2","title":"Second","container_extension":"mp4","season":1}]}})
             return s.j({"epg_listings":[{"id":"9","title":"VGVsZWpvcm5hbA==","stream":q.get("stream_id")}]})
         if p[0]=="list.m3u":
-            b=("#EXTM3U url-tvg=\"http://127.0.0.1:%d/guide.xml.gz\"\n"%PORT+"#EXTINF:-1 tvg-id=\"h\" group-title=\"Web\",HLS One\n#EXTVLCOPT:http-user-agent=Special/1\nhttp://127.0.0.1:%d/hls/master.m3u8\n"%PORT).encode()
+            b=("#EXTM3U url-tvg=\"http://127.0.0.1:%d/guide.xml.gz\"\n"%PORT+"#EXTINF:-1 tvg-id=\"h\" tvg-logo=\"http://127.0.0.1:%d/logo/1.png\" group-title=\"Web\",HLS One\n#EXTVLCOPT:http-user-agent=Special/1\nhttp://127.0.0.1:%d/hls/master.m3u8\n"%(PORT,PORT)).encode()
             s.send_response(200);s.end_headers();s.wfile.write(b);return
         if p[0]=="logo":b=png(30,120,200);s.send_response(200);s.send_header("Content-Length",str(len(b)));s.end_headers();s.wfile.write(b);return
         if p[0]=="guide.xml.gz":
