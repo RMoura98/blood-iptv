@@ -4,7 +4,7 @@
 /// Everything read here comes from a stranger, so every size and offset is checked before use.
 namespace blood_iptv
 
-@derive(Eq)
+@derive(Copy, Eq)
 priv enum Kind { H264, Hevc, Aac, Mp3, Ac3, Eac3 }
 
 priv struct Lane {

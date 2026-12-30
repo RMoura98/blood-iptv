@@ -1,8 +1,8 @@
 """A pretend IPTV provider: Xtream API, live MPEG-TS at real speed, catch-up, and a kill switch."""
-import json,sys,time,threading,os,select,socket,zlib,struct,gzip
+import json,sys,time,threading,os,select,socket,zlib,struct,gzip,subprocess
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from urllib.parse import urlparse,parse_qs
-T0=time.time();closed=[0];films=[0];agents={};PORT=int(sys.argv[1]);OLD='old' in sys.argv;dead=set();frozen=set();open_n={};peak=[0];lock=threading.Lock();log=[]
+T0=time.time();keys=[];closed=[0];films=[0];agents={};PORT=int(sys.argv[1]);OLD='old' in sys.argv;dead=set();frozen=set();open_n={};peak=[0];lock=threading.Lock();log=[]
 D=os.path.dirname(os.path.abspath(__file__))
 CH=[dict(num=1,name="PT: RTP 1 FHD",stream_type="live",stream_id=101,stream_icon="http://127.0.0.1:%d/logo/1.png"%PORT,epg_channel_id="rtp1.pt",category_id="1",tv_archive=1,tv_archive_duration="3"),
     dict(num=2,name="PT: RTP1 HD",stream_type="live",stream_id="102",stream_icon="",epg_channel_id=None,category_id=1,tv_archive=0,tv_archive_duration=0),
@@ -22,7 +22,7 @@ class H(BaseHTTPRequestHandler):
         if p[0]=="ctl":
             i=p[2] if len(p)>2 else ""
             {"kill":lambda:dead.add(i),"revive":lambda:(dead.discard(i),frozen.discard(i)),"freeze":lambda:frozen.add(i),"stats":lambda:0}[p[1]]()
-            return s.j(dict(films=films[0],open=open_n,peak=peak[0],log=log[-30:],agents=agents))
+            return s.j(dict(films=films[0],open=open_n,peak=peak[0],log=log[-30:],agents=agents,keys=keys))
         if p[0]=="player_api.php":
             if q.get("username")=="late":return s.j({"user_info":{"auth":1,"status":"Expired"}})
             if q.get("password")!="pw":return s.j({"user_info":{"auth":0}})
@@ -39,12 +39,25 @@ class H(BaseHTTPRequestHandler):
         if p[0]=="list.m3u":
             b=("#EXTM3U url-tvg=\"http://127.0.0.1:%d/guide.xml.gz\"\n"%PORT+"#EXTINF:-1 tvg-id=\"h\" tvg-logo=\"http://127.0.0.1:%d/logo/1.png\" group-title=\"Web\",HLS One\n#EXTVLCOPT:http-user-agent=Special/1\nhttp://127.0.0.1:%d/hls/master.m3u8\n"%(PORT,PORT)
                # The same channel as fragmented MP4 and as MPEG-TS, and one that sends its sound apart.
-               +"".join("#EXTINF:-1 group-title=\"Web\",%s\nhttp://127.0.0.1:%d/%s\n"%(n,PORT,u) for n,u in (("Boxed One FHD","mp4/live.m3u8"),("Boxed One HD","hls/live.m3u8"),("Split One","mp4/master.m3u8")))).encode()
+               +"".join("#EXTINF:-1 group-title=\"Web\",%s\nhttp://127.0.0.1:%d/%s\n"%(n,PORT,u) for n,u in (("Boxed One FHD","mp4/live.m3u8"),("Boxed One HD","hls/live.m3u8"),("Split One","mp4/master.m3u8"),("Locked Box","mp4/shut.m3u8")))).encode()
             s.send_response(200);s.end_headers();s.wfile.write(b);return
         if p[0]=="logo":b=png(30,120,200);s.send_response(200);s.send_header("Content-Length",str(len(b)));s.end_headers();s.wfile.write(b);return
         if p[0]=="guide.xml.gz":
             n=int(time.time())//1800*1800;z=lambda t:time.strftime("%Y%m%d%H%M%S +0000",time.gmtime(t))
             b=gzip.compress(('<tv><channel id="77"><display-name>HLS One HD</display-name></channel>'+"".join('<programme start="%s" stop="%s" channel="77"><title>From the guide %d</title></programme>'%(z(n+k*1800),z(n+k*1800+1800),k) for k in range(-40,40))+"</tv>").encode())
+            s.send_response(200);s.end_headers();s.wfile.write(b);return
+        if p[0]=="locked.m3u":
+            b="#EXTM3U\n"+"".join("#EXTINF:-1 group-title=\"Web\",%s One\n#EXTVLCOPT:http-user-agent=Special/1\n#EXTVLCOPT:http-referrer=http://ref/\nhttp://127.0.0.1:%d/%s/live.m3u8\n"%(n,PORT,d) for n,d in(("Locked","locked"),("Sealed","sealed")))
+            s.send_response(200);s.end_headers();s.wfile.write(b.encode());return
+        if p[0]=="sealed":s.send_response(200);s.end_headers();s.wfile.write(b"#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"skd://x\",KEYFORMAT=\"com.apple.streamingkeydelivery\"\n#EXTINF:4,\na.ts\n");return
+        if p[0]=="locked":
+            # A new key every other piece. Even keys come with a starting block, odd ones leave it to the piece's number.
+            n=int((time.time()-T0)/4)+1000;key=lambda k:bytes([k%251]*16);iv=lambda m:bytes([9]*15+[m//2%251]) if m//2%2==0 else m.to_bytes(16,"big")
+            if p[1]=="live.m3u8":b=("#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:%d\n"%n+"".join('#EXT-X-KEY:METHOD=AES-128,URI="key?n=%d,x"%s\n#EXTINF:4,\nseg%d.ts\n'%(m//2,",IV=0x"+iv(m).hex() if m//2%2==0 else "",m) for m in range(n,n+5))).encode()
+            elif p[1]=="key":
+                k=int(q["n"].split(",")[0]);keys.append((k,s.headers.get("User-Agent"),s.headers.get("Referer")));b=key(k)
+            else:
+                m=int(p[1][3:-3]);b=subprocess.run(["openssl","enc","-aes-128-cbc","-K",key(m//2).hex(),"-iv",iv(m).hex()],input=open(D+"/hls%03d.ts"%(m%60),"rb").read(),capture_output=True,check=True).stdout
             s.send_response(200);s.end_headers();s.wfile.write(b);return
         if p[0]=="hls":
             agents[p[1]]=s.headers.get("User-Agent")
@@ -58,6 +71,11 @@ class H(BaseHTTPRequestHandler):
             if p[0] in dead:s.send_response(404);s.end_headers();return
             n=int((time.time()-T0)/4);k=p[1].split(".")[0]
             if k=="master":b=b'#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="x",DEFAULT=YES,URI="sound.m3u8"\n#EXT-X-STREAM-INF:BANDWIDTH=9,AUDIO="a"\npicture.m3u8\n'
+            elif k=="shut":b=("#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:%d\n#EXT-X-KEY:METHOD=AES-128,URI=\"key\",IV=0x%s\n#EXT-X-MAP:URI=\"shut_live_init.mp4\"\n#EXT-X-KEY:METHOD=AES-128,URI=\"key\"\n"%(n,"07"*16)+"".join("#EXTINF:4,\nshut_live_%d.m4s\n"%(n+j) for j in range(5))).encode()
+            elif k=="key":b=b"k"*16
+            elif k.startswith("shut_"):
+                f=k[5:];m=0 if f=="live_init" else int(f[5:]);src=D+("/live_init.mp4" if f=="live_init" else "/live_%03d.m4s"%(m%60))
+                b=subprocess.run(["openssl","enc","-aes-128-cbc","-K",(b"k"*16).hex(),"-iv","07"*16 if f=="live_init" else m.to_bytes(16,"big").hex()],input=open(src,"rb").read(),capture_output=True,check=True).stdout
             elif p[1].endswith(".m3u8"):b=("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:%d\n#EXT-X-MAP:URI=\"%s_init.mp4\"\n"%(n,k)+"".join("#EXTINF:4,\n%s_%d.m4s\n"%(k,n+j) for j in range(5))).encode()
             elif k.endswith("_init"):b=open(D+"/%s.mp4"%k,"rb").read()
             else:b=open(D+"/%s_%03d.m4s"%(k.split("_")[0],int(k.split("_")[1])%60),"rb").read()
