@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Blood IPTV: an IPTV app that heals itself</title>
+<meta name="description" content="A small, open source IPTV app. When a stream dies it switches to another copy, and it pauses live TV on every channel.">
+<meta property="og:title" content="Blood IPTV">
+<meta property="og:description" content="The stream dies. The picture doesn't.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://rmoura98.github.io/blood-iptv/">
+<meta property="og:image" content="https://rmoura98.github.io/blood-iptv/img/card.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="color-scheme" content="dark light">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
+<script>try{const t=localStorage.theme;if(t)document.documentElement.dataset.theme=t}catch{}document.documentElement.classList.add('js')</script>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+<header class="top" id="top">
+  <div class="wrap">
+    <a class="brand" href="#top" aria-label="Blood IPTV"><b>Blood</b><svg viewBox="0 0 128 78" aria-hidden="true"><use href="#logo"/></svg></a>
+    <nav aria-label="Main">
+      <a class="wide" href="#features"><svg><use href="#i-tv"/></svg>Features</a>
+      <a class="wide" href="#install"><svg><use href="#i-down"/></svg>Install</a>
+      <a class="wide" href="https://github.com/RMoura98/blood-iptv/releases"><svg><use href="#i-clock"/></svg>Releases</a>
+      <a href="https://github.com/RMoura98/blood-iptv" aria-label="Blood IPTV on GitHub"><svg class="solid"><use href="#i-github"/></svg><span class="stars" hidden><svg><use href="#i-star"/></svg><span id="stars"></span></span></a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+<section class="hero">
+  <div class="dots" aria-hidden="true"></div>
+  <div class="wrap">
+    <a class="pill" href="https://github.com/RMoura98/blood-iptv/releases/latest"><i></i>v<span data-version>0.4.0</span> · Mac · Windows<span data-linux hidden> · Linux</span></a>
+    <h1>The stream dies.<br>The picture doesn't<svg class="drop" viewBox="0 0 20 52" aria-hidden="true"><path d="M10 0C12.5 9 20 12.5 20 20A10 10 0 0 1 0 20C0 12.5 7.5 9 10 0Z"/></svg></h1>
+    <p class="lead">A small, open source app for the IPTV you already have. When a channel cuts out, it switches to another copy and keeps playing.</p>
+
+    <div class="get" id="get">
+      <div class="tabs" role="tablist" aria-label="Your computer">
+        <button role="tab" data-os="mac" aria-selected="true">Mac</button>
+        <button role="tab" data-os="windows" aria-selected="false">Windows</button>
+        <button role="tab" data-os="linux" aria-selected="false">Linux</button>
+      </div>
+      <div class="cmd"><span class="sign" aria-hidden="true">$</span><code id="cmd">curl -fsSL https://rmoura98.github.io/blood-iptv/mac.sh | bash</code><button id="copy" type="button"><svg><use href="#i-copy"/></svg><span aria-live="polite">Copy</span></button></div>
+      <p class="hint" id="hint">Paste it into Terminal. Needs Apple silicon and macOS 15 or newer.</p>
+      <div class="row">
+        <a class="btn main" id="download" href="https://github.com/RMoura98/blood-iptv/releases/latest/download/Blood-IPTV-mac.zip"><svg><use href="#i-down"/></svg><span>Download for Mac</span></a>
+        <a class="btn" href="https://github.com/RMoura98/blood-iptv"><svg class="solid"><use href="#i-github"/></svg>View source</a>
+      </div>
+    </div>
+    <ul class="facts"><li id="size">About 2 MB</li><li>Written in Blood</li><li>Free &amp; open source</li></ul>
+  </div>
+  <svg class="pulse" viewBox="0 0 1440 150" preserveAspectRatio="none" aria-hidden="true">
+    <path class="dead" d="M812 75H946"/>
+    <path class="line" pathLength="1000" d="M0 75H300L322 30L350 122L372 75H700C740 75 740 128 780 128H978C1018 128 1018 75 1058 75H1180L1202 34L1230 118L1250 75H1440"/>
+    <path class="beat" pathLength="1000" d="M0 75H300L322 30L350 122L372 75H700C740 75 740 128 780 128H978C1018 128 1018 75 1058 75H1180L1202 34L1230 118L1250 75H1440"/>
+  </svg>
+</section>
+
+<section class="wrap" id="features">
+  <p class="no"><b>01</b> Features</p>
+  <h2>Live TV that looks after itself.</h2>
+  <p class="sub">Add your provider's login or a playlist link. The app sorts out the copies, the guide and the dead streams.</p>
+
+  <div class="stage" id="stage">
+    <div class="glow" aria-hidden="true"></div>
+    <div class="app" aria-hidden="true" inert>
+      <aside><div class="lights"><i></i><i></i><i></i></div><div id="side"></div></aside>
+      <div class="screen"><canvas id="video" width="1280" height="720"></canvas><div class="toast" id="toast"></div></div>
+      <div class="bar">
+        <div class="now"><b id="title"></b><span id="show"></span><em id="chips"></em></div>
+        <div class="keys"><svg><use href="#i-back"/></svg><svg id="playicon"><use href="#i-pause"/></svg><svg><use href="#i-fwd"/></svg><div class="seek"><i id="fill"></i><u id="knob"></u></div><span id="delay"></span><strong id="live">LIVE</strong><svg><use href="#i-vol"/></svg><svg><use href="#i-full"/></svg></div>
+      </div>
+      <div class="pointer" id="pointer"><svg viewBox="0 0 24 24"><path d="M5 2.5v17l4.6-4.3 2.9 6.6 3-1.3-2.9-6.5h6.3z"/></svg></div>
+    </div>
+    <div class="dock" role="tablist" aria-label="What the demo shows" id="dock"></div>
+  </div>
+  <div class="caption" id="caption" role="tabpanel"><div><h3></h3><p></p></div><ul id="copies"></ul></div>
+  <p class="fine">A demo drawn for this page. The channels are made up: Blood IPTV doesn't include any.</p>
+
+  <div class="also-head"><h3>Also in Blood IPTV</h3><a class="more" href="https://github.com/RMoura98/blood-iptv#readme">Read the docs <svg><use href="#i-out"/></svg></a></div>
+  <ul class="also">
+    <li style="--c:#e0263c"><svg><use href="#i-rewind"/></svg>Watch from the start</li>
+    <li style="--c:#2f6fde"><svg><use href="#i-search"/></svg>Search channels and programmes</li>
+    <li style="--c:#c9962e"><svg><use href="#i-star"/></svg>Favourites</li>
+    <li style="--c:#7657d6"><svg><use href="#i-series"/></svg>Series, next episode included</li>
+    <li style="--c:#1f9e8f"><svg><use href="#i-clock"/></svg>Pick up where you left off</li>
+    <li style="--c:#55535c"><svg><use href="#i-key"/></svg>Xtream logins</li>
+    <li style="--c:#d8662c"><svg><use href="#i-list"/></svg>M3U playlists</li>
+    <li style="--c:#2b95c9"><svg><use href="#i-image"/></svg>Channel logos</li>
+    <li style="--c:#55535c"><svg><use href="#i-keys"/></svg>Keyboard shortcuts</li>
+    <li style="--c:#b0406f"><svg><use href="#i-film"/></svg>MKV and MP4 films</li>
+    <li style="--c:#3c9a5b"><svg><use href="#i-one"/></svg>Fine with one-connection accounts</li>
+    <li style="--c:#7657d6"><svg><use href="#i-server"/></svg>A server for your TV's player</li>
+    <li data-since="0.5.0" style="--c:#e0263c"><svg><use href="#i-rec"/></svg>Recording</li>
+    <li data-since="0.5.0" style="--c:#2f6fde"><svg><use href="#i-merge"/></svg>Several providers, one list</li>
+    <li data-since="0.5.0" style="--c:#1f9e8f"><svg><use href="#i-fold"/></svg>A channel list that folds away</li>
+  </ul>
+</section>
+
+<section class="wrap" id="numbers">
+  <p class="no"><b>02</b> Numbers</p>
+  <h2>It barely notices the work.</h2>
+  <p class="sub">The engine passes video along as it is and never decodes it, so it has very little to do.</p>
+  <dl class="tiles">
+    <div><dt>To replace a frozen stream</dt><dd>8<small>s</small></dd></div>
+    <div><dt>To load a list of 30,000 streams</dt><dd>0.05<small>s</small></dd></div>
+    <div><dt>Of one processor core, for 4 channels at once</dt><dd>1.2<small>%</small></dd></div>
+    <div><dt>The whole engine, as a file</dt><dd>1.3<small>MB</small></dd></div>
+  </dl>
+  <p class="fine">Measured with the Blood IPTV server on a 2-core 2.3 GHz cloud Xeon, with pretend providers and channels of 9 Mbit/s. The first number is approximate. It hasn't been compared with other apps yet.</p>
+</section>
+
+<section class="wrap" id="action">
+  <p class="no"><b>03</b> In action</p>
+  <h2>Straight from the app.</h2>
+  <p class="sub">These are screenshots of the Mac app, playing invented channels. Click one to enlarge it.</p>
+  <div class="gallery">
+    <button data-img="healed"><img src="img/healed.webp" alt="A football match keeps playing under the message: That stream died. Switched to another in Full HD." width="1000" height="680" loading="lazy"><b>Switching copies</b><span>The match goes on while the next copy takes over.</span></button>
+    <button data-img="guide"><img src="img/guide.webp" alt="The guide for one channel, with times and programmes beside the picture" width="1000" height="680" loading="lazy"><b>The guide</b><span>What's on, what's next, and what you missed.</span></button>
+    <button data-img="behind"><img src="img/behind.webp" alt="Live football played behind live, with the delay shown beside the play bar" width="1000" height="680" loading="lazy"><b>Pause and rewind</b><span>On every channel, up to an hour back.</span></button>
+    <button data-img="film"><img src="img/film.webp" alt="A list of films beside a film that is playing" width="1000" height="680" loading="lazy"><b>Movies</b><span>They start where you stopped.</span></button>
+    <button data-img="quality"><img src="img/quality.webp" alt="The quality choices for one channel: Auto, 4K, Full HD and HD" width="1000" height="680" loading="lazy"><b>One row per channel</b><span>Quality is a choice, not five more rows.</span></button>
+    <button data-img="recordings" data-since="0.5.0"><img src="img/recordings.webp" alt="Two finished recordings in the Recordings tab" width="1000" height="680" loading="lazy"><b>Recordings</b><span>Press Record now, or on a coming programme.</span></button>
+    <button data-img="folded" data-since="0.5.0"><img src="img/folded.webp" alt="The channel list folded to a narrow strip of logos" width="1000" height="680" loading="lazy"><b>Folded list</b><span>Just the logos, and more room for the picture.</span></button>
+    <button data-img="settings" data-since="0.5.0"><img src="img/settings.webp" alt="The settings screen, with providers, quality, rewind and updates" width="1000" height="680" loading="lazy"><b>Settings</b><span>One screen, and that's all of them.</span></button>
+  </div>
+  <p class="fine" data-until="0.5.0">The pictures show 0.5.0, which is almost ready. The version you can download today looks a little plainer.</p>
+</section>
+
+<section class="wrap" id="install">
+  <p class="no"><b>04</b> Install</p>
+  <h2>Three steps, then press play.</h2>
+  <p class="sub">Pick your computer. Nothing here needs an administrator password.</p>
+  <div class="tabs" role="tablist" aria-label="Your computer">
+    <button role="tab" data-os="mac" aria-selected="true">Mac</button>
+    <button role="tab" data-os="windows" aria-selected="false">Windows</button>
+    <button role="tab" data-os="linux" aria-selected="false">Linux</button>
+  </div>
+  <div class="how">
+    <div>
+      <ol data-for="mac">
+        <li><h3>Paste one line</h3><p>Open Terminal, paste this and press Return. It puts the app in Applications and opens it.</p><pre>curl -fsSL https://rmoura98.github.io/blood-iptv/mac.sh | bash</pre></li>
+        <li><h3>Connect your provider</h3><p>Type in the Xtream login they gave you, or paste a playlist link.</p></li>
+        <li><h3>Pick a channel</h3><p>Space pauses, G opens the guide, F fills the screen.</p></li>
+      </ol>
+      <ol data-for="windows" hidden>
+        <li><h3>Paste one line</h3><p>Open PowerShell from the Start menu, paste this and press Enter. It adds the app to the Start menu and opens it.</p><pre>irm https://rmoura98.github.io/blood-iptv/windows.ps1 | iex</pre></li>
+        <li><h3>Connect your provider</h3><p>Type in the Xtream login they gave you, or paste a playlist link.</p></li>
+        <li><h3>Pick a channel</h3><p>Space pauses, G opens the guide, F fills the screen.</p></li>
+      </ol>
+      <ol data-for="linux" hidden>
+        <li><h3>Install the server</h3><p>The Linux app is still being made. The server has the same engine and works today, with players such as mpv, VLC and Kodi.</p><pre>curl -fsSL https://raw.githubusercontent.com/RMoura98/blood-iptv/main/install.sh | sh</pre></li>
+        <li><h3>Add your provider</h3><p>This writes a settings file for you to fill in.</p><pre>blood-iptv init</pre></li>
+        <li><h3>Start it, then connect your player</h3><p>Run <code>blood-iptv</code>. Add an Xtream source to your player at <code>http://localhost:8080</code>, with the login from the settings file.</p></li>
+      </ol>
+    </div>
+    <figure><img src="img/setup.webp" alt="The app's first screen, asking for a provider's server, username and password" width="1000" height="680" loading="lazy"></figure>
+  </div>
+  <div class="note" data-for="mac"><svg><use href="#i-info"/></svg><p><b>Prefer the zip?</b> The app isn't signed by Apple, so macOS blocks a copy downloaded in the browser. After unzipping, run <code>xattr -dr com.apple.quarantine "Blood IPTV.app"</code> once. The line above doesn't need this. <a href="https://github.com/RMoura98/blood-iptv/blob/main/site/mac.sh">Read what it does</a></p></div>
+  <div class="note" data-for="windows" hidden><svg><use href="#i-info"/></svg><p><b>Prefer the zip?</b> The app isn't signed, so Windows warns about a copy downloaded in the browser. Choose More info, then Run anyway. <a href="https://github.com/RMoura98/blood-iptv/blob/main/site/windows.ps1">Read what the line above does</a></p></div>
+  <div class="note" data-for="linux" hidden><svg><use href="#i-info"/></svg><p><b>Keep it at home.</b> The server hasn't had a security audit, so don't open its port to the internet. <a href="https://github.com/RMoura98/blood-iptv/issues/4">Follow the Linux app</a></p></div>
+</section>
+
+<section class="end">
+  <svg class="mark" viewBox="0 0 40 52" aria-hidden="true"><path d="M20 0C25 18 40 25 40 32A20 20 0 0 1 0 32C0 25 15 18 20 0Z"/></svg>
+  <h2>Saved your match?</h2>
+  <p>Blood IPTV is free and open source. A star helps other people find it, and a sponsor helps it get better.</p>
+  <div class="row"><a class="btn red" href="https://github.com/RMoura98/blood-iptv"><svg><use href="#i-star"/></svg>Star on GitHub</a><a class="btn" href="https://github.com/sponsors/RMoura98"><svg><use href="#i-heart"/></svg>Sponsor</a></div>
+</section>
+</main>
+
+<footer><div class="wrap">
+  <p>Blood IPTV · v<span data-version>0.4.0</span> · MIT<br><small>It includes no channels. Use it with services you're entitled to watch.</small></p>
+  <nav aria-label="Footer"><a href="https://github.com/RMoura98/blood-iptv#readme">Docs</a><a href="https://github.com/RMoura98/blood-iptv/releases">Releases</a><a href="https://github.com/RMoura98/blood-iptv/issues">Issues</a><a href="https://github.com/sponsors/RMoura98">Sponsor</a></nav>
+  <div class="themes" role="group" aria-label="Colours"><button data-theme-set="light" aria-label="Light"><svg><use href="#i-sun"/></svg></button><button data-theme-set="" aria-label="Same as this computer"><svg><use href="#i-tv"/></svg></button><button data-theme-set="dark" aria-label="Dark"><svg><use href="#i-moon"/></svg></button></div>
+</div></footer>
+<a class="totop" href="#top" aria-label="Back to the top"><svg><use href="#i-up"/></svg></a>
+<dialog id="big"><form method="dialog"><button aria-label="Close"><svg><use href="#i-x"/></svg></button></form><img alt=""><p></p></dialog>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+  <g id="logo"><path d="M4 48H18V25V48H34V25H41A11.5 11.5 0 0 1 41 48H34V62V48H70V10V25H63H79L89 48L99 25H103C112 25 108 48 118 48H124" fill="none" stroke="#e0263c" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="18" cy="13" r="4" fill="currentColor"/><path d="M34 65.500C35.300 70 39 71.500 39 74A5 5 0 0 1 29 74C29 71.500 32.700 70 34 65.500Z" fill="#e0263c" transform="translate(0 -1)"/></g>
+  <symbol id="i-tv" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="12" rx="2.500"/><path d="M8 21h8"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 4v11m-4.500-4 4.500 4.500 4.500-4.500M4 17v1.500A2.500 2.500 0 0 0 6.500 21h11a2.500 2.500 0 0 0 2.500-2.500V17"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.500"/><path d="M12 7.500V12l3 2"/></symbol>
+  <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 3.500 2.600 5.400 5.900.8-4.300 4.100 1.100 5.900-5.300-2.900-5.300 2.900 1.100-5.900L3.500 9.700l5.900-.8z"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2.500"/><path d="M16 8V6.500A2.500 2.500 0 0 0 13.500 4h-7A2.500 2.500 0 0 0 4 6.500v7A2.500 2.500 0 0 0 6.500 16H8"/></symbol>
+  <symbol id="i-out" viewBox="0 0 24 24"><path d="M7 17 17 7M9 7h8v8"/></symbol>
+  <symbol id="i-rewind" viewBox="0 0 24 24"><path d="M4 5v5h5M4.500 10A8 8 0 1 1 4 13"/><path d="m10.500 9.500 4.500 3-4.500 3z"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.500"/><path d="m16 16 4.500 4.500"/></symbol>
+  <symbol id="i-series" viewBox="0 0 24 24"><rect x="3" y="8" width="18" height="12" rx="2.500"/><path d="M6 4.500h12M10.500 11.500l4 2.500-4 2.500z"/></symbol>
+  <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4.500"/><path d="m11.500 11.500 8-8M16 7l3 3"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4.500 6h.01M4.500 12h.01M4.500 18h.01"/></symbol>
+  <symbol id="i-image" viewBox="0 0 24 24"><rect x="3.500" y="5" width="17" height="14" rx="2.500"/><path d="m4 16 4.500-4 4 3.500 3-2.500 4.500 4"/><circle cx="15" cy="9.500" r="1"/></symbol>
+  <symbol id="i-keys" viewBox="0 0 24 24"><rect x="2.500" y="6" width="19" height="12" rx="2.500"/><path d="M6.500 10h.01M10 10h.01M14 10h.01M17.500 10h.01M8 14h8"/></symbol>
+  <symbol id="i-film" viewBox="0 0 24 24"><rect x="3.500" y="4.500" width="17" height="15" rx="2.500"/><path d="M8 4.500v15M16 4.500v15M3.500 9.500H8M3.500 14.500H8M16 9.500h4.500M16 14.500h4.500"/></symbol>
+  <symbol id="i-one" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.500"/><path d="M10 9.500 12.500 8v8"/></symbol>
+  <symbol id="i-server" viewBox="0 0 24 24"><rect x="3.500" y="4.500" width="17" height="6.500" rx="2"/><rect x="3.500" y="13" width="17" height="6.500" rx="2"/><path d="M7 7.750h.01M7 16.250h.01"/></symbol>
+  <symbol id="i-rec" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.500"/><circle cx="12" cy="12" r="3" fill="currentColor"/></symbol>
+  <symbol id="i-merge" viewBox="0 0 24 24"><path d="M4 5c7 0 5 7 11 7M4 19c7 0 5-7 11-7h5m-3.500-3.500L20 12l-3.500 3.500"/></symbol>
+  <symbol id="i-fold" viewBox="0 0 24 24"><rect x="3.500" y="4.500" width="17" height="15" rx="2.500"/><path d="M9 4.500v15M16 9.500 13.500 12l2.500 2.500"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.500"/><path d="M12 11v5M12 8h.01"/></symbol>
+  <symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 20S4 15 4 9.500A4.300 4.300 0 0 1 12 7.500a4.300 4.300 0 0 1 8 2C20 15 12 20 12 20z"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 3v1.500M12 19.500V21M3 12h1.500M19.500 12H21M5.600 5.600l1.100 1.100M17.300 17.300l1.100 1.100M18.400 5.600l-1.100 1.100M6.700 17.300l-1.100 1.100"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.500A8.500 8.500 0 0 1 9.500 4 8.500 8.500 0 1 0 20 14.500z"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5m-5.500 5.500L12 5l5.500 5.500"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+  <symbol id="i-pulse" viewBox="0 0 24 24"><path d="M2.500 12H7l2.500-6 5 12 2.500-6h4.500"/></symbol>
+  <symbol id="i-pausebtn" viewBox="0 0 24 24"><path d="M9 6v12M15 6v12"/></symbol>
+  <symbol id="i-rows" viewBox="0 0 24 24"><rect x="3.500" y="5" width="17" height="5" rx="1.500"/><path d="M6 14h12M8 18h8" opacity=".55"/></symbol>
+  <symbol id="i-guide" viewBox="0 0 24 24"><rect x="3.500" y="5" width="17" height="15" rx="2.500"/><path d="M3.500 10h17M8 3v4M16 3v4"/></symbol>
+  <symbol id="i-github" viewBox="0 0 24 24"><path d="M12 1.500a10.500 10.500 0 0 0-3.300 20.460c.52.100.72-.23.720-.5v-1.950c-2.920.630-3.540-1.240-3.540-1.240-.48-1.210-1.170-1.530-1.170-1.530-.95-.65.070-.64.070-.64 1.060.070 1.610 1.080 1.610 1.080.94 1.610 2.460 1.150 3.060.88.100-.68.370-1.150.67-1.410-2.330-.27-4.780-1.170-4.780-5.190 0-1.150.41-2.080 1.080-2.820-.11-.26-.47-1.330.100-2.780 0 0 .88-.28 2.890 1.080a10 10 0 0 1 5.260 0c2-1.360 2.880-1.080 2.880-1.080.58 1.450.22 2.520.110 2.780.67.740 1.080 1.670 1.080 2.820 0 4.030-2.460 4.920-4.800 5.180.38.330.71.970.71 1.960v2.900c0 .28.190.61.730.5A10.500 10.500 0 0 0 12 1.500z"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4.500v15l12-7.500z" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M6.500 5h3.500v14H6.500zM14 5h3.500v14H14z" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M12 4 8.500 6.500 12 9M9 6.500h3A7 7 0 1 1 5 13.500"/><text x="12" y="16.300" font-size="7" font-weight="700" text-anchor="middle" fill="currentColor" stroke="none">10</text></symbol>
+  <symbol id="i-fwd" viewBox="0 0 24 24"><path d="M12 4l3.500 2.500L12 9m3-2.500h-3A7 7 0 1 0 19 13.500"/><text x="12" y="16.300" font-size="7" font-weight="700" text-anchor="middle" fill="currentColor" stroke="none">10</text></symbol>
+  <symbol id="i-vol" viewBox="0 0 24 24"><path d="M4 9.500v5h3.500L12 18.500v-13L7.500 9.500z" fill="currentColor"/><path d="M15.500 9a4 4 0 0 1 0 6M18 6.500a8 8 0 0 1 0 11"/></symbol>
+  <symbol id="i-full" viewBox="0 0 24 24"><path d="M5 10V5h5M19 14v5h-5M5.500 5.500l5 5M18.500 18.500l-5-5"/></symbol>
+</defs></svg>
+<script src="scenes.js" defer></script><script src="channels.js" defer></script><script src="site.js" defer></script>
+</body>
+</html>

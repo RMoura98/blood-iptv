@@ -1,0 +1,13 @@
+{
+ "version": "0.4.0",
+ "stars": 2,
+ "files": {
+  "blood-iptv-linux-arm64.tar.gz": 713727,
+  "blood-iptv-linux-x64.tar.gz": 766991,
+  "Blood-IPTV-mac.zip": 2147800,
+  "blood-iptv-macos-arm64.tar.gz": 692068,
+  "blood-iptv-windows-x64.zip": 830311,
+  "Blood-IPTV-windows.zip": 2296122,
+  "SHA256SUMS": 553
+ }
+}
