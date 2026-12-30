@@ -16,6 +16,7 @@ typedef struct TvState {
     double shown, missed;   // frames; macOS only tells the missed ones
     double rate, ahead;     // the stream's frames a second, and seconds of video in hand
     int32_t laced;          // sent as half pictures
+    double early, late;     // only Windows tells these
 } TvState;
 
 @interface TvView : NSView

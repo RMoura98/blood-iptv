@@ -90,8 +90,8 @@ priv fn flatten(s: str) -> str {
 /// What a word says about quality: `(rank, name)`. `None` when it is part of the channel's name.
 priv fn quality(word: str) -> Option<(u64, str)> {
     match word {
-        "FHD" | "FULLHD" | "1080P" | "1080I" => .Some((5, "Full HD"))
-        "HD" | "720P" => .Some((4, "HD"))
+        "FHD" | "FULLHD" | "1080P" | "1080I" | "1080P50" | "1080P60" | "FHD50" | "FHD60" => .Some((5, "Full HD"))
+        "HD" | "720P" | "720P50" | "720P60" | "HD50" | "HD60" => .Some((4, "HD"))
         "UHD" | "4K" | "8K" | "2160P" | "3840P" => .Some((3, "4K"))
         "HEVC" | "H265" | "H264" | "X265" | "RAW" | "VIP" | "50FPS" | "60FPS" | "HQ" | "UHQ" | "HDR" | "HDR10" | "HLG" | "MULTI" => .Some((9, ""))
         "SD" | "LQ" | "LOW" | "576P" | "480P" | "360P" => .Some((2, "SD"))
@@ -126,12 +126,14 @@ pub fn label(name: str, group: str, home: str) -> Label {
         country = found.0.clone()
     }
     let kept: Vec<str> = []
+    let swift = false
     let rank: u64 = 0
     let named = ""
     let rest = name[from..name.len()].clone()
     let list = words(flatten(rest))
     for i in 0..list.len() {
         let w = upper(list[i])
+        if w.ends_with("P50") || w.ends_with("P60") || w.ends_with("HD50") || w.ends_with("HD60") || w == "50FPS" || w == "60FPS" { swift = true }
         // "Full HD" and "Ultra HD" are written as two words.
         let next = if i + 1 < list.len() { upper(list[i + 1]) } else { "" }
         if next == "HD" && (w == "FULL" || w == "ULTRA") {
@@ -148,6 +150,8 @@ pub fn label(name: str, group: str, home: str) -> Label {
     if title.len() == 0 { title = name.trim() }
     let key = "$country/${upper(std.text.join(kept, ""))}"
     if kept.len() == 0 { key = "$country/${upper(name.trim())}" }
+    // Twice the pictures a second looks better than a few more dots.
+    if swift && rank >= 4 { rank += 2 }
     Label { key, title, rank: if rank == 0 { 3 } else { rank }, quality: named }
 }
 

@@ -487,3 +487,21 @@ test "times carry on when the stream's clock wraps" {
     assert straight(100, 50, 0) == 100 && straight(50, 100, 0) == 50
     assert straight(10, top - 10, 0) == top + 10 && straight(top - 10, 10, 1) == top - 10
 }
+
+test "a copy with 50 pictures a second goes first" {
+    let full = label("PT: SPORT TV 1 FHD", "", "PT")
+    let swift = label("PT: SPORT TV 1 HD 50FPS", "", "PT")
+    let joined = label("PT: SPORT TV 1 720P50", "", "PT")
+    assert swift.key == full.key && joined.key == full.key
+    assert swift.quality == "HD" && swift.rank > full.rank && joined.rank > full.rank
+    assert label("PT: SPORT TV 1 SD 50FPS", "", "PT").rank < full.rank
+}
+
+test "a clock that steps back a little moves nothing" {
+    let c = Cutter.new(2000)
+    for now in [900_000u64, 903_600, 902_000, 907_200] { tick(mut c, now) }
+    assert c.shift == 0 && c.ticks == 7200
+    // Going back far is another matter: carry on after what was shown.
+    tick(mut c, 90_000)
+    assert c.shift != 0
+}

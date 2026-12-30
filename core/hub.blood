@@ -177,6 +177,24 @@ pub fn State.replay(mut s: State, station: u64, title: str, start: i64, stop: i6
     .Some(id)
 }
 
+/// Bytes a second, over the last minute or so. 0 until there is enough to tell.
+pub fn Live.weight(l: Live) -> u64 {
+    let bytes: u64 = 0
+    let ms: u64 = 0
+    let from = l.segments.len() - std.num.min(l.segments.len(), 20)
+    for k in from..l.segments.len() { bytes += l.segments[k].bytes; ms += l.segments[k].duration_ms }
+    if ms < 15_000 { 0 } else { bytes * 1000 / ms }
+}
+
+/// How many pictures a second the provider sends, times ten, over the last few pieces. 0 when unknown.
+pub fn Live.sent_rate(l: Live) -> u64 {
+    let pictures: u64 = 0
+    let ms: u64 = 0
+    let from = l.segments.len() - std.num.min(l.segments.len(), 5)
+    for k in from..l.segments.len() { pictures += l.segments[k].pictures; ms += l.segments[k].duration_ms }
+    if ms == 0 { 0 } else { (pictures * 10_000 + ms / 2) / ms }
+}
+
 pub fn State.live(s: State, id: u64) -> Option<u64> { s.lives.find_index({ l => l.id == id }) }
 
 pub fn State.running(s: State, id: u64, run: u64) -> Option<u64> {

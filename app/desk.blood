@@ -58,6 +58,15 @@ pub struct Memory {
     pub updates: bool = true
     /// The left side is only a strip of logos.
     pub folded: bool = false
+    /// Bytes a second of the live channel watched last, for telling how much disk space rewinding takes.
+    pub weight: u64 = 0
+}
+
+/// About how much disk space so many minutes of live TV take, such as `1.7 GB`.
+pub fn disk_for(minutes: u64, weight: u64) -> str {
+    // Until something was watched: a usual Full HD channel, 4 Mbit/s.
+    let tenths = (minutes * 60 * (if weight > 0 { weight } else { 500_000 }) + 50_000_000) / 100_000_000
+    "${tenths / 10}.${tenths % 10} GB"
 }
 
 pub enum Msg {
