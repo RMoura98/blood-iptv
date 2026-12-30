@@ -57,7 +57,8 @@ def drag(a,b,y=614):
     u.mouse_event(4,0,0,0,0)
 time.sleep(20);dragged=[]
 for fr,to in((715,520),(530,640),(640,490)):drag(fr,to);time.sleep(6);dragged.append(moving());shot(f"9-dragged-{len(dragged)}")
-print("moving after each drag:",dragged)
+behind=[int(l.split(" s behind")[0].split()[-1]) for l in open(shots+"/play.log",encoding="utf-8",errors="replace") if "s behind" in l][-3:]
+print("moving after each drag:",dragged,"seconds behind:",behind);dragged.append(max(behind+[0])>=12)
 key(0x47);time.sleep(2);shot("20-guide");click(150,133);time.sleep(9);shot("21-from-start")
 key(0x47);time.sleep(1);click(75,26);time.sleep(3);shot("22-movies");click(120,150);time.sleep(8);shot("23-film")
 click(650,614);time.sleep(6);shot("24-film-skipped")
@@ -71,11 +72,11 @@ u.PostMessageW(h,0x10,0,0)
 try:print("closed by its own button:",a.wait(10))
 except S.TimeoutExpired:print("did not close");a.kill()
 # How smooth sport is: fifty pictures a second, and interlaced.
-for n,f,x in(("p50","testsrc2=s=1280x720:r=50,format=yuv420p",[]),("i25","testsrc2=s=1920x1080:r=50,format=yuv420p,tinterlace=interleave_top",["-flags","+ilme+ildct","-x264-params","tff=1"])):
-    ff("-f","lavfi","-i",f,"-f","lavfi","-i","sine","-t","60","-c:v","libx264","-preset","superfast","-b:v","6M","-g","100","-bf","2",*x,"-c:a","aac","-f","mpegts",f"{w}/{n}.ts")
+for n,f,x,g in(("p50","testsrc2=s=1280x720:r=50,format=yuv420p",[],"100"),("i25","testsrc2=s=1920x1080:r=50,format=yuv420p,tinterlace=interleave_top",["-flags","+ilme+ildct","-x264-params","tff=1"],"100"),("long","testsrc2=s=1920x1080:r=25,format=yuv420p",["-sc_threshold","0"],"250")):
+    ff("-f","lavfi","-i",f,"-f","lavfi","-i","sine","-t","60","-c:v","libx264","-preset","superfast","-b:v","6M","-g",g,"-bf","2",*x,"-c:a","aac","-f","mpegts",f"{w}/{n}.ts")
 smooth=S.Popen([sys.executable,w+"/fake_provider.py","19002","smooth"],stdout=S.DEVNULL,stderr=S.DEVNULL);time.sleep(2)
 json.dump({"port":8080,"username":"x","password":"y","country":"PT","buffer_dir":".","providers":[{"name":"T","kind":"xtream","url":"http://127.0.0.1:19002","username":"bob","password":"pw"}]},open(home+"/settings.json","w"))
-log3=open(shots+"/smooth.log","w");c=S.Popen([exe],env=dict(env,BLOOD_IPTV_AUTOPLAY="1"),stderr=log3,stdout=log3);time.sleep(12);h=window(c.pid);front(h);key(0x49);time.sleep(16);shot("50-fifty");key(0x28);time.sleep(28);shot("51-interlaced");c.kill();smooth.kill()
+log3=open(shots+"/smooth.log","w");c=S.Popen([exe],env=dict(env,BLOOD_IPTV_AUTOPLAY="1"),stderr=log3,stdout=log3);time.sleep(12);h=window(c.pid);front(h);key(0x49);time.sleep(16);shot("50-fifty");key(0x28);time.sleep(28);shot("51-interlaced");key(0x28);time.sleep(32);shot("52-long-pieces");c.kill();smooth.kill()
 print(open(shots+"/smooth.log",encoding="utf-8",errors="replace").read())
 json.dump({"port":8080,"username":"x","password":"y","country":"PT","buffer_dir":".","providers":[{"name":"T","kind":"m3u","url":"http://127.0.0.1:19001/list.m3u"}]},open(home+"/settings.json","w"))
 log2=open(shots+"/playlist.log","w");b=S.Popen([exe],env=dict(env,BLOOD_IPTV_AUTOPLAY="1"),stderr=log2,stdout=log2);time.sleep(16);h=window(b.pid);front(h);key(0x47);time.sleep(2);shot("30-playlist-guide");b.kill()

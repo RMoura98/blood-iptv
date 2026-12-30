@@ -42,6 +42,8 @@ pub struct Live {
     pub fresh_ms: i64
     /// Where the last playlist handed out ended, in Unix milliseconds.
     pub told_ms: i64
+    /// How much was in it, in milliseconds.
+    pub told_long: u64
 }
 
 /// A past programme being played from the provider's archive.
@@ -157,7 +159,7 @@ pub fn State.join(mut s: State, id: u64, peer: u32, now: u64) -> (u64, bool) {
     s.lives.push(Live {
         id, run, segments: [], next_seq: 0, jumps_gone: 0, bytes: 0, clients: 0, seen_ns: now, peer,
         provider: .None, source: "", quality: "", switches: 0, stop: false, again: false, trouble: "",
-        replay: s.replays.find_index({ r => r.id == id }) is .Some(_), ended: false, fresh_ms: 0, told_ms: 0,
+        replay: s.replays.find_index({ r => r.id == id }) is .Some(_), ended: false, fresh_ms: 0, told_ms: 0, told_long: 0,
     })
     (run, true)
 }
@@ -237,16 +239,32 @@ pub fn State.release(mut s: State, provider: u64, now: u64) {
     s.freed[provider] = now
 }
 
+/// Pretend pieces ahead of the real ones, for Windows. Its player never goes further back than
+/// a channel's length when it was opened, and freezes when asked to, so a channel opened a moment
+/// ago has to look hours old. Nobody asks for these pieces: the app stops at the first real one.
+pub const PAST: u64 = 3600
+/// Seconds they claim to last together.
+pub const PAST_S: u64 = PAST * 2
+
 /// The HLS playlist for a recording: the whole buffer, so players can pause and rewind.
-pub fn playlist(l: Live, prefix: str, least: u64) -> str {
+pub fn playlist(l: Live, prefix: str, windows: bool) -> str {
     // macOS refuses to start a live stream that announces less than six seconds. Windows waits
     // that long before it looks for more, so it gets the real length.
-    let longest = least
+    let longest: u64 = if windows { 2 } else { 6 }
     for x in l.segments { longest = std.num.max(longest, (x.duration_ms + 999) / 1000) }
     let first: u64 = if l.segments.len() > 0 { l.segments[0].seq } else { l.next_seq }
     let out = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:$longest\n#EXT-X-MEDIA-SEQUENCE:$first\n#EXT-X-DISCONTINUITY-SEQUENCE:${l.jumps_gone}\n"
+    if windows {
+        // Live starts a little behind the newest moment, so there is always a next piece in time.
+        let all: u64 = 0
+        for x in l.segments { all += x.duration_ms }
+        let back = if l.replay { all } else { std.num.min(all, std.num.max(longest * 3000, 6000)) }
+        let part = "${1000 + back % 1000}"
+        out.push("#EXT-X-START:TIME-OFFSET=-${back / 1000}.${part[1..4]},PRECISE=YES\n")
+        for i in 0..PAST { out.push("#EXTINF:2,\n/past/$i\n") }
+    }
     // A past programme starts at its beginning, not at its newest piece.
-    if l.replay { out.push("#EXT-X-PLAYLIST-TYPE:EVENT\n#EXT-X-START:TIME-OFFSET=0,PRECISE=YES\n") }
+    else if l.replay { out.push("#EXT-X-PLAYLIST-TYPE:EVENT\n#EXT-X-START:TIME-OFFSET=0,PRECISE=YES\n") }
     for i in 0..l.segments.len() {
         let x = l.segments[i].clone()
         if x.jump { out.push("#EXT-X-DISCONTINUITY\n") }
