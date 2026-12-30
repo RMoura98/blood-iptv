@@ -23,6 +23,7 @@ static TvView *view;
 static AVPlayer *player;
 static AVPlayerLayer *layer;
 static double in_l, in_t, in_r, in_b;
+static BOOL wanted, started; // playing is asked for; the current item has begun
 
 static void place(void) {
     NSView *root = view.superview;
@@ -43,7 +44,6 @@ int32_t tv_attach(void) {
             view.layer.backgroundColor = NSColor.blackColor.CGColor;
             view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
             player = [AVPlayer new];
-            player.automaticallyWaitsToMinimizeStalling = NO; // the buffer is on this Mac already
             layer = [AVPlayerLayer playerLayerWithPlayer:player];
             layer.videoGravity = AVLayerVideoGravityResizeAspect;
             layer.frame = view.layer.bounds;
@@ -70,6 +70,8 @@ void tv_open(const uint8_t *url, size_t n) {
     if (!u) return;
     view.hidden = NO;
     [player replaceCurrentItemWithPlayerItem:[AVPlayerItem playerItemWithURL:u]];
+    wanted = YES;
+    started = NO;
     [player play];
 }
 
@@ -79,7 +81,7 @@ void tv_close(void) {
     view.hidden = YES;
 }
 
-void tv_play(int32_t on) { if (on) [player play]; else [player pause]; }
+void tv_play(int32_t on) { wanted = on != 0; if (on) [player play]; else [player pause]; }
 void tv_mute(int32_t on) { player.muted = on != 0; }
 
 void tv_seek(double at) {
@@ -106,6 +108,12 @@ void tv_state(TvState *out) {
     out->ready = item.status == AVPlayerItemStatusReadyToPlay;
     out->visible = layer.readyForDisplay;
     out->failed = item.status == AVPlayerItemStatusFailed || player.status == AVPlayerStatusFailed;
+    if (!started && item.status == AVPlayerItemStatusReadyToPlay && layer.readyForDisplay) {
+        // The first frame is here and the rest is already on this Mac, so there is no need to
+        // wait for the player to fill its own buffer.
+        started = YES;
+        if (wanted) [player playImmediatelyAtRate:1];
+    }
     out->playing = player.rate > 0;
     out->waiting = player.timeControlStatus == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate;
 }

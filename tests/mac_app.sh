@@ -55,4 +55,6 @@ ls "$BLOOD_IPTV_HOME" "$BLOOD_IPTV_HOME/blood-iptv-buffer"
 cat "$shots/play.log"
 alive=0; kill -0 $pid && alive=1
 kill $pid $fake
-grep -q "playing PT: RTP1 HD" "$shots/play.log" && [ $alive = 1 ]
+# Every channel opened has to show a picture: at the start, after a zap, back again, and after a quality change.
+pictures="$(grep -c "picture after" "$shots/play.log")"; echo "pictures: $pictures"
+grep -q "playing PT: RTP1 HD" "$shots/play.log" && [ $alive = 1 ] && [ "$pictures" -ge 4 ]
