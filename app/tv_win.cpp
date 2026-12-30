@@ -10,6 +10,7 @@
 #include <windows.h>
 #include <commctrl.h>
 #include <mmsystem.h>
+#include <avrt.h>
 #include <shellapi.h>
 #include <dwmapi.h>
 #include <d3d11.h>
@@ -268,17 +269,24 @@ SamplerState soft : register(s0);
 cbuffer Which : register(b0) { int half_; int3 unused; };
 float4 corner(uint i : SV_VertexID) : SV_Position { return float4(i == 1 ? 3 : -1, i == 2 ? -3 : 1, 0, 1); }
 float lum(Texture2D<float4> t, int2 p) { return dot(t.Load(int3(p, 0)).rgb, float3(.3, .6, .1)); }
+// The colour without its brightness. The two halves of a picture keep colour in turns of two lines.
+float3 hue(float3 c) { uint w, h; now.GetDimensions(w, h); return c - dot(c, h < 720 ? float3(.299, .587, .114) : float3(.2126, .7152, .0722)); }
+float3 tint(Texture2D<float4> t, int2 p) { return hue(t.Load(int3(p, 0)).rgb); }
+bool stripes(float3 c, float3 u, float3 d, float least) { float3 a = c - u, b = c - d, e = u - d; return dot(a, b) > least * least && dot(e, e) * 4 < dot(a, b); }
 // Keeps only spots that look like two halves of different moments, for counting them.
 float4 torn(float4 at : SV_Position) : SV_Target {
     int2 p = int2(at.xy) * 4 + int2(1, 3);
     float a = lum(now, p - int2(0, 2)), b = lum(now, p - int2(0, 1)), c = lum(now, p), d = lum(now, p + int2(0, 1)), e = lum(now, p + int2(0, 2));
     float gap = min(abs(c - b), abs(c - d));
-    if (gap < .05 || (c - b) * (c - d) <= 0 || max(max(abs(a - c), abs(e - c)), abs(b - d)) > gap * .5) discard;
+    bool light = gap >= .05 && (c - b) * (c - d) > 0 && max(max(abs(a - c), abs(e - c)), abs(b - d)) <= gap * .5;
+    if (light) return 1;
+    // Some graphics chips smooth the brightness and leave the colour torn.
+    float3 q = tint(now, p), up = tint(now, p - int2(0, 2)), down = tint(now, p + int2(0, 2)), far = tint(now, p + int2(0, 4)) - q;
+    if (!stripes(q, up, down, .04) || dot(far, far) * 4 > dot(q - up, q - up)) discard;
     return 1;
 }
 // One half as a whole picture: its own lines, and the others too wherever nothing moved.
-float4 whole(float4 at : SV_Position) : SV_Target {
-    int2 p = int2(at.xy);
+float4 lines(int2 p) {
     float4 own = now.Load(int3(p, 0));
     if ((p.y & 1) == half_) return own;
     uint w, h; now.GetDimensions(w, h);
@@ -301,6 +309,16 @@ float4 whole(float4 at : SV_Position) : SV_Target {
         if (off < least) { least = off; best = k; }
     }
     return (now.Load(int3(p + int2(best, up), 0)) + now.Load(int3(p + int2(-best, down), 0))) * .5;
+}
+float4 whole(float4 at : SV_Position) : SV_Target {
+    int2 p = int2(at.xy);
+    float4 c = lines(p);
+    float3 own = tint(now, p);
+    if (((p.y >> 1) & 1) != half_) {
+        float3 u = tint(now, p - int2(0, 2)), d = tint(now, p + int2(0, 2)), was = own - tint(then, p);
+        if (dot(was, was) > .0002 && stripes(own, u, d, .012)) own = (u + d) * .5;
+    }
+    return float4(c.rgb - hue(c.rgb) + own, 1);
 }
 cbuffer Size : register(b1) { float2 size; float2 unused2; };
 float4 fit(float4 at : SV_Position) : SV_Target { return float4(now.SampleLevel(soft, at.xy / size, 0).rgb, 1); }
@@ -423,6 +441,10 @@ static void render(ID3D11DeviceContext *c, Splitter &s, ID3D11RenderTargetView *
 static DWORD WINAPI show_pictures(void *p) {
     Show *me = (Show *)p;
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+    // Windows keeps time for threads that say they play video, also while a game or a build takes the rest.
+    DWORD task = 0;
+    HANDLE lane = AvSetMmThreadCharacteristicsW(L"Playback", &task);
+    if (lane) AvSetMmThreadPriority(lane, AVRT_PRIORITY_HIGH);
     HANDLE clock = CreateWaitableTimerExW(nullptr, nullptr, 0x2 /* high resolution */, TIMER_ALL_ACCESS);
     ID3D11DeviceContext *c = nullptr;
     gpu->GetImmediateContext(&c);
@@ -500,7 +522,6 @@ static DWORD WINAPI show_pictures(void *p) {
                 split.lock->Enter();
                 double part = tears(c, split);
                 if (part > .0004) torn_at = v;
-                if (patient) { static int k; if (k++ % 10 == 0) { printf("   part %.5f due %.1f raw-off %.1f\n", part, due, raw - off); fflush(stdout); } }
                 // A computer too slow for this shows whole pictures instead.
                 if (v - judged > 3000) {
                     if (judged && !patient && me->halves && me->lost - lost_then > 15) { can_split = false; fprintf(stderr, "video: too slow to split pictures\n"); fflush(stderr); }
@@ -551,6 +572,7 @@ static DWORD WINAPI show_pictures(void *p) {
     end_split(split);
     drop(glass);
     drop(c);
+    if (lane) AvRevertMmThreadCharacteristics(lane);
     if (clock) CloseHandle(clock);
     return 0;
 }

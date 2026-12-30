@@ -29,6 +29,20 @@ static void self_test() {
         for (UINT y = 60; y < 64; y++) { const uint8_t *q = (const uint8_t *)m.pData + y * m.RowPitch; int first = -1, last = -1; for (UINT x = 0; x < W; x++) if (q[x * 4] > 128) { if (first < 0) first = x; last = x; } printf(" %d-%d", first, last); }
         printf("\n"); c->Unmap(r, 0);
     }
+    // The same bar, now with colour, which alternates every two lines.
+    for (int back = 0; back < 2; back++) for (UINT y = 0; y < H; y++) for (UINT x = 0; x < W; x++) {
+        UINT l = (y & 1 ? 108 : 100) - back * 16, q = ((y >> 1) & 1 ? 108 : 100) - back * 16;
+        double v = x >= l && x < l + 40 ? .6 : .3, k = x >= q && x < q + 40 ? .3 : 0;
+        (back ? b : a)[y * W + x] = 0xff000000 | (uint32_t)((v + k) * 255) << 16 | (uint32_t)((v - k * .5094) * 255) << 8 | (uint32_t)(v * 255);
+    }
+    c->UpdateSubresource(s.now.t, 0, nullptr, a, W * 4, 0); c->UpdateSubresource(s.then.t, 0, nullptr, b, W * 4, 0);
+    for (int h = 0; h < 2; h++) {
+        Sheet out = {}; make(out, W, H); render(c, s, out.v, W, H, h); c->CopyResource(r, out.t);
+        D3D11_MAPPED_SUBRESOURCE m; c->Map(r, 0, D3D11_MAP_READ, 0, &m);
+        printf("colour half %d:", h);
+        for (UINT y = 60; y < 64; y++) { const uint8_t *q = (const uint8_t *)m.pData + y * m.RowPitch; int f1 = -1, l1 = -1, f2 = -1, l2 = -1; for (UINT x = 0; x < W; x++) { if (q[x * 4] > 115) { if (f1 < 0) f1 = x; l1 = x; } if (q[x * 4 + 2] - q[x * 4 + 1] > 57) { if (f2 < 0) f2 = x; l2 = x; } } printf(" light %d-%d colour %d-%d;", f1, l1, f2, l2); }
+        printf("\n"); c->Unmap(r, 0);
+    }
     fflush(stdout);
 }
 int wmain(int n, wchar_t **a) {

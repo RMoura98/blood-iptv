@@ -5,7 +5,7 @@ def clip(n,f,extra=[],vf=[]):
 clip("i25.ts","testsrc2=s=1920x1080:r=50",["-flags","+ilme+ildct","-x264-params","tff=1"],["-vf","tinterlace=interleave_top,fieldorder=tff","-pix_fmt","yuv420p"])
 clip("i576.ts","testsrc2=s=720x576:r=50,scroll=h=0.008",["-flags","+ilme+ildct","-x264-params","tff=1"],["-vf","tinterlace=interleave_top,fieldorder=tff","-pix_fmt","yuv420p"])
 os.makedirs("shots",exist_ok=True)
-for f in("i576.ts",):
+for f in("i576.ts","i25.ts"):
     print("==",f,flush=True);p=S.Popen(["smooth-test.exe",os.path.abspath(f),"5"],env=dict(os.environ,BLOOD_IPTV_PATIENT="1"))
     for k in range(6):
         time.sleep(3.3)
