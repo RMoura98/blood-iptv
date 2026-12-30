@@ -1,0 +1,19 @@
+name: format probe
+on: { push: { branches: [claude/project-thread-psgl6u] } }
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install ffmpeg
+      - run: swiftc tests/probe_mac.swift -o probe && python3 -u tests/probe.py probe
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: choco install ffmpeg -y --no-progress | Select-Object -Last 2
+      - run: clang tests/probe_win.c -o probe.exe -lmfplat -lmfuuid -lole32 -loleaut32 -luser32 -luuid
+      - run: python -u tests/probe.py probe.exe
+        env: { PYTHONIOENCODING: utf-8 }
