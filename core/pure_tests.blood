@@ -278,3 +278,50 @@ test "raised letters are read as plain ones" {
     assert label("Sport TV 2 ᴸᴼᵂ", "", "PT").key != plain.key && label("Não ᴴᴰ", "", "PT").title == "Não"
     assert label("⚡ Sport Tv 👶🏽", "", "PT").title == "Sport Tv" && label("Кино 日本", "", "").title == "Кино 日本"
 }
+
+priv fn guided(name: str, provider: u64, epg_id: str) -> Offer {
+    let o = offer(name)
+    o.epg_id = epg_id.clone()
+    o.source.provider = provider
+    o
+}
+
+priv fn show(id: str, title: str) -> str { "<programme start=\"20261230200000\" channel=\"$id\" stop=\"20261230210000\"><title>$title</title></programme>" }
+
+test "every provider's guide goes into one, and shared ids stay apart" {
+    let c = Catalog.empty()
+    c.add(guided("PT: RTP 1", 0, "1"), "")
+    c.add(guided("PT: SIC", 0, "Sic.pt"), "")
+    c.add(guided("PT: SIC HD", 1, "sic"), "")
+    c.add(guided("PT: TVI", 1, "1"), "")
+    c.add(guided("PT: RTP 2", 1, "wrong"), "")
+    c.add(guided("PT: Porto", 2, "porto.pt"), "")
+    c.add(guided("PT: Bola", 2, "2"), "")
+    c.settle()
+    let cfg = Config { username: "a", password: "b", providers: [Provider { url: "http://h" }, Provider { url: "http://i" }, Provider { kind: "m3u", url: "http://j" }] }
+    for i in 0..3u64 { c.accounts.push(Account { limit: 1, offset_s: 0, loaded: true, root: "" }) }
+    let ids = c.guide_ids()
+    assert ids[0] == "1" && ids[1] == "Sic.pt" && ids[2] == "1.${c.stations[2].id}"
+    let one = "<tv><channel id=\"1\"/>${show("1", "One")}${show("SIC.PT", "Two")}${show("2", "No")}${show("porto.pt", "Borrowed")}</tv>"
+    let two = "<tv><channel id=\"r2\"><display-name>RTP 2 HD</display-name></channel>${show("sic", "Again")}${show("1", "Three")}${show("r2", "By name")}<programme channel=\"1\"><title>cut"
+    // Every possible cut, including through the middle of a tag.
+    let m = GuideMerger.new(c)
+    let out = m.head(c)
+    let files: Vec<(u64, str)> = [(0, one), (1, two)]
+    for f in files {
+        m.next_file(cfg, c, f.0)
+        let b = std.bytes.of_str(f.1)
+        for i in 0..b.len() { out.push(m.feed(b[i..i + 1])); if i % 7 == 0 { out.push(m.drain()) } }
+        out.push(m.drain())
+    }
+    let want: Vec<str> = []
+    for x in [(ids[0].clone(), "One"), (ids[1].clone(), "Two"), (ids[4].clone(), "Borrowed"), (ids[2].clone(), "Three"), (ids[3].clone(), "By name")] { want.push("${show(x.0, x.1)}\n") }
+    assert out == "${m.head(c)}${std.text.join(want, "")}"
+}
+
+test "a sloppy guide can't spoil the others" {
+    assert (sound_xml("<p a='x>y'>A & B &amp; &nbsp; &#233;&#0;<i/><![CDATA[<&]]></p>") ?? "") == "<p a='x>y'>A &amp; B &amp; &amp;nbsp; &#233;&amp;#0;<i/><![CDATA[<&]]></p>"
+    for bad in ["<p><t>x</p>", "<p>a < b</p>", "<p>x</p></p>", "<p>", "<p>1</p><p>2</p>"] { assert sound_xml(bad) is .None }
+    assert guide_text([0x4e, 0xe3, 0x6f]) == "Não" && guide_text(std.bytes.of_str("Não")) == "Não"
+    assert xml_text("A & \"B\" <c>") == "A &amp; &quot;B&quot; &lt;c&gt;"
+}

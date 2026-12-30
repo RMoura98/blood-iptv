@@ -17,6 +17,8 @@ pub struct Source {
     pub base: str
     /// What the provider calls it.
     pub name: str
+    /// The provider's id for it in the programme guide.
+    pub epg_id: str = ""
 }
 
 pub struct Station {
@@ -68,6 +70,7 @@ pub fn Catalog.add(mut c: Catalog, move o: Offer, home: str) {
     let src = o.source.clone()
     src.rank = l.rank
     src.quality = l.quality.clone()
+    src.epg_id = o.epg_id.clone()
     if c.by_key.get_cloned(l.key) is .Some(i) {
         if c.stations[i].logo.len() == 0 { c.stations[i].logo = o.logo.clone() }
         if c.stations[i].epg_id.len() == 0 { c.stations[i].epg_id = o.epg_id.clone() }

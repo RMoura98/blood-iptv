@@ -336,22 +336,29 @@ priv fn catch_up(cfg: Config, hub: Shared<Mutex<State>>, fd: std.os.Fd, peer: u3
     if !begun { reply(fd, "502 Bad Gateway", "text/plain", "The provider could not play that\n") }
 }
 
-/// The programme guide, passed through from the first provider that has one.
+/// The programme guide: every provider's in one. A provider whose guide fails is left out.
 priv fn guide(cfg: Config, hub: Shared<Mutex<State>>, fd: std.os.Fd) needs { Outside } {
+    let c = Shared.with_mutex(hub, { mut s => s.catalog.clone() })
+    let m = GuideMerger.new(c)
+    if !send_head(fd, "200 OK", "application/xml; charset=utf-8", .None) { return }
+    let here = (try std.sys.Net.send(fd, std.bytes.of_str(m.head(c)))) is .Ok(_)
     for at in 0..cfg.providers.len() {
-        let begun = false
-        let links = Shared.with_mutex(hub, { mut s => guide_addresses(cfg, s.catalog, at) })
-        if links.len() == 0 { continue }
-        let _ = pull_unpacked(links[0]) { bytes =>
-            if !begun {
-                begun = true
-                if !send_head(fd, "200 OK", "application/xml; charset=utf-8", .None) { return false }
+        // Nothing to look for at a provider that is down, unless its guide is somewhere else.
+        if at < c.accounts.len() && !c.accounts[at].loaded && cfg.providers[at].guide_url.trim().len() == 0 { continue }
+        for url in guide_addresses(cfg, c, at) {
+            if !here { return }
+            m.next_file(cfg, c, at)
+            let ending = pull_unpacked(url) { bytes =>
+                let ready = m.feed(bytes)
+                if ready.len() > 0 { here = (try std.sys.Net.send(fd, std.bytes.of_str(ready))) is .Ok(_) }
+                here
             }
-            (try std.sys.Net.send(fd, bytes)) is .Ok(_)
+            let last = m.drain()
+            if here && last.len() > 0 { here = (try std.sys.Net.send(fd, std.bytes.of_str(last))) is .Ok(_) }
+            if ending is .Failed(why) { std.sys.Stdio.eprintln("The TV guide at ${safe_name(url)} didn't load: $why") }
         }
-        if begun { return }
     }
-    reply(fd, "200 OK", "application/xml; charset=utf-8", "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<tv></tv>\n")
+    if here { std.sys.Net.send(fd, std.bytes.of_str("</tv>\n")) ?? () }
 }
 
 priv fn json(s: str) -> str {
@@ -378,9 +385,10 @@ priv fn api(cfg: Config, hub: Shared<Mutex<State>>, fd: std.os.Fd, a: Ask) needs
             let only = digits(param(a, "category_id"))
             Shared.with_mutex(hub, { mut s =>
                 let out: Vec<str> = []
+                let ids = s.catalog.guide_ids()
                 for i in 0..s.catalog.stations.len() {
                     if only is .Some(g) && s.catalog.stations[i].group + 1 != g { continue }
-                    out.push(station_json(s.catalog.stations[i], i + 1))
+                    out.push(station_json(s.catalog.stations[i], i + 1, ids[i]))
                 }
                 "[${std.text.join(out, ",")}]"
             })
@@ -419,11 +427,10 @@ priv fn stem_host(h: str) -> (str, u64) {
     (h[0..i].clone(), digits(h[i + 1..h.len()]) ?? 80)
 }
 
-priv fn station_json(s: Station, num: u64) -> str {
+priv fn station_json(s: Station, num: u64, epg_id: str) -> str {
     let days: u64 = if s.archive() is .Some(x) { x.archive_days } else { 0 }
     let flag: u64 = if days > 0 { 1 } else { 0 }
-    let epg = if s.epg_id.len() > 0 { json(s.epg_id) } else { "null" }
-    "{\"num\":$num,\"name\":${json(s.title)},\"stream_type\":\"live\",\"stream_id\":${s.id},\"stream_icon\":${json(s.logo)},\"epg_channel_id\":$epg,\"added\":\"0\",\"is_adult\":\"0\",\"category_id\":\"${s.group + 1}\",\"custom_sid\":\"\",\"tv_archive\":$flag,\"direct_source\":\"\",\"tv_archive_duration\":$days}"
+    "{\"num\":$num,\"name\":${json(s.title)},\"stream_type\":\"live\",\"stream_id\":${s.id},\"stream_icon\":${json(s.logo)},\"epg_channel_id\":${json(epg_id)},\"added\":\"0\",\"is_adult\":\"0\",\"category_id\":\"${s.group + 1}\",\"custom_sid\":\"\",\"tv_archive\":$flag,\"direct_source\":\"\",\"tv_archive_duration\":$days}"
 }
 
 /// Asks the provider for one channel's programmes. The copy with catch-up comes first, because
@@ -476,10 +483,11 @@ priv fn m3u(cfg: Config, hub: Shared<Mutex<State>>, a: Ask) -> str {
     let login = "username=${cfg.username}&password=${cfg.password}"
     Shared.with_mutex(hub, { mut s =>
         let out = "#EXTM3U x-tvg-url=\"http://${a.host}/xmltv.php?$login\"\n"
+        let ids = s.catalog.guide_ids()
         for i in 0..s.catalog.stations.len() {
             let x = s.catalog.stations[i].clone()
             let archive = if x.archive() is .Some(r) { " catchup=\"xc\" catchup-days=\"${r.archive_days}\"" } else { "" }
-            out.push("#EXTINF:-1 tvg-id=\"${m3u_text(x.epg_id)}\" tvg-name=\"${m3u_text(x.title)}\" tvg-logo=\"${m3u_text(x.logo)}\" group-title=\"${m3u_text(s.catalog.groups[x.group])}\"$archive,${m3u_text(x.title)}\nhttp://${a.host}/live/${cfg.username}/${cfg.password}/${x.id}.$kind\n")
+            out.push("#EXTINF:-1 tvg-id=\"${ids[i]}\" tvg-name=\"${m3u_text(x.title)}\" tvg-logo=\"${m3u_text(x.logo)}\" group-title=\"${m3u_text(s.catalog.groups[x.group])}\"$archive,${m3u_text(x.title)}\nhttp://${a.host}/live/${cfg.username}/${cfg.password}/${x.id}.$kind\n")
         }
         out
     })

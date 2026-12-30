@@ -71,7 +71,7 @@ pub fn GuideReader.look_for(mut r: GuideReader, key: str) {
 }
 
 /// Notes a `<channel>` whose name is one of ours.
-priv fn GuideReader.meet(mut r: GuideReader, text: str) {
+pub fn GuideReader.meet(mut r: GuideReader, text: str) {
     let id = plain_xml(tag_value(text, "id"))
     if id.len() == 0 { return }
     let dot: u64 = 0
