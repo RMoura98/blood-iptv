@@ -56,7 +56,7 @@ pub struct Memory {
     pub places: Vec<Place> = []
     /// Whether to look for a newer version once a day.
     pub updates: bool = true
-    /// The left side is only a strip of logos.
+    /// The list is folded away, and the rail shows the channels as logos.
     pub folded: bool = false
     /// Bytes a second of the live channel watched last, for telling how much disk space rewinding takes.
     pub weight: u64 = 0
@@ -89,6 +89,8 @@ pub enum Msg {
     CheckUpdates(bool)
     CheckNow
     GetUpdate
+    /// Opens the page for sponsors.
+    Support
     Search(str)
     Show(Tab)
     Enter(u64)
@@ -286,8 +288,8 @@ pub fn Desk.waiting(d: Desk) -> bool {
     d.phase is .Loading || (d.phase is .Ready && d.fetching && !d.wide) || (d.phase is .Ready && d.current is .Some(_) && (!d.picture || d.lost))
 }
 
-/// Whether the controls lie over a picture that fills the screen.
-pub fn Desk.controls(d: Desk) -> bool { d.wide && (d.tv.idle < 3.0 || d.tv.playing == 0 || !d.picture || d.choosing) }
+/// Whether the controls lie over the picture. They go when the mouse rests.
+pub fn Desk.controls(d: Desk) -> bool { d.tv.idle < 3.0 || d.tv.playing == 0 || !d.picture || d.lost || d.choosing }
 
 /// The picture's size and pace, such as `1080p · 50 fps`.
 pub fn Desk.make(d: Desk) -> str {
@@ -306,7 +308,10 @@ pub fn usual_rate(tenths: u64) -> u64 {
 }
 
 /// How wide the left side is.
-pub fn Desk.side(d: Desk) -> f32 { if d.memory.folded { STRIP } else { SIDE } }
+pub fn Desk.side(d: Desk) -> f32 { (if d.wide { 0.0 } else { RAIL }) + (if d.has_list() { SIDE } else { 0.0 }) }
+
+/// Whether the list or the guide stands beside the picture.
+pub fn Desk.has_list(d: Desk) -> bool { if d.guide && d.channel() is .Some(_) { true } else { !d.wide && !d.memory.folded } }
 
 pub fn Section.index(s: Section) -> u64 { match s { .Tv => 0, .Movies => 1, .Series => 2, .Tapes => 3 } }
 

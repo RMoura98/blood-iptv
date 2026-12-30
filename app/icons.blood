@@ -1,0 +1,106 @@
+/// The app's icons. They are drawn here, so that they look the same on every system.
+namespace blood_iptv.app
+
+@derive(Copy)
+pub enum Sign { Back, On, Play, Pause, Sound, Quiet, Wide, Narrow, Star, Starred, Menu, Tv, Film, Stack, Tape, Guide, Gear, New, Before, After, Again, Record, Taping }
+
+/// A button that is only an icon. True while the mouse is on it.
+priv fn tool(mut v: ui.View<Msg>, key: str, label: str, sign: Sign, move msg: Msg) -> bool {
+    let over = false
+    let c = paint()
+    let ink = match sign { .Star => c.faint, .Starred | .Taping => c.blood, _ => c.ink }
+    let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.from_rgb(0xffffff, 0.14)), pressed_bg: .Some(ui.Color.from_rgb(0xffffff, 0.22)), radius: 17.0 })
+    v.stack(key, ui.Box { w: .Fixed(34.0), h: .Fixed(34.0) }) { mut v =>
+        v.button_box("action", "", .Fill, .Fill, st, move msg)
+        v.describe_label(label)
+        v.canvas_static("sign", ui.Size { w: 34.0, h: 34.0 }) { mut b => paint_sign(mut b, sign, ink) }
+        v.decorative()
+        over = v.hover_within(v.scope_id())
+    }
+    over
+}
+
+/// A point `far` from the middle, in the direction of a star's corner `n`.
+priv fn ray(n: u64, far: f64) -> ui.canvas.Pt {
+    let a = n.to_f64() * 0.6283185307
+    pt(17.0 + far * std.f64.sin(a), 17.0 - far * std.f64.cos(a))
+}
+
+priv fn paint_sign(mut b: ui.canvas.Ctx, sign: Sign, ink: ui.Color) {
+    let pen = ui.canvas.StrokeStyle { width: 1.8, ink, caps: ui.CAP_ROUND }
+    match sign {
+        .Star | .Starred => {
+            for n in 0..10u64 {
+                b.line(ray(n, if n % 2 == 0 { 7.0 } else { 3.2 }), ray(n + 1, if n % 2 == 0 { 3.2 } else { 7.0 }), ui.canvas.StrokeStyle { width: 1.3, ink, caps: ui.CAP_ROUND })
+                if sign is .Starred { b.line(pt(17.0, 17.0), ray(n, if n % 2 == 0 { 5.8 } else { 2.6 }), ui.canvas.StrokeStyle { width: 2.8, ink, caps: ui.CAP_ROUND }) }
+            }
+        }
+        .Play => {
+            // Strokes inside the edge fill the triangle and round its corners.
+            for i in 0..12u64 { let k = i.to_f64(); b.line(pt(12.5 + k, 10.5 + k * 0.56), pt(12.5 + k, 23.5 - k * 0.56), ui.canvas.StrokeStyle { width: 2.0, ink, caps: ui.CAP_ROUND }) }
+        }
+        .Pause => for x in [13.0f64, 21.0f64] { b.line(pt(x, 11.5), pt(x, 22.5), ui.canvas.StrokeStyle { width: 3.6, ink, caps: ui.CAP_ROUND }) }
+        .Back | .On => {
+            let m = if sign is .Back { 1.0 } else { -1.0 }
+            for x in [16.0f64, 23.0f64] { b.line(pt(17.0 + m * (x - 17.0), 11.5), pt(17.0 + m * (x - 23.0 + 0.5), 17.0), pen); b.line(pt(17.0 + m * (x - 23.0 + 0.5), 17.0), pt(17.0 + m * (x - 17.0), 22.5), pen) }
+        }
+        .Sound | .Quiet => {
+            for l in [(9.0f64, 14.5f64, 12.5f64, 14.5f64), (12.5, 14.5, 17.0, 10.5), (17.0, 10.5, 17.0, 23.5), (17.0, 23.5, 12.5, 19.5), (12.5, 19.5, 9.0, 19.5), (9.0, 19.5, 9.0, 14.5)] { b.line(pt(l.0, l.1), pt(l.2, l.3), pen) }
+            if sign is .Quiet { b.line(pt(21.0, 14.5), pt(26.0, 19.5), pen); b.line(pt(26.0, 14.5), pt(21.0, 19.5), pen) }
+            else { for r in [4.0f32, 8.0f32] { b.arc(pt(17.5, 17.0), r, -0.8, 0.8, pen) } }
+        }
+        .Wide => for m in [(1.0f64, 1.0f64), (-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)] {
+            b.line(pt(17.0 + m.0 * 7.0, 17.0 + m.1 * 6.0), pt(17.0 + m.0 * 7.0, 17.0 + m.1 * 2.5), pen)
+            b.line(pt(17.0 + m.0 * 7.0, 17.0 + m.1 * 6.0), pt(17.0 + m.0 * 3.0, 17.0 + m.1 * 6.0), pen)
+        }
+        .Narrow => for m in [(1.0f64, 1.0f64), (-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)] {
+            b.line(pt(17.0 + m.0 * 3.0, 17.0 + m.1 * 2.5), pt(17.0 + m.0 * 3.0, 17.0 + m.1 * 6.0), pen)
+            b.line(pt(17.0 + m.0 * 3.0, 17.0 + m.1 * 2.5), pt(17.0 + m.0 * 7.0, 17.0 + m.1 * 2.5), pen)
+        }
+        .Menu => for y in [11.5f64, 17.0, 22.5] { b.line(pt(9.5, y), pt(24.5, y), pen) }
+        .Tv => { frame(mut b, 8.5, 8.5, 25.5, 19.5, pen); b.line(pt(13.0, 23.5), pt(21.0, 23.5), pen) }
+        .Film => {
+            frame(mut b, 8.5, 9.0, 25.5, 23.0, pen)
+            for x in [13.0f64, 21.0] { b.line(pt(x, 9.0), pt(x, 23.0), pen) }
+            for y in [13.7f64, 18.3] { b.line(pt(8.5, y), pt(13.0, y), pen); b.line(pt(21.0, y), pt(25.5, y), pen) }
+        }
+        .Stack => { frame(mut b, 8.5, 13.5, 25.5, 24.0, pen); b.line(pt(10.5, 10.4), pt(23.5, 10.4), pen); b.line(pt(12.5, 7.4), pt(21.5, 7.4), pen) }
+        .Tape => { b.arc(pt(17.0, 16.0), 7.6, 0.0, 6.2832, pen); spot(mut b, 17.0, 16.0, 6.4, ink) }
+        .Record => { b.arc(pt(17.0, 17.0), 7.6, 0.0, 6.2832, pen); spot(mut b, 17.0, 17.0, 6.4, ink) }
+        .Taping => { b.arc(pt(17.0, 17.0), 7.6, 0.0, 6.2832, pen); spot(mut b, 17.0, 17.0, 9.0, ink) }
+        .Guide => {
+            for y in [10.5f64, 16.0, 21.5] { spot(mut b, 10.0, y, 2.6, ink); b.line(pt(14.0, y), pt(24.5, y), pen) }
+        }
+        .Gear => {
+            b.arc(pt(17.0, 16.5), 2.7, 0.0, 6.2832, pen)
+            b.arc(pt(17.0, 16.5), 6.0, 0.0, 6.2832, pen)
+            for n in 0..8u64 {
+                let a = n.to_f64() * 0.7853981634
+                b.line(pt(17.0 + 6.4 * std.f64.sin(a), 16.5 - 6.4 * std.f64.cos(a)), pt(17.0 + 7.9 * std.f64.sin(a), 16.5 - 7.9 * std.f64.cos(a)), ui.canvas.StrokeStyle { width: 2.6, ink, caps: ui.CAP_ROUND })
+            }
+        }
+        .New => { b.line(pt(17.0, 8.5), pt(17.0, 18.5), pen); b.line(pt(12.5, 14.2), pt(17.0, 18.7), pen); b.line(pt(21.5, 14.2), pt(17.0, 18.7), pen); b.line(pt(10.0, 23.0), pt(24.0, 23.0), pen) }
+        .Before | .After => {
+            let m = if sign is .After { 1.0 } else { -1.0 }
+            for i in 0..9u64 { let k = i.to_f64(); b.line(pt(17.0 + m * (k - 6.0), 11.5 + k * 0.6), pt(17.0 + m * (k - 6.0), 22.5 - k * 0.6), ui.canvas.StrokeStyle { width: 1.8, ink, caps: ui.CAP_ROUND }) }
+            b.line(pt(17.0 + m * 5.5, 11.5), pt(17.0 + m * 5.5, 22.5), ui.canvas.StrokeStyle { width: 2.2, ink, caps: ui.CAP_ROUND })
+        }
+        .Again => {
+            b.arc(pt(17.0, 17.0), 6.6, -1.9, 3.4, pen)
+            b.line(pt(14.9, 10.7), pt(18.6, 8.6), pen); b.line(pt(14.9, 10.7), pt(17.6, 13.8), pen)
+        }
+    }
+}
+
+/// A frame with soft corners.
+priv fn frame(mut b: ui.canvas.Ctx, x0: f64, y0: f64, x1: f64, y1: f64, pen: ui.canvas.StrokeStyle) {
+    let r = 2.0
+    b.line(pt(x0 + r, y0), pt(x1 - r, y0), pen); b.line(pt(x0 + r, y1), pt(x1 - r, y1), pen)
+    b.line(pt(x0, y0 + r), pt(x0, y1 - r), pen); b.line(pt(x1, y0 + r), pt(x1, y1 - r), pen)
+    b.quad_bezier(pt(x0, y0 + r), pt(x0, y0), pt(x0 + r, y0), pen); b.quad_bezier(pt(x1 - r, y0), pt(x1, y0), pt(x1, y0 + r), pen)
+    b.quad_bezier(pt(x0, y1 - r), pt(x0, y1), pt(x0 + r, y1), pen); b.quad_bezier(pt(x1 - r, y1), pt(x1, y1), pt(x1, y1 - r), pen)
+}
+
+priv fn spot(mut b: ui.canvas.Ctx, x: f64, y: f64, wide: f32, ink: ui.Color) {
+    b.line(pt(x - 0.05, y), pt(x + 0.05, y), ui.canvas.StrokeStyle { width: wide, ink, caps: ui.CAP_ROUND })
+}

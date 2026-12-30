@@ -547,7 +547,7 @@ priv fn watch(mut d: Desk, start: i64, hub: Shared<Mutex<blood_iptv.State>>, bla
 /// Brings the window up to date, four times a second.
 priv fn tick(mut d: Desk, hub: Shared<Mutex<blood_iptv.State>>, post: Shared<Mutex<Desktop>>, now: u64) needs { Tv, blood_iptv.Outside } {
     if d.wide || !(d.phase is .Ready) { Tv.inset(0.0, 0.0, 0.0, 0.0, 0.0, FRAME) }
-    else { Tv.inset(d.side().to_f64(), GAP.to_f64(), GAP.to_f64(), (if d.current is .Some(_) { BAR } else { GAP }).to_f64(), ROUND.to_f64(), FRAME) }
+    else { Tv.inset(d.side().to_f64(), GAP.to_f64(), GAP.to_f64(), GAP.to_f64(), ROUND.to_f64(), FRAME) }
     Tv.state(mut d.tv)
     if on_linux() { place(mut d, hub, now) }
     Tv.pointer(if d.wide && d.phase is .Ready && d.current is .Some(_) && !d.controls() { 0 } else { 1 })
@@ -749,12 +749,17 @@ priv fn act(
         }
         .CheckUpdates(on) => { d.memory.updates = on; if !on { d.newest = ""; d.checked = "Not checking" } else { d.checked = "Checking"; let _ = checks.try_send(1) } }
         .CheckNow => { d.checked = "Checking"; let _ = checks.try_send(1) }
+        .Support => Tv.browse(std.bytes.of_str("https://github.com/sponsors/RMoura98"))
         .GetUpdate => Tv.browse(std.bytes.of_str("https://github.com/RMoura98/blood-iptv/releases/latest"))
         .Search(text) => { d.query = text.clone(); d.sift() }
         .Show(t) => { d.tab = t; d.group = .None; d.sift() }
         .Enter(g) => { d.group = .Some(g); d.sift() }
         .LeaveGroup => { d.group = .None; d.sift() }
         .Go(to) => {
+            // Again on the list that is open folds it away.
+            if d.section == to && !d.guide { d.memory.folded = !d.memory.folded; return () }
+            d.memory.folded = false
+            d.guide = false
             d.section = to
             d.series = ""
             d.shelf_problem = ""
@@ -764,7 +769,7 @@ priv fn act(
             if d.fetching { wish(d, wishes, hub, "", 0) }
         }
         .LeaveSeries => { d.series = ""; d.fetching = false; d.shelf_problem = ""; d.show_list(d.books[2].clone()) }
-        .Guide => { d.guide = !d.guide && d.channel() is .Some(_); d.earlier = false; if d.guide { d.memory.folded = false } }
+        .Guide => { d.guide = !d.guide && d.channel() is .Some(_); d.earlier = false }
         .Earlier(on) => d.earlier = on
         .Watch(start) => watch(mut d, start, hub, blank, base)
         .Play(id) => {
@@ -816,7 +821,7 @@ priv fn act(
         .Details => d.details = !d.details
         .Mute => { d.muted = !d.muted; Tv.mute(if d.muted { 1 } else { 0 }) }
         .Moved => d.moved_at = std.sys.Clock.now()
-        .Fold => { d.memory.folded = !d.memory.folded; d.guide = false }
+        .Fold => if d.guide { d.guide = false } else { d.memory.folded = !d.memory.folded }
         .Wide => { d.wide = !d.wide; cmds.fullscreen() }
         .Narrow => if d.wide { d.wide = false; cmds.fullscreen() }
     }

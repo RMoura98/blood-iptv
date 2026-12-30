@@ -211,6 +211,7 @@ static float gaps[8192];
 static volatile LONG gap_count;
 // 0: our own thread shows the pictures. 1: Windows' player does. 2: the same, with a finer clock.
 static int way;
+static bool patient; // keep splitting pictures even when it is too slow, for tests
 
 static double clock_ms(void) {
     static LARGE_INTEGER f;
@@ -283,6 +284,8 @@ float4 whole(float4 at : SV_Position) : SV_Target {
     uint w, h; now.GetDimensions(w, h);
     int up = p.y > 0 ? -1 : 1, down = p.y + 1 < (int)h ? 1 : -1;
     float tear = 0, moved = 0;
+    float c0 = lum(now, p), u0 = lum(now, p + int2(0, up)), d0 = lum(now, p + int2(0, down));
+    [branch] if (abs(c0 - u0) + abs(c0 - d0) < .012) return own; // plain ground, which is most of it
     for (int x = -1; x <= 1; x++) {
         float c = lum(now, p + int2(x, 0)), u = lum(now, p + int2(x, up)), d = lum(now, p + int2(x, down));
         if ((c - u) * (c - d) > 0) tear = max(tear, min(abs(c - u), abs(c - d)));
@@ -499,7 +502,7 @@ static DWORD WINAPI show_pictures(void *p) {
                 if (part > .0004) torn_at = v;
                 // A computer too slow for this shows whole pictures instead.
                 if (v - judged > 3000) {
-                    if (judged && me->halves && me->lost - lost_then > 15) { can_split = false; fprintf(stderr, "video: too slow to split pictures\n"); fflush(stderr); }
+                    if (judged && !patient && me->halves && me->lost - lost_then > 15) { can_split = false; fprintf(stderr, "video: too slow to split pictures\n"); fflush(stderr); }
                     judged = v;
                     lost_then = me->lost;
                 }
@@ -699,6 +702,7 @@ int32_t tv_attach(void) {
     DwmSetWindowAttribute(window, 34 /* DWMWA_BORDER_COLOR */, &bar, sizeof bar);
     char how[8] = "";
     if (GetEnvironmentVariableA("BLOOD_IPTV_SHOW", how, sizeof how)) way = how[0] - '0';
+    patient = GetEnvironmentVariableA("BLOOD_IPTV_PATIENT", how, sizeof how) > 0;
     if (way == 2) timeBeginPeriod(1);
     broken = !make_player_parts();
     return 1;
