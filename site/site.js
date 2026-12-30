@@ -9,11 +9,13 @@
     windows: { cmd: `irm ${HERE}windows.ps1 | iex`, sign: '>', hint: 'Paste it into PowerShell. Needs 64-bit Windows 10 or newer.', label: 'Download for Windows', href: LATEST + 'Blood-IPTV-windows.zip', file: 'Blood-IPTV-windows.zip' },
     linux: { cmd: 'curl -fsSL https://raw.githubusercontent.com/RMoura98/blood-iptv/main/install.sh | sh', hint: 'This is the server, for mpv, VLC and Kodi. The Linux app is still being made.', label: 'Download the Linux server', href: LATEST + 'blood-iptv-linux-x64.tar.gz', file: 'blood-iptv-linux-x64.tar.gz' },
   };
-  let release = null, os = 'mac';
+  // Takes over once a release has the Linux app in it.
+  const linuxApp = { cmd: 'curl -fsSL https://raw.githubusercontent.com/RMoura98/blood-iptv/main/install-app.sh | sh', hint: 'Paste it into a terminal. Needs Ubuntu 24.04 or Debian 13, or newer.', label: 'Download for Linux', href: LATEST + 'Blood-IPTV-linux-x64.deb', file: 'Blood-IPTV-linux-x64.deb' };
+  let release = null, os = 'mac', linux = 'server';
   function pick(next) {
     os = next; const s = systems[os];
     $$('[data-os]').forEach((b) => { const on = b.dataset.os === os; b.setAttribute('aria-selected', on); b.tabIndex = on ? 0 : -1; });
-    $$('[data-for]').forEach((e) => { e.hidden = e.dataset.for !== os; });
+    $$('[data-for]').forEach((e) => { e.hidden = e.dataset.for !== os || (e.dataset.linux || linux) !== linux; });
     $('#cmd').textContent = s.cmd; $('.sign').textContent = s.sign || '$'; $('#hint').textContent = s.hint; $('#download').href = s.href; $('#download span').textContent = s.label;
     const size = release?.files?.[s.file]; $('#size').textContent = size ? `${(size / 1e6).toFixed(1)} MB download` : 'About 2 MB';
   }
@@ -32,6 +34,7 @@
   const newer = (a, b) => { const x = a.split('.').map(Number), y = b.split('.').map(Number); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); return true; };
   fetch('release.json').then((r) => r.json()).then((r) => {
     release = r;
+    if (r.files[linuxApp.file]) { linux = 'app'; systems.linux = linuxApp; $('#onlinux').hidden = false; }
     $$('[data-version]').forEach((e) => { e.textContent = r.version; });
     $$('[data-since]').forEach((e) => { if (newer(r.version, e.dataset.since)) e.removeAttribute('data-since'); });
     $$('[data-until]').forEach((e) => { e.hidden = newer(r.version, e.dataset.until); });
