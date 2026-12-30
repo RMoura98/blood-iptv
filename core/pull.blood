@@ -101,51 +101,67 @@ priv fn plain_reason(e: http.RequestError) -> str {
     }
 }
 
-priv fn pull_curl(url: str, via: Via, from: Option<u64>, on_size: |u64, u64| -> (), on_bytes: [u8] -> bool) -> Ending needs { std.sys.Process } {
-    let words: Vec<str> = [
-        "curl", "--silent", "--location", "--fail", "--globoff", "--max-redirs", "5",
+/// One line of a curl config file. Quoting keeps odd characters in an address from adding options.
+priv fn config_line(name: str, value: str) -> str {
+    let v = value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+    "$name = \"$v\"\n"
+}
+
+/// What `curl` reads on its standard input: everything that came from a provider or a playlist.
+pub fn curl_config(url: str, via: Via) -> str {
+    let c = config_line("url", url)
+    c.push(config_line("user-agent", via.agent_or_default()))
+    if via.referer.len() > 0 { c.push(config_line("referer", via.referer)) }
+    c
+}
+
+/// Runs `curl`. Its arguments are fixed; the rest goes through its standard input.
+pub fn pull_curl(url: str, via: Via, from: Option<u64>, on_size: |u64, u64| -> (), on_bytes: [u8] -> bool) -> Ending needs { std.sys.Process } {
+    let args: Vec<str> = [
+        "--silent", "--location", "--fail", "--globoff", "--max-redirs", "5",
         "--proto", "=http,https", "--proto-redir", "=http,https",
         "--connect-timeout", "5", "--speed-limit", "1", "--speed-time", "5",
-        "--no-buffer", "--user-agent", via.agent_or_default(),
+        "--no-buffer", "--config", "-",
     ]
-    if via.referer.len() > 0 { words.push("--referer"); words.push(via.referer.clone()) }
     // With `--include` the reply's headers come first, which is how the size is learned.
-    if from is .Some(n) { words.push("--include"); words.push("--range"); words.push("$n-") }
-    words.push("--")
-    words.push(url.clone())
-    let argv: Vec<std.bytes.Bytes> = []
-    for w in words { argv.push(std.bytes.Bytes.from_vec(std.bytes.of_str(w))) }
-    let cmd = std.sys.RawCommand { argv, cwd: "", raw_win_args: .None }
-    try {
-        let child = std.sys.spawn_stdout_raw(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Null, own_group: false, reset_sigpipe: true })?
-        let buf = std.bytes.Bytes.new()
-        let stopped = false
-        let head = std.bytes.Bytes.new()
-        let in_head = from is .Some(_)
-        loop {
-            buf.clear()
-            let n = try child.read_some(mut buf)
-            if !(n is .Ok(_)) || buf.len() == 0 { break }
-            if in_head {
-                head.push_bytes(buf.view_of())
-                let body = after_heads(head.view_of(), on_size)
-                if body is .Some(at) {
-                    in_head = false
-                    if at < head.len() && !on_bytes(head.view_range(at, head.len())) { stopped = true; break }
-                } else if head.len() > 65_536 { break }
-                continue
-            }
-            if !on_bytes(buf.view_of()) { stopped = true; break }
-        }
-        if stopped {
-            std.sys.ReadPipeChild.abort(move child)
-            return .Stopped
-        }
-        let exit = std.sys.ReadPipeChild.close(move child)?
-        if exit is .Code(0) { Ending.Done } else { Ending.Failed("the secure connection ended") }
-    } catch {
-        std.sys.IoError { .. } => Ending.Failed("could not run curl, which https needs")
+    if from is .Some(n) { args.push("--include"); args.push("--range"); args.push("$n-") }
+    let cmd = std.sys.command("curl")
+    cmd.args = args
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true }
+    let child = std.sys.spawn_io(cmd, options) catch { _ => return .Failed("could not run curl, which https needs") }
+    let told = try child.write_all(std.bytes.of_str(curl_config(url, via)))
+    if !(told is .Ok(_)) {
+        std.sys.IoChild.abort(move child)
+        return .Failed("could not run curl, which https needs")
     }
+    child.close_stdin()
+    let buf = std.bytes.Bytes.new()
+    let head = std.bytes.Bytes.new()
+    let in_head = from is .Some(_)
+    // Set when the download ends before curl does.
+    let cut: Option<Ending> = .None
+    loop {
+        buf.clear()
+        let n = try child.read_stdout_some(mut buf)
+        if !(n is .Ok(_)) { cut = .Some(.Failed("the connection dropped")); break }
+        if buf.len() == 0 { break }
+        if in_head {
+            head.push_bytes(buf.view_of())
+            let body = after_heads(head.view_of(), on_size)
+            if body is .Some(at) {
+                in_head = false
+                if at < head.len() && !on_bytes(head.view_range(at, head.len())) { cut = .Some(.Stopped); break }
+            } else if head.len() > 65_536 { cut = .Some(.Failed("the reply made no sense")); break }
+            continue
+        }
+        if !on_bytes(buf.view_of()) { cut = .Some(.Stopped); break }
+    }
+    if cut is .Some(why) {
+        std.sys.IoChild.abort(move child)
+        return why
+    }
+    let exit = try std.sys.IoChild.close_exit(move child)
+    if exit is .Ok(.Code(0)) { .Done } else { .Failed("the secure connection ended") }
 }
 
 /// `(first byte, whole size)` of a file reply. A server that ignores ranges starts at zero.

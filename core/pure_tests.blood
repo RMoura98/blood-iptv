@@ -278,3 +278,9 @@ test "raised letters are read as plain ones" {
     assert label("Sport TV 2 ᴸᴼᵂ", "", "PT").key != plain.key && label("Não ᴴᴰ", "", "PT").title == "Não"
     assert label("⚡ Sport Tv 👶🏽", "", "PT").title == "Sport Tv" && label("Кино 日本", "", "").title == "Кино 日本"
 }
+
+test "curl's settings can't be broken out of" {
+    assert curl_config("https://h/a b", Via {}) == "url = \"https://h/a b\"\nuser-agent = \"$AGENT\"\n"
+    let odd = curl_config("https://h/\"\nproxy = \"x\\", Via { agent: "A\tB", referer: "r\r\"" })
+    assert odd == "url = \"https://h/\\\"\\nproxy = \\\"x\\\\\"\nuser-agent = \"A\\tB\"\nreferer = \"r\\r\\\"\"\n"
+}

@@ -110,4 +110,9 @@ class H(BaseHTTPRequestHandler):
                 with lock:open_n[i]-=1;closed[0]=time.time()
             return
         s.send_response(404);s.end_headers()
-ThreadingHTTPServer(("127.0.0.1",PORT),H).serve_forever()
+server=ThreadingHTTPServer(("127.0.0.1",PORT),H)
+if "tls" in sys.argv:
+    import ssl
+    tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);tls.load_cert_chain(D+"/cert.pem",D+"/key.pem")
+    server.socket=tls.wrap_socket(server.socket,server_side=True,do_handshake_on_connect=False)
+server.serve_forever()
