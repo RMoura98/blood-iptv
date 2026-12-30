@@ -79,9 +79,10 @@ pub fn State.film(s: State, id: u64) -> Option<u64> { s.films.find_index({ f => 
 pub fn film_read(cfg: Config, hub: Shared<Mutex<State>>, id: u64, at: u64, len: u64) -> Option<std.bytes.Bytes> needs { Outside } {
     let began = std.sys.Clock.now()
     loop {
-        let now = std.sys.Clock.now()
         // Some(n): n bytes are here.
         let ready: Option<Option<u64>> = Shared.with_mutex(hub, { mut s =>
+            // Read in here: another reader may have noted a later time while this one waited its turn.
+            let now = std.sys.Clock.now()
             let i = s.film(id) ?? return .None
             if s.films[i].stop { return .None }
             s.films[i].seen_ns = now
@@ -115,7 +116,7 @@ pub fn film_read(cfg: Config, hub: Shared<Mutex<State>>, id: u64, at: u64, len: 
             } catch { std.sys.IoError { .. } => return .None }
             return .Some(move out)
         }
-        if now - began > 45 * SECOND_NS { return .None }
+        if std.sys.Clock.now() - began > 45 * SECOND_NS { return .None }
         std.sys.Clock.sleep(std.time.millis(15))
     }
 }

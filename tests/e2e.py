@@ -231,5 +231,6 @@ try:
     x=frames(f"{T}/tape/home/tv/1/index.m3u8","0:v");y=frames(R+"/show.ts","0:v");ok("the playlist shows the same",x[0]==y[0] and len(y[0])>350 and not x[1]+y[1],f"{len(x[0])}/{len(y[0])} {(x[1]+y[1])[:200]}")
     ok("the list is saved",json.load(open(R+"/.blood-iptv.json"))[0]["over"])
 finally:
+    if by.poll() is not None:print("THE SERVER STOPPED:",by.poll(),open(f"{W}/log").read()[-3000:])
     for p in procs+[by]:p.kill()
 print("log:",f"{W}/log");sys.exit(bool(fails))
