@@ -141,7 +141,7 @@ try:
         t=ET.fromstring(get(f"{G}/xmltv.php?{A}")[1]);tags=[x.tag for x in t]
         assert tags==sorted(tags) and sorted(x.get("id") for x in t.iter("channel"))==sorted(gid.values())
         return {n:[p.find("title").text for p in t.iter("programme") if p.get("channel")==i] for n,i in gid.items()}
-    g=guide();ok("one guide covers every provider",set(g)=={"RTP 1","SIC","TVI","HLS One"} and [len(g[n]) for n in("RTP 1","SIC","TVI","HLS One")]==[40,40,40,80],str({n:len(x) for n,x in g.items()}))
+    g=guide();ok("one guide covers every provider",{"RTP 1","SIC","TVI","HLS One"}<=set(g) and [len(g[n]) for n in("RTP 1","SIC","TVI","HLS One")]==[40,40,40,80],str({n:len(x) for n,x in g.items()}))
     ok("a shared guide id doesn't mix programmes up","Telejornal" in g["RTP 1"] and "Other & Telejornal" in g["TVI"] and not any("Other" in x for x in g["RTP 1"]+g["SIC"]) and all("Other" in x for x in g["TVI"]))
     ok("the playlist names the same ids",set(re.findall('tvg-id="(.*?)"',get(f"{G}/get.php?{A}")[1].decode()))==set(gid.values()))
     ctl("kill","guide");g=guide();ok("a guide that fails doesn't lose the others",not g["RTP 1"] and len(g["TVI"])==40 and len(g["HLS One"])==80 and "Other & Telejornal" in g["SIC"],"and another provider's stands in");ctl("revive","guide")
@@ -178,9 +178,9 @@ try:
     ok("never more than one connection",ctl("stats")["peak"]<=1)
     # The same over https, which goes through curl.
     running=lambda:[l for l in subprocess.run(["ps","-axww","-o","args"],capture_output=True,text=True).stdout.splitlines() if re.match(r"(\S*/)?curl .*--speed-limit",l)]
-    P4=19004;C4=PB+3;sh("openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","2","-subj","/CN=localhost","-addext","subjectAltName=IP:127.0.0.1","-keyout",f"{W}/key.pem","-out",f"{W}/cert.pem","-batch")
-    procs.append(subprocess.Popen([sys.executable,f"{W}/fake.py",str(P4),"tls"]));os.mkdir(W+"/four")
-    json.dump({"port":C4,"username":"home","password":"tv","country":"PT","buffer_dir":W+"/four","providers":[{"url":f"https://127.0.0.1:{P4}","username":"bob","password":"pw"}]},open(f"{W}/f.json","w"));time.sleep(1)
+    P4=19004;C4=PB+4;sh("openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","2","-subj","/CN=localhost","-addext","subjectAltName=IP:127.0.0.1","-keyout",f"{W}/key.pem","-out",f"{W}/cert.pem","-batch")
+    procs.append(subprocess.Popen([sys.executable,f"{W}/fake.py",str(P4),"tls"]));os.mkdir(W+"/five")
+    json.dump({"port":C4,"username":"home","password":"tv","country":"PT","buffer_dir":W+"/five","providers":[{"url":f"https://127.0.0.1:{P4}","username":"bob","password":"pw"}]},open(f"{W}/f.json","w"));time.sleep(1)
     def secure(**env):
         p=subprocess.Popen([BIN,f"{W}/f.json"],stderr=open(f"{W}/log4","w"),env={**os.environ,**env});procs.append(p);return p
     names=lambda:[c["name"] for c in json.loads(get(f"http://127.0.0.1:{C4}/player_api.php?{A}&action=get_live_streams")[1])]

@@ -13,6 +13,8 @@ pub struct Segment {
     /// Which of the recording's heads an HEVC piece needs, counted from 1. 0 for anything else.
     pub head: u64 = 0
     pub turns: u64 = 0
+    /// How many pictures are in it.
+    pub pictures: u64 = 0
 }
 
 pub struct Live {

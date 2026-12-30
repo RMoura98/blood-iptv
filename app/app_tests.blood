@@ -160,3 +160,20 @@ test "a jump opens the right piece, and the clock follows from there" {
     let late = Mark { seq: 2, at: 0.0 }
     assert follow(all, mut late, 9.0) == 100.0 && late.seq == 5
 }
+
+test "the window's title says what is on and how it is going" {
+    let d = Desk { phase: .Ready }
+    assert d.headline() == "Blood IPTV"
+    d.current = .Some(1)
+    d.title = "RTP 1"
+    d.now_on = "Telejornal"
+    assert d.headline() == "RTP 1 · Telejornal · Opening"
+    d.picture = true
+    d.tv = TvState { pos: 100.0, end: 103.0 }
+    assert d.headline() == "RTP 1 · Telejornal · Live"
+    d.tv.pos = 70.0
+    d.delay = .Some(35.4)
+    assert d.headline() == "RTP 1 · Telejornal · 35 s behind"
+    d.held = true
+    assert d.headline() == "RTP 1 · Telejornal · Paused"
+}

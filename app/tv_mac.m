@@ -14,6 +14,8 @@ typedef struct TvState {
     double date;            // the clock reading the engine stamped on this picture, Unix seconds
     int32_t playing, waiting, failed, ready, visible, wide, high;
     double shown, missed;   // frames; macOS only tells the missed ones
+    double rate, ahead;     // the stream's frames a second, and seconds of video in hand
+    int32_t laced;          // sent as half pictures
 } TvState;
 
 @interface TvView : NSView

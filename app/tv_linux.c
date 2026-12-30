@@ -23,6 +23,8 @@ typedef struct TvState {
     double date;
     int32_t playing, waiting, failed, ready, visible, wide, high;
     double shown, missed;   // frames
+    double rate, ahead;     // the stream's frames a second, and seconds of video in hand
+    int32_t laced;          // sent as half pictures
 } TvState;
 
 // From Blood's own window code.

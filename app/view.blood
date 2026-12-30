@@ -487,16 +487,23 @@ priv fn bar(s: Desk, mut v: ui.View<Msg>) {
         v.row("about", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
             v.text("title", s.title, title)
             let on_now = s.show_at(s.clock)
-            line(mut v, "now", if s.choosing { "" } else { s.now_on }, std.num.max(room - 520.0, 60.0), small, ui.Font.sized(12.5, ui.FACE_REGULAR))
-            if s.kind is .Live && !s.choosing && on_now is .Some(x) && s.channel() is .Some(r) && r.archive { quiet(mut v, "over", "Watch from the start", .Watch(x.start)) }
-            if s.kind is .Live && !s.choosing && s.channel() is .Some(r) { quiet(mut v, "tape", if s.tape_of(r.id, 0) is .Some(_) { "● Stop recording" } else { "Record" }, .Tape(0)) }
-            if !(s.kind is .Film) && !s.choosing { quiet(mut v, "guide", if s.guide { "Hide guide" } else { "Guide" }, .Guide) }
+            let begin = if s.kind is .Live && !s.choosing && on_now is .Some(x) && s.channel() is .Some(r) && r.archive { "Watch from the start" } else { "" }
+            let tape = if s.kind is .Live && !s.choosing && s.channel() is .Some(r) { if s.tape_of(r.id, 0) is .Some(_) { "● Stop recording" } else { "Record" } } else { "" }
+            let guide = if !(s.kind is .Film) && !s.choosing { if s.guide { "Hide guide" } else { "Guide" } } else { "" }
+            let many = s.kind is .Live && s.qualities.len() > 1
+            let best = if s.choosing || !(s.kind is .Live) { "" } else if !many { s.showing.clone() }
+                else if s.quality.len() == 0 { "Quality: Auto${dash(s.showing)}" } else { "Quality: ${if s.showing.len() > 0 { s.showing } else { s.quality }}" }
+            // What the programme's name may take: the row, less its ends, the channel's name and the buttons.
+            let left = room - 36.0 - v.measure_text(s.title, ui.Font.sized(15.0, ui.FACE_SEMIBOLD)) - 14.0
+            for b in [begin.clone(), tape.clone(), guide.clone(), best.clone()] { if b.len() > 0 { left -= v.measure_text(b, ui.Font.sized(12.5, ui.FACE_MEDIUM)) + 32.0 } }
+            if !s.choosing && left > 40.0 { line(mut v, "now", s.now_on, left, small, ui.Font.sized(12.5, ui.FACE_REGULAR)) } else { v.space() }
+            if begin.len() > 0 && on_now is .Some(x) { quiet(mut v, "over", begin, .Watch(x.start)) }
+            if tape.len() > 0 { quiet(mut v, "tape", tape, .Tape(0)) }
+            if guide.len() > 0 { quiet(mut v, "guide", guide, .Guide) }
             if s.choosing {
                 chip(mut v, "auto", "Auto", s.quality.len() == 0, .Prefer(""))
                 for q in s.qualities { chip(mut v, q, q, s.quality == q, .Prefer(q.clone())) }
-            } else if s.kind is .Live && s.qualities.len() > 1 {
-                quiet(mut v, "quality", if s.quality.len() == 0 { "Quality: Auto${dash(s.showing)}" } else { "Quality: ${if s.showing.len() > 0 { s.showing } else { s.quality }}" }, .Choose)
-            } else if s.kind is .Live && s.showing.len() > 0 { v.text("only", s.showing, small) }
+            } else if many { quiet(mut v, "quality", best, .Choose) } else if best.len() > 0 { v.text("only", best, small) }
         }
         v.row("keys", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
             if on_linux() {

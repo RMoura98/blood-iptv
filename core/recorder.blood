@@ -50,7 +50,7 @@ priv fn keep(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, mut t: T
             return false
         }
         let now_ms = std.sys.Clock.wall().ns / 1_000_000
-        let seg = Segment { seq: t.seq, at_ms: now_ms - p.duration_ms.to_i64(), duration_ms: p.duration_ms, bytes: size, jump: t.jump, turns: p.turns }
+        let seg = Segment { seq: t.seq, at_ms: now_ms - p.duration_ms.to_i64(), duration_ms: p.duration_ms, bytes: size, jump: t.jump, turns: p.turns, pictures: p.pictures }
         let gone = Shared.with_mutex(hub, { mut s =>
             let i = s.running(id, run) ?? return []
             if head.len() > 0 {

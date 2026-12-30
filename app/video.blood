@@ -18,6 +18,11 @@ pub struct TvState {
     pub high: i32 = 0
     pub shown: f64 = 0.0
     pub missed: f64 = 0.0
+    /// What the player makes of the stream: pictures a second, and whether they come as half pictures.
+    pub rate: f64 = 0.0
+    /// Seconds of video in hand.
+    pub ahead: f64 = 0.0
+    pub laced: i32 = 0
 }
 
 pub extern service Tv {
