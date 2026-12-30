@@ -19,7 +19,8 @@ int wmain(int n, wchar_t **a) {
     DEVMODEW d = {}; d.dmSize = sizeof d; EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &d);
     printf("screen %lux%lu at %lu Hz\n", d.dmPelsWidth, d.dmPelsHeight, d.dmDisplayFrequency);
     const char *names[] = { "our own pace", "Windows' player", "Windows' player, finer clock" };
-    for (int k : { 1, 0, 2 }) {
+    const int order[] = { 1, 0, 2 };
+    for (int k : order) {
         way = k;
         if (k == 2) timeBeginPeriod(1);
         tv_open((const uint8_t *)url, strlen(url));
