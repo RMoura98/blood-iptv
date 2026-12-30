@@ -9,6 +9,9 @@ CH=[dict(num=1,name="PT: RTP 1 FHD",stream_type="live",stream_id=101,stream_icon
     dict(num=3,name="PT: SIC HD",stream_type="live",stream_id=103,stream_icon=None,epg_channel_id="sic.pt",category_id="1",tv_archive=0,tv_archive_duration=0)]
 if "smooth" in sys.argv:
     CH=[dict(num=k,name="PT: "+n,stream_type="live",stream_id=i,stream_icon="",epg_channel_id="",category_id="1",tv_archive=0,tv_archive_duration=0) for k,(i,n) in enumerate((("104","Fifty"),("105","Interlaced"),("106","Long")))]
+# Another provider that uses the same guide id for a different channel.
+if "other" in sys.argv:
+    CH=[dict(num=k,name="PT: "+n,stream_type="live",stream_id=i,stream_icon="",epg_channel_id=e,category_id="1",tv_archive=0,tv_archive_duration=0) for k,(i,n,e) in enumerate((("201","TVI HD","rtp1.pt"),("202","SIC HD","sic.pt")))]
 def png(r,g,b,w=120,h=90):
     k=lambda t,d:struct.pack(">I",len(d))+t+d+struct.pack(">I",zlib.crc32(t+d))
     return b"\x89PNG\r\n\x1a\n"+k(b"IHDR",struct.pack(">IIBBBBB",w,h,8,2,0,0,0))+k(b"IDAT",zlib.compress((b"\0"+bytes((r,g,b))*w)*h))+k(b"IEND",b"")
@@ -56,13 +59,17 @@ class H(BaseHTTPRequestHandler):
                 k=int(p[1][3:-3])%60;b=open(D+"/hls%03d.ts"%k,"rb").read()
             s.send_response(200);s.end_headers();s.wfile.write(b);return
         if p[0]=="xmltv.php":
+            if "guide" in dead:s.send_response(500);s.end_headers();return
             s.send_response(200);s.end_headers();
             n=int(time.time());z=lambda t:time.strftime("%Y%m%d%H%M%S +0000",time.gmtime(t));m=1800
             t0=n//m*m;s.wfile.write(b'<?xml version="1.0"?><tv>')
             for c in("rtp1.pt","SIC.pt","other"):
                 for k in range(-20,20):
                     name={-1:"Before &amp; After",0:"Telejornal",1:"Next Up"}.get(k,"Show %d"%k)
+                    if "other" in sys.argv:name="Other & "+name
                     s.wfile.write(('<programme start="%s" stop="%s" channel="%s"><title lang="pt">%s</title><desc>x</desc></programme>'%(z(t0+k*m),z(t0+k*m+m),c,name)).encode())
+                # A guide that stops in the middle of a programme.
+                if "guide" in frozen:s.wfile.write(b'<programme start="2026');return
             s.wfile.write(b"</tv>");return
         if p[0] in("movie","series"):
             f=D+"/f"+p[-1].split(".")[0][-1]+"."+p[-1].split(".")[1]

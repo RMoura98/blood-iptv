@@ -60,7 +60,7 @@ Btw, since you're here already, mind dropping a star? [![Star on GitHub](https:/
 - **Pausing live TV.** On any channel, in any player. Rewind up to an hour, or as long as you choose.
 - **Catch-up.** Channels with a provider archive keep it, including plain playlists with `catchup` tags.
 - **One-connection accounts.** Zapping closes the old channel first, so the provider doesn't lock you out.
-- **Several providers at once.** They merge into one clean list.
+- **Several providers at once.** They merge into one clean list, with one guide.
 
 ## Numbers
 
@@ -129,7 +129,6 @@ It's early. Not there yet:
 - **HEVC and MPEG-2 channels** may not play in the app, because macOS and Windows don't accept them this way. Auto tries 4K last for that reason.
 - **Encrypted or fragmented-MP4 HLS** channels don't play.
 - **Switching needs a second copy.** With only one, there's nothing to switch to.
-- **The programme guide** comes from the first Xtream provider.
 - **`https://` addresses use `curl`**, because Blood's own TLS hasn't been audited.
 - **Keep it at home.** It hasn't had a security audit, so don't open its port to the internet.
 

@@ -2,6 +2,7 @@
 """Runs a real Blood IPTV against pretend providers. Usage: python3 tests/e2e.py path/to/blood-iptv
 Needs ffmpeg and ffprobe."""
 import json,os,re,socket,subprocess,sys,tempfile,time,urllib.request,urllib.error,threading
+import xml.etree.ElementTree as ET
 BIN=os.path.abspath(sys.argv[1]);HERE=os.path.dirname(os.path.abspath(__file__));W=tempfile.mkdtemp()
 P1,P2,PB=19001,19002,18090;B=f"http://127.0.0.1:{PB}";A="username=home&password=tv";fails=0
 def sh(*a):subprocess.run(a,check=True)
@@ -101,6 +102,22 @@ try:
     json.dump({"port":PB+1,"username":"home","password":"tv","buffer_dir":W+"/two","providers":[{"kind":"m3u","url":f"http://127.0.0.1:{P2}/list.m3u"}]},open(f"{W}/d.json","w"));os.mkdir(W+"/two")
     two=subprocess.Popen([BIN,f"{W}/d.json"],stderr=subprocess.DEVNULL);procs.append(two)
     ok("a playlist's zipped guide is unpacked",until(lambda:not socket.socket().connect_ex(("127.0.0.1",PB+1))) and get(f"http://127.0.0.1:{PB+1}/xmltv.php?{A}")[1].count(b"From the guide")==80);two.kill()
+    # Two Xtream providers that use the same guide id for different channels, and a playlist.
+    P3,PG=19003,PB+3;procs.append(subprocess.Popen([sys.executable,f"{W}/fake.py",str(P3),"other"]));os.mkdir(W+"/four")
+    json.dump({"port":PG,"username":"home","password":"tv","country":"PT","buffer_dir":W+"/four","providers":[{"url":f"http://127.0.0.1:{P1}","username":"bob","password":"pw"},{"url":f"http://127.0.0.1:{P3}","username":"bob","password":"pw"},{"kind":"m3u","url":f"http://127.0.0.1:{P2}/list.m3u"}]},open(f"{W}/g.json","w"))
+    until(lambda:not socket.socket().connect_ex(("127.0.0.1",P3)));four=subprocess.Popen([BIN,f"{W}/g.json"],stderr=open(f"{W}/log4","w"));procs.append(four);until(lambda:not socket.socket().connect_ex(("127.0.0.1",PG)))
+    G=f"http://127.0.0.1:{PG}";gid={c["name"]:c["epg_channel_id"] for c in json.loads(get(f"{G}/player_api.php?{A}&action=get_live_streams")[1])}
+    def guide():
+        """Each channel's titles, from a guide that has to be valid XML."""
+        t=ET.fromstring(get(f"{G}/xmltv.php?{A}")[1]);tags=[x.tag for x in t]
+        assert tags==sorted(tags) and sorted(x.get("id") for x in t.iter("channel"))==sorted(gid.values())
+        return {n:[p.find("title").text for p in t.iter("programme") if p.get("channel")==i] for n,i in gid.items()}
+    g=guide();ok("one guide covers every provider",set(g)=={"RTP 1","SIC","TVI","HLS One"} and [len(g[n]) for n in("RTP 1","SIC","TVI","HLS One")]==[40,40,40,80],str({n:len(x) for n,x in g.items()}))
+    ok("a shared guide id doesn't mix programmes up","Telejornal" in g["RTP 1"] and "Other & Telejornal" in g["TVI"] and not any("Other" in x for x in g["RTP 1"]+g["SIC"]) and all("Other" in x for x in g["TVI"]))
+    ok("the playlist names the same ids",set(re.findall('tvg-id="(.*?)"',get(f"{G}/get.php?{A}")[1].decode()))==set(gid.values()))
+    ctl("kill","guide");g=guide();ok("a guide that fails doesn't lose the others",not g["RTP 1"] and len(g["TVI"])==40 and len(g["HLS One"])==80 and "Other & Telejornal" in g["SIC"],"and another provider's stands in");ctl("revive","guide")
+    ctl("freeze","guide");g=guide();ok("nor does one that is cut short",len(g["RTP 1"])==40 and len(g["TVI"])==40 and len(g["HLS One"])==80);ctl("revive","guide")
+    four.kill();ok("a failed guide is named without its login","guide at 127.0.0.1" in open(f"{W}/log4").read() and "pw" not in open(f"{W}/log4").read())
     ok("passwords stay out of the log","pw" not in open(f"{W}/log").read())
     # Films
     api=lambda a:json.loads(get(f"{B}/player_api.php?{A}&action={a}")[1])
