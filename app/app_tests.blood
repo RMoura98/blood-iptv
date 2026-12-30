@@ -109,3 +109,15 @@ test "the new screens draw" {
         let _ = w.step_with(d, mut sh, ui.OutlineText {}, draw)
     }
 }
+
+test "logos are asked for once, and letters stand in" {
+    let d = sample()
+    d.rows[0].logo = "http://x/a.png"
+    d.rows[1].logo = "http://x/a.png"
+    d.rows[2].logo = "http://x/b.png"
+    assert d.missing_logos(9) == ["http://x/a.png", "http://x/b.png"] && d.missing_logos(1).len() == 1
+    d.logos.insert("http://x/a.png", ui.ImageId.none())
+    assert d.missing_logos(9) == ["http://x/b.png"]
+    assert initials("RTP 1") == "R1" && initials("sic") == "S" && initials("Sport TV 1") == "ST"
+    assert fit_logo(std.bytes.of_str("not a picture")).len() == 0
+}
