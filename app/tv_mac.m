@@ -164,4 +164,5 @@ void tv_browse(const uint8_t *url, size_t n) {
     NSURL *to = s ? [NSURL URLWithString:s] : nil;
     if (to) [NSWorkspace.sharedWorkspace openURL:to];
 }
+uint64_t tv_picture(uint64_t window, int32_t w, int32_t h) { return 0; } // only Linux needs it
 int32_t tv_zone(double at) { return (int32_t)[NSTimeZone.localTimeZone secondsFromGMTForDate:[NSDate dateWithTimeIntervalSince1970:at]]; }

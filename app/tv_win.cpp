@@ -354,6 +354,7 @@ void tv_browse(const uint8_t *url, size_t n) {
     w[k] = 0;
     ShellExecuteW(nullptr, L"open", w, nullptr, nullptr, SW_SHOWNORMAL);
 }
+uint64_t tv_picture(uint64_t, int32_t, int32_t) { return 0; } // only Linux needs it
 int32_t tv_zone(double at) {
     ULONGLONG n = (ULONGLONG)((at + 11644473600.0) * 1e7);
     FILETIME f = { (DWORD)n, (DWORD)(n >> 32) }, g;

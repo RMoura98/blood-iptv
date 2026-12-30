@@ -105,6 +105,8 @@ pub enum Msg {
     Wide
     Narrow
     Fold
+    /// The mouse moved, which only Linux needs to be told.
+    Moved
 }
 
 pub struct Desk {
@@ -199,6 +201,15 @@ pub struct Desk {
     pub pace: str = ""
     pub muted: bool = false
     pub wide: bool = false
+    /// Only for Linux; see `linux.blood`. A jump that is about to happen, and when.
+    pub aim: Option<f64> = .None
+    pub aim_due: u64 = 0
+    /// The piece the picture is in, and how much had played when it began.
+    pub from: Mark = Mark {}
+    pub moved_at: u64 = 0
+    /// The newest frame, and whether the interface draws it.
+    pub video: ui.ImageId = ui.ImageId.none()
+    pub layered: bool = false
 }
 
 pub fn fold(s: str) -> str {

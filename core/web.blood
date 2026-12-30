@@ -152,7 +152,7 @@ pub fn serve_client(cfg: Config, hub: Shared<Mutex<State>>, starts: std.sync.Cha
     if p.len() == 5 && p[0] == "tape" {
         if !allowed(cfg, p[1], p[2]) { reply(fd, "403 Forbidden", "text/plain", ""); return }
         let id = digits(p[3]) ?? { not_found(fd); return }
-        serve_take(cfg, hub, fd, id, p[4])
+        if p[4] == "all.ts" { stream_take(cfg, hub, fd, id, digits(param(a, "from")) ?? 0) } else { serve_take(cfg, hub, fd, id, p[4]) }
         return
     }
     // /live/USER/PASS/RUN/SEQ.ts under a channel: /live/USER/PASS/ID/RUN/SEQ.ts
@@ -171,7 +171,7 @@ pub fn serve_client(cfg: Config, hub: Shared<Mutex<State>>, starts: std.sync.Cha
         let file = p[skip + 2].clone()
         let id = digits(stem(file)) ?? { not_found(fd); return }
         if file.ends_with(".m3u8") { hls(cfg, hub, starts, fd, peer, id, if param(a, "as") == "windows" { 1 } else { 6 }) }
-        else { stream(cfg, hub, starts, fd, peer, id, digits(param(a, "ago")) ?? 0) }
+        else { stream(cfg, hub, starts, fd, peer, id, digits(param(a, "ago")) ?? 0, digits(param(a, "from"))) }
         return
     }
     not_found(fd)
@@ -227,24 +227,27 @@ priv fn piece(cfg: Config, hub: Shared<Mutex<State>>, fd: std.os.Fd, peer: u32, 
 
 /// One endless stream, read from the buffer. A player that pauses simply stops reading; the
 /// recording carries on, and playback picks up where it left off.
-priv fn stream(cfg: Config, hub: Shared<Mutex<State>>, starts: std.sync.Channel<(u64, u64)>, fd: std.os.Fd, peer: u32, id: u64, ago_s: u64) needs { Outside } {
+priv fn stream(cfg: Config, hub: Shared<Mutex<State>>, starts: std.sync.Channel<(u64, u64)>, fd: std.os.Fd, peer: u32, id: u64, ago_s: u64, from: Option<u64>) needs { Outside } {
     let run = open_channel(hub, starts, id, peer) ?? { unavailable(fd); return }
     let next = Shared.with_mutex(hub, { mut s =>
         let i = s.running(id, run) ?? return 0
         s.lives[i].clients += 1
+        // A piece that isn't there belongs to an earlier recording of this channel.
+        if from is .Some(seq) && seq < s.lives[i].next_seq { return seq }
         seek_back(s.lives[i].segments, ago_s)
     })
     if send_head(fd, "200 OK", "video/mp2t", .None) {
         loop {
-            let first: Option<(u64, u64)> = Shared.with_mutex(hub, { mut s =>
+            let first: Option<(u64, u64, bool)> = Shared.with_mutex(hub, { mut s =>
                 let i = s.running(id, run) ?? return .None
-                let from = if s.lives[i].segments.len() > 0 { s.lives[i].segments[0].seq } else { 0 }
-                .Some((from, s.lives[i].next_seq))
+                let oldest = if s.lives[i].segments.len() > 0 { s.lives[i].segments[0].seq } else { 0 }
+                .Some((oldest, s.lives[i].next_seq, s.lives[i].ended))
             })
             let .Some(have) = first else { break }
             // Paused for longer than the buffer: carry on from the oldest piece left.
             next = std.num.max(next, have.0)
             if next >= have.1 {
+                if have.2 { break }
                 // A player that has hung up shows as readable with nothing to read.
                 if readable_within(fd, 100) {
                     let junk = std.bytes.Bytes.new()

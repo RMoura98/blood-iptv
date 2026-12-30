@@ -245,6 +245,7 @@ priv fn window(
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
     r.set_idle_wait_ms(100)
+    if on_linux() { d.layered = true; let _ = r.with_window(ui.app.MAIN, { mut w => let _ = w.set_min_size(860.0, 540.0) }) }
     let due: u64 = 0
     let drawn: u64 = 0
     let tried: u64 = 0
@@ -269,6 +270,10 @@ priv fn window(
         // rests, so macOS can deliver the player's news.
         r.set_idle_wait_ms(if d.waiting() { 12 } else { 100 })
         if d.waiting() && now > drawn + 32_000_000 { drawn = now; Tv.breathe(); r.invalidate_all() }
+        if on_linux() && d.phase is .Ready && d.current is .Some(_) {
+            cue(mut d, hub, now)
+            if r.window(ui.app.MAIN) is .Some(size) && show_frame(mut d, r.window_handle(ui.app.MAIN), size) && d.picture { r.invalidate_all() }
+        }
         if now < due { continue }
         due = now + TICK_NS
         if Tv.attach() == 0 { continue }
@@ -428,8 +433,18 @@ priv fn open(mut d: Desk, kind: Kind, id: u64, title: str, url: str) needs { Tv,
     d.counted_at = 0
     d.pace = ""
     d.tv = TvState {}
+    d.aim = .None
+    if d.in_pieces() && url.len() > 0 { Tv.close(); d.aim = .Some(if kind is .Live { 1e18 } else { 0.0 }); d.aim_due = 0; return }
     if url.len() > 0 { Tv.open(std.bytes.of_str(url)) }
 }
+
+/// Opens what is on once more, at the moment `at`.
+priv fn reopen(mut d: Desk, at: f64) needs { Tv } {
+    if d.in_pieces() { d.aim = .Some(at); d.aim_due = 0 } else { Tv.open(std.bytes.of_str(d.url)) }
+}
+
+/// How each system's player wants a channel.
+priv fn ending() -> str { if on_linux() { ".ts" } else if on_windows() { ".m3u8?as=windows" } else { ".m3u8" } }
 
 /// Plays a channel, film or episode by its number.
 priv fn play(mut d: Desk, id: u64, asks: std.sync.Channel<u64>, blank: blood_iptv.Config, base: str) needs { Tv, std.sys.Clock } {
@@ -437,7 +452,7 @@ priv fn play(mut d: Desk, id: u64, asks: std.sync.Channel<u64>, blank: blood_ipt
     if d.books[0].rows.find_index({ x => x.id == id }) is .Some(i) {
         let r = d.books[0].rows[i].clone()
         if !(d.channel() is .Some(c) && c.id == id) { d.shows = []; d.now_on = "" }
-        open(mut d, .Live, id, r.title, "$base/live/$login/$id.m3u8${if on_windows() { "?as=windows" } else { "" }}")
+        open(mut d, .Live, id, r.title, "$base/live/$login/$id${ending()}")
         d.playing = id
         d.qualities = r.qualities.clone()
         d.memory.channel = id
@@ -448,7 +463,7 @@ priv fn play(mut d: Desk, id: u64, asks: std.sync.Channel<u64>, blank: blood_ipt
     let r = d.rows[i].clone()
     if id >= TAPES {
         if d.tapes.find_index({ t => TAPES + t.id == id && t.ready }) is .None { return }
-        open(mut d, .Film, id, r.title, "$base/tape/$login/${id - TAPES}/index.m3u8")
+        open(mut d, .Film, id, r.title, "$base/tape/$login/${id - TAPES}/${if on_linux() { "all.ts" } else { "index.m3u8" }}")
         d.guide = false
         d.playing = 0
         d.now_on = ""
@@ -459,7 +474,8 @@ priv fn play(mut d: Desk, id: u64, asks: std.sync.Channel<u64>, blank: blood_ipt
     }
     let title = if d.series.len() > 0 { "${d.series} · ${r.title}" } else { r.title.clone() }
     let ext = r.file[(r.file.find(".") ?? 0)..r.file.len()].clone()
-    if ext != ".mkv" && ext != ".mp4" && ext != ".m4v" && ext != ".mov" {
+    // mpv plays everything as it is.
+    if !on_linux() && ext != ".mkv" && ext != ".mp4" && ext != ".m4v" && ext != ".mov" {
         Tv.close()
         open(mut d, .Film, id, title, "")
         d.playing = 0
@@ -467,7 +483,7 @@ priv fn play(mut d: Desk, id: u64, asks: std.sync.Channel<u64>, blank: blood_ipt
         d.lost = true
         return
     }
-    let wrap = if r.file.ends_with(".mkv") { ".m3u8" } else { "" }
+    let wrap = if !on_linux() && r.file.ends_with(".mkv") { ".m3u8" } else { "" }
     open(mut d, .Film, id, title, "$base/${if d.series.len() > 0 { "series" } else { "movie" }}/$login/${r.file}$wrap?p=${r.provider}")
     d.guide = false
     d.playing = 0
@@ -482,7 +498,7 @@ priv fn watch(mut d: Desk, start: i64, hub: Shared<Mutex<blood_iptv.State>>, bla
     let x = d.show_at(start) ?? return
     let stop = std.num.min(x.stop, d.clock)
     let id = Shared.with_mutex(hub, { mut s => s.replay(r.id, x.title, x.start, stop, d.clock) }) ?? return
-    open(mut d, .Past, r.id, r.title, "$base/live/${blank.username}/${blank.password}/$id.m3u8${if on_windows() { "?as=windows" } else { "" }}")
+    open(mut d, .Past, r.id, r.title, "$base/live/${blank.username}/${blank.password}/$id${ending()}")
     d.playing = id
     d.now_on = x.title.clone()
     // Windows would begin at the newest piece.
@@ -494,6 +510,7 @@ priv fn tick(mut d: Desk, hub: Shared<Mutex<blood_iptv.State>>, post: Shared<Mut
     if d.wide || !(d.phase is .Ready) { Tv.inset(0.0, 0.0, 0.0, 0.0, 0.0, FRAME) }
     else { Tv.inset(d.side().to_f64(), GAP.to_f64(), GAP.to_f64(), (if d.current is .Some(_) { BAR } else { GAP }).to_f64(), ROUND.to_f64(), FRAME) }
     Tv.state(mut d.tv)
+    if on_linux() { place(mut d, hub, now) }
     if d.toast.len() > 0 && now > d.toast_until { d.toast = "" }
     let .Some(id) = d.current else { return }
 
@@ -531,7 +548,12 @@ priv fn tick(mut d: Desk, hub: Shared<Mutex<blood_iptv.State>>, post: Shared<Mut
     else if d.url.len() > 0 && d.tv.failed != 0 && waited > 4 * blood_iptv.SECOND_NS {
         d.opened_at = now
         d.lost = true
-        Tv.open(std.bytes.of_str(d.url))
+        reopen(mut d, if d.seen { d.tv.pos } else if d.kind is .Live { 1e18 } else { 0.0 })
+    }
+    // The stream was cut, which a live one never is by itself.
+    else if d.in_pieces() && d.kind is .Live && d.tv.ready != 0 && d.tv.playing == 0 && !d.held && d.aim is .None && waited > 4 * blood_iptv.SECOND_NS {
+        d.opened_at = now
+        reopen(mut d, d.tv.pos)
     }
     if d.tv.ready != 0 && d.tv.playing != 0 { d.lost = false }
     if d.tv.ready != 0 && d.resume > 0.0 { Tv.seek(d.resume); d.resume = 0.0 }
@@ -550,8 +572,8 @@ priv fn tick(mut d: Desk, hub: Shared<Mutex<blood_iptv.State>>, post: Shared<Mut
         let back = std.num.max(d.tv.pos - d.tv.start, 0.1)
         d.still_since = now
         d.opened_at = now
-        Tv.open(std.bytes.of_str(d.url))
-        d.resume = back
+        reopen(mut d, d.tv.pos)
+        if !d.in_pieces() { d.resume = back }
     }
     if now - d.counted_at > 2 * blood_iptv.SECOND_NS {
         let secs = (now - d.counted_at).to_f64() / 1e9
@@ -705,6 +727,7 @@ priv fn act(
         }
         .Details => d.details = !d.details
         .Mute => { d.muted = !d.muted; Tv.mute(if d.muted { 1 } else { 0 }) }
+        .Moved => d.moved_at = std.sys.Clock.now()
         .Fold => { d.memory.folded = !d.memory.folded; d.guide = false }
         .Wide => { d.wide = !d.wide; cmds.fullscreen() }
         .Narrow => if d.wide { d.wide = false; cmds.fullscreen() }
@@ -722,5 +745,6 @@ priv fn jump(mut d: Desk, to: f64) needs { Tv, std.sys.Clock } {
     let hi = if on_windows() && d.kind is .Live { std.num.max(d.tv.end - 3.0, lo) } else { d.tv.end - 1.0 }
     d.tv.pos = std.num.max(lo, std.num.min(to, hi))
     d.still_since = std.sys.Clock.now()
+    if d.in_pieces() { d.aim = .Some(d.tv.pos); d.aim_due = d.still_since + 200_000_000; return }
     Tv.seek(d.tv.pos)
 }

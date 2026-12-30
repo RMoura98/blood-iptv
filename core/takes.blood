@@ -214,12 +214,39 @@ priv fn serve_take(cfg: Config, hub: Shared<Mutex<State>>, fd: std.os.Fd, id: u6
     if name == "index.m3u8" { reply(fd, "200 OK", "application/vnd.apple.mpegurl", take_playlist(t, "/tape/${cfg.username}/${cfg.password}/$id/")); return }
     let k = digits(stem(name)) ?? { not_found(fd); return }
     if k >= t.parts.len() { not_found(fd); return }
+    let out = take_part(cfg, t, k) ?? { not_found(fd); return }
+    if send_head(fd, "200 OK", "video/mp2t", .Some(out.len())) { std.sys.Net.send(fd, out) ?? () }
+}
+
+priv fn take_part(cfg: Config, t: Take, k: u64) -> Option<std.bytes.Bytes> needs { Outside } {
     let p = t.parts[k].clone()
     let out = std.bytes.Bytes.new()
     try {
         let f = std.sys.Fs.open(std.path.join(cfg.recordings_dir, t.file), .Read)?
         defer std.sys.Fs.close(move f) ?? ()
         while out.len() < p.len { if std.sys.Fs.read_at(f, p.at + out.len(), p.len - out.len(), mut out)? == 0 { break } }
-    } catch { std.sys.IoError { .. } => { not_found(fd); return } }
-    if send_head(fd, "200 OK", "video/mp2t", .Some(out.len())) { std.sys.Net.send(fd, out) ?? () }
+    } catch { std.sys.IoError { .. } => { return .None } }
+    .Some(out)
+}
+
+/// A recording as one stream from piece `next` on. One still being made goes on as it grows.
+priv fn stream_take(cfg: Config, hub: Shared<Mutex<State>>, fd: std.os.Fd, id: u64, first: u64) needs { Outside } {
+    let next = first
+    let begun = false
+    loop {
+        let found: Option<Take> = Shared.with_mutex(hub, { mut s => let i = s.take(id) ?? return .None; .Some(s.takes[i].clone()) })
+        let .Some(t) = found else { if !begun { not_found(fd) }; return }
+        if !begun { begun = true; if !send_head(fd, "200 OK", "video/mp2t", .None) { return } }
+        while next < t.parts.len() {
+            let part = take_part(cfg, t, next) ?? return
+            next += 1
+            if !((try std.sys.Net.send(fd, part)) is .Ok(_)) { return }
+        }
+        if t.over { return }
+        // A player that has hung up shows as readable with nothing to read.
+        if readable_within(fd, 200) {
+            let junk = std.bytes.Bytes.new()
+            if (std.sys.Net.recv_upto(fd, mut junk, 1024) ?? 0) == 0 { return }
+        }
+    }
 }

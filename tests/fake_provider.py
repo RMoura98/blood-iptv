@@ -94,7 +94,7 @@ class H(BaseHTTPRequestHandler):
             f=open(D+{"102":"/b.ts","104":"/p50.ts","105":"/i25.ts"}.get(i,"/a.ts"),"rb")
             s.send_response(200);s.send_header("Content-Type","video/mp2t");s.end_headers()
             with lock:open_n[i]=open_n.get(i,0)+1;peak[0]=max(peak[0],sum(open_n.values()))
-            size=os.path.getsize(f.name);rate=size/300;sent=0;t=time.time()
+            size=os.path.getsize(f.name);rate=size/(60 if i in("104","105") else 300);sent=0;t=time.time()
             try:
                 while i not in dead:
                     if select.select([s.connection],[],[],0)[0] and not s.connection.recv(1,socket.MSG_PEEK):break

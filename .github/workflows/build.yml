@@ -91,10 +91,35 @@ jobs:
         run: Compress-Archive "dist/Blood IPTV.exe",LICENSE Blood-IPTV-windows.zip
       - uses: actions/upload-artifact@v4
         with: { name: windows-app, path: Blood-IPTV-windows.zip }
+  linux-app:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, name: linux-app-x64 }
+          - { os: ubuntu-24.04-arm, name: linux-app-arm64 }
+    runs-on: ${{ matrix.os }}
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh" -o /tmp/install.sh
+          sh /tmp/install.sh --version "$BLOOD_VERSION"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: tools/linux_deps.sh
+      - run: tools/make_deb.sh dist
+      # Installed the way a user does, then used.
+      - run: sudo apt-get install -y ./dist/*.deb && sudo apt-get install -y ffmpeg xvfb xdotool imagemagick
+      - run: xvfb-run -s "-screen 0 1000x650x24" python3 tests/linux_app.py /usr/bin/blood-iptv-app shots
+      - if: always() && matrix.name == 'linux-app-x64'
+        run: tools/push_shots.sh shots-linux
+        env: { TOKEN: "${{ github.token }}" }
+      - uses: actions/upload-artifact@v4
+        with: { name: "${{ matrix.name }}", path: "dist/*.deb" }
   release:
     # Publishes a release when the version in package.blood is new.
     if: github.ref == 'refs/heads/main'
-    needs: [unix, windows, mac-app, windows-app]
+    needs: [unix, windows, mac-app, windows-app, linux-app]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
