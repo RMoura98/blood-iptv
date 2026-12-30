@@ -77,7 +77,7 @@ int wmain(int n, wchar_t **a) {
         double mean = got ? sum / got : 0;
         printf("%s: %dx%d, first picture %.0f ms, %.1f shown a second (stream says %.2f), skipped %.0f, too early %.0f, too late %.0f, gap %.1f ms +- %.1f, halves %d\n   gaps by 8 ms:",
             names[k], s.wide, s.high, first, (s.shown - b.shown) / t, s.rate, s.missed - b.missed, s.early - b.early, s.late - b.late, mean, got ? sqrt(fmax(0, sq / got - mean * mean)) : 0, s.laced);
-        for (int x : bins) printf(" %d", x);
+        for (int x : bins) printf(" %d", x); printf(" apart %ld", show ? show->apart : -1);
         printf("\n"); fflush(stdout);
         tv_close(); spin(.5);
     }
