@@ -1,41 +1,8 @@
-name: build
-on:
-  push:
-    branches: [main, app, guide]
-  pull_request:
-  workflow_dispatch:
-permissions:
-  contents: read
-env:
-  BLOOD_VERSION: 0.0.28
+name: winprobe
+on: { push: { branches: [winprobe] } }
+env: { BLOOD_VERSION: 0.0.28 }
 jobs:
-  unix:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: ubuntu-24.04, name: linux-x64 }
-          - { os: ubuntu-24.04-arm, name: linux-arm64 }
-          - { os: macos-15, name: macos-arm64 }
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - run: |
-          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh" -o /tmp/install.sh
-          sh /tmp/install.sh --version "$BLOOD_VERSION"
-          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-      - run: blood check && blood test
-      - run: BLOOD_CPU=generic blood build blood_iptv.server.main -o blood-iptv
-      - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
-      - if: runner.os == 'macOS'
-        run: brew install ffmpeg
-      - run: python3 tests/e2e.py ./blood-iptv
-      - run: tar -czf "blood-iptv-${{ matrix.name }}.tar.gz" blood-iptv LICENSE README.md
-      - uses: actions/upload-artifact@v4
-        with: { name: "${{ matrix.name }}", path: "blood-iptv-${{ matrix.name }}.tar.gz" }
-  windows:
-    # Blood calls its Windows support experimental.
+  probe:
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@v4
@@ -44,49 +11,19 @@ jobs:
           Invoke-WebRequest "https://raw.githubusercontent.com/anomalyco/blood/v$env:BLOOD_VERSION/tools/install/install.ps1" -OutFile install.ps1
           ./install.ps1 -Version $env:BLOOD_VERSION
           Add-Content $env:GITHUB_PATH "$env:LOCALAPPDATA\Programs\Blood\bin"
-      - run: blood check
-      - run: blood test
-      - run: blood build blood_iptv.server.main -o blood-iptv.exe
-      - shell: pwsh
-        run: Compress-Archive blood-iptv.exe,LICENSE,README.md blood-iptv-windows-x64.zip
-      - uses: actions/upload-artifact@v4
-        with: { name: windows-x64, path: blood-iptv-windows-x64.zip }
-  mac-app:
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v4
-      - run: |
-          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh" -o /tmp/install.sh
-          sh /tmp/install.sh --version "$BLOOD_VERSION"
-          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-      - run: tools/make_app.sh dist
-      - run: brew install ffmpeg
-      - run: tests/mac_app.sh "dist/Blood IPTV.app" shots
-      - if: always()
-        uses: actions/upload-artifact@v4
-        with: { name: screenshots, path: shots }
-      - run: ditto -c -k --keepParent "dist/Blood IPTV.app" Blood-IPTV-mac.zip
-      - uses: actions/upload-artifact@v4
-        with: { name: mac-app, path: Blood-IPTV-mac.zip }
-  release:
-    # Publishes a release when the version in package.blood is new.
-    if: github.ref == 'refs/heads/main'
-    needs: [unix, windows, mac-app]
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-    steps:
-      - uses: actions/checkout@v4
-        with: { path: source }
-      - uses: actions/download-artifact@v4
-        with: { path: files, pattern: '*-*', merge-multiple: true }
-      - run: |
-          version="$(sed -n 's/^ *version: "\(.*\)"$/\1/p' source/app/package.blood)"
-          test -n "$version"
-          if gh release view "v$version" >/dev/null 2>&1; then echo "v$version is already out"; exit 0; fi
-          cd files
-          sha256sum blood-iptv-* Blood-IPTV-* > SHA256SUMS
-          gh release create "v$version" blood-iptv-* Blood-IPTV-* SHA256SUMS --target "$GITHUB_SHA" --title "Blood IPTV $version" --generate-notes
+      - run: choco install ffmpeg -y --no-progress | Select-Object -Last 2
+      - run: Get-WindowsFeature Server-Media-Foundation | Format-Table -AutoSize; Get-CimInstance Win32_SoundDevice | Format-Table Name
+      - run: clang tests/probe_win.c -o probe.exe -lmfplat -lmfuuid -lole32 -loleaut32 -luser32 -luuid
+      - run: blood build blood_iptv.server.main -o bis.exe
+      - name: engine and window builds
+        continue-on-error: true
+        run: blood build blood_iptv.app.main -o app.exe
+      - shell: bash
+        run: |
+          ffmpeg -v error -y -f lavfi -i "testsrc2=s=1280x720:r=25,format=yuv420p" -f lavfi -i sine=440 -t 300 -c:v libx264 -preset ultrafast -g 50 -c:a aac -f mpegts tests/a.ts; cp tests/a.ts tests/b.ts
+          ffmpeg -v error -y -i tests/a.ts -t 120 -c copy -bsf:a aac_adtstoasc tests/f1.mkv; ffmpeg -v error -y -i tests/f1.mkv -c copy tests/f2.mp4; ffmpeg -v error -y -i tests/f1.mkv -an -c copy tests/f3.mkv
+          python tests/fake_provider.py 19001 & sleep 2
+          echo '{"port":18090,"username":"home","password":"tv","buffer_dir":".","providers":[{"url":"http://127.0.0.1:19001","username":"bob","password":"pw"}]}' > c.json
+          ./bis.exe c.json & sleep 5
+          B=http://127.0.0.1:18090; id=$(curl -s "$B/player_api.php?username=home&password=tv&action=get_live_streams" | grep -o '"stream_id":[0-9]*' | head -1 | cut -d: -f2)
+          ./probe.exe $B/live/home/tv/$id.m3u8 $B/movie/home/tv/502.mp4 $B/movie/home/tv/501.mkv.m3u8 $B/movie/home/tv/503.mkv.m3u8 $B/live/home/tv/$id.ts
