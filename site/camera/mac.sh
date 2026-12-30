@@ -66,7 +66,7 @@ click 200 215; sleep 10; key 'keystroke "r"'; sleep 8; key 'keystroke "r"'; slee
 click 38 $tapes; sleep 2; shot recordings
 click 38 $movies; sleep 3; click 200 163; sleep 8; click 640 $bar; sleep 6; shot film
 click 38 $tv; sleep 1; click 200 167; sleep 10; key 'keystroke "b"'; sleep 2; shot folded; key 'keystroke "b"'; sleep 1
-click $gear $row; sleep 2; shot quality; key 'key code 53'; sleep 1
+click $gear $row; sleep 2; shot quality; click $gear $row; sleep 1
 key 'keystroke "f"'; sleep 7; /tmp/click 600 400 move; /tmp/click 640 420 move; sleep 1; screencapture -x "$shots/full.png"; echo full
 key 'key code 53'; sleep 4; place; sleep 1
 click 38 $foot; sleep 2; shot settings
