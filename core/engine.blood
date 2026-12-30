@@ -1,0 +1,75 @@
+/// Runs the engine: the crews that answer players, record channels and refresh the lists.
+namespace blood_iptv
+
+/// Everything the engine touches outside itself.
+pub layer Outside = { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.SystemStdio }
+
+/// Connections served at once, and channels recorded at once.
+priv const VIEWERS: u64 = 64
+priv const RECORDERS: u64 = 16
+
+/// Clears pieces left by an earlier run. Only files Blood IPTV itself names are touched.
+pub fn clear_buffer(dir: str) -> bool needs { Outside } {
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        for e in std.sys.Fs.list(dir)? {
+            if e.name.ends_with(".ts") { std.sys.Fs.remove(std.path.join(dir, e.name))? }
+        }
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// Serves players on `listener` for as long as the program runs.
+pub fn serve_on(hub: Shared<Mutex<State>>, listener: std.os.Fd) needs { Outside, std.tasks.Tasks, std.os.Libc } {
+    let starts: std.sync.Channel<(u64, u64)> = std.sync.Channel.new(0)
+    defer std.sync.Channel.release(move starts)
+    let conns: std.sync.Channel<std.os.Fd> = std.sync.Channel.new(256)
+    defer std.sync.Channel.close_drain(move conns) { move fd => std.sys.Net.close_quiet(move fd) }
+    scope {
+        // Fixed crews: each member waits for work, does it, and waits again.
+        let front = fork { std.tasks.for_n_unordered(VIEWERS, VIEWERS) { _ => answer_all(hub, starts, conns) } }
+        let back = fork { std.tasks.for_n_unordered(RECORDERS, RECORDERS) { _ => record_all(hub, starts) } }
+        let lists = fork { refresh(hub) }
+        loop {
+            let fd = std.sys.Net.accept(listener) catch { _ => { std.sys.Clock.sleep(std.time.millis(50)); continue } }
+            match move conns.try_send(move fd) {
+                .Ok(_) => ()
+                .Err(.Full { item }) => std.sys.Net.close_quiet(move item)
+                .Err(.Closed { item }) => { std.sys.Net.close_quiet(move item); break }
+            }
+        }
+        front.join_ok()
+        back.join_ok()
+        lists.join_ok()
+    }
+}
+
+priv fn answer_all(hub: Shared<Mutex<State>>, starts: std.sync.Channel<(u64, u64)>, conns: std.sync.Channel<std.os.Fd>) needs { Outside, std.os.Libc } {
+    loop {
+        let fd = conns.recv() catch { _ => return }
+        let cfg = Shared.with_mutex(hub, { mut s => s.cfg.clone() })
+        serve_client(cfg, hub, starts, fd, std.os.peer_addr(fd) ?? 0)
+        std.sys.Net.close_quiet(move fd)
+    }
+}
+
+priv fn record_all(hub: Shared<Mutex<State>>, starts: std.sync.Channel<(u64, u64)>) needs { Outside } {
+    loop {
+        let job = starts.recv() catch { _ => return }
+        let cfg = Shared.with_mutex(hub, { mut s => s.cfg.clone() })
+        record(cfg, hub, job.0, job.1)
+    }
+}
+
+/// Reloads the channel lists now and then. If a provider that used to work
+/// fails, the old list stays.
+priv fn refresh(hub: Shared<Mutex<State>>) needs { Outside } {
+    loop {
+        let cfg = Shared.with_mutex(hub, { mut s => s.cfg.clone() })
+        std.sys.Clock.sleep(std.time.seconds((cfg.refresh_hours * 3600).to_i64()))
+        cfg = Shared.with_mutex(hub, { mut s => s.cfg.clone() })
+        if cfg.providers.len() == 0 { continue }
+        if load_catalog(cfg) is .Some(c) { Shared.with_mutex(hub, { mut s => if c.replaces(s.catalog) { s.catalog = c.clone() } }) }
+        if false { break }
+    }
+}

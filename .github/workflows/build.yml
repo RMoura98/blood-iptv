@@ -1,7 +1,7 @@
 name: build
 on:
   push:
-    branches: [main]
+    branches: [main, app]
   pull_request:
   workflow_dispatch:
 permissions:
@@ -25,7 +25,7 @@ jobs:
           sh /tmp/install.sh --version "$BLOOD_VERSION"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: blood check && blood test
-      - run: BLOOD_CPU=generic blood build -o blood-iptv
+      - run: BLOOD_CPU=generic blood build blood_iptv.server.main -o blood-iptv
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - if: runner.os == 'macOS'
@@ -46,15 +46,32 @@ jobs:
           Add-Content $env:GITHUB_PATH "$env:LOCALAPPDATA\Programs\Blood\bin"
       - run: blood check
       - run: blood test
-      - run: blood build -o blood-iptv.exe
+      - run: blood build blood_iptv.server.main -o blood-iptv.exe
       - shell: pwsh
         run: Compress-Archive blood-iptv.exe,LICENSE,README.md blood-iptv-windows-x64.zip
       - uses: actions/upload-artifact@v4
         with: { name: windows-x64, path: blood-iptv-windows-x64.zip }
+  mac-app:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh" -o /tmp/install.sh
+          sh /tmp/install.sh --version "$BLOOD_VERSION"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: tools/make_app.sh dist
+      - run: brew install ffmpeg
+      - run: tests/mac_app.sh "dist/Blood IPTV.app" shots
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: screenshots, path: shots }
+      - run: ditto -c -k --keepParent "dist/Blood IPTV.app" Blood-IPTV-mac.zip
+      - uses: actions/upload-artifact@v4
+        with: { name: mac-app, path: Blood-IPTV-mac.zip }
   release:
     # Publishes a release when the version in package.blood is new.
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    needs: [unix, windows]
+    if: github.ref == 'refs/heads/main'
+    needs: [unix, windows, mac-app]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -65,11 +82,11 @@ jobs:
       - uses: actions/checkout@v4
         with: { path: source }
       - uses: actions/download-artifact@v4
-        with: { path: files, merge-multiple: true }
+        with: { path: files, pattern: '*-*', merge-multiple: true }
       - run: |
-          version="$(sed -n 's/^ *version: "\(.*\)"$/\1/p' source/package.blood)"
+          version="$(sed -n 's/^ *version: "\(.*\)"$/\1/p' source/app/package.blood)"
           test -n "$version"
           if gh release view "v$version" >/dev/null 2>&1; then echo "v$version is already out"; exit 0; fi
           cd files
-          sha256sum blood-iptv-* > SHA256SUMS
-          gh release create "v$version" blood-iptv-* SHA256SUMS --target "$GITHUB_SHA" --title "Blood IPTV $version" --generate-notes
+          sha256sum blood-iptv-* Blood-IPTV-* > SHA256SUMS
+          gh release create "v$version" blood-iptv-* Blood-IPTV-* SHA256SUMS --target "$GITHUB_SHA" --title "Blood IPTV $version" --generate-notes

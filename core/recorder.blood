@@ -75,7 +75,7 @@ pub fn record(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64) needs {
         let none: Option<(str, Vec<Source>, u32)> = .None
         let at = s.catalog.by_id.get_cloned(id) ?? return none
         let i = s.running(id, run) ?? return none
-        .Some((s.catalog.stations[at].title.clone(), s.catalog.stations[at].sources.clone(), s.lives[i].peer))
+        .Some((s.catalog.stations[at].title.clone(), order_for(s.catalog.stations[at].sources, s.cfg.quality), s.lives[i].peer))
     })
     if found is .Some(f) { record_from(cfg, hub, id, run, f.0, f.1, f.2) }
     let names = Shared.with_mutex(hub, { mut s =>
@@ -91,7 +91,7 @@ pub fn record(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64) needs {
 }
 
 priv fn record_from(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, title: str, sources: Vec<Source>, peer: u32) needs { Outside } {
-    let t = Tape { cutter: Cutter.new(4000), seq: 0, jump: false, saved: 0, disk_failed: false }
+    let t = Tape { cutter: Cutter.new(2000), seq: 0, jump: false, saved: 0, disk_failed: false }
     let rests: Vec<u64> = Vec.filled(sources.len(), 0)
     let began = std.sys.Clock.now()
     let at: u64 = 0
@@ -124,6 +124,7 @@ priv fn record_from(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, t
             if s.running(id, run) is .Some(i) {
                 s.lives[i].provider = .Some(src.provider)
                 s.lives[i].source = src.name.clone()
+                s.lives[i].quality = src.quality.clone()
                 if moved { s.lives[i].switches += 1 }
             }
         })
@@ -137,7 +138,7 @@ priv fn record_from(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, t
         // new one until then. A refusal right after a zap is worth another try.
         let ending = play(cfg, hub, id, run, mut t, src.url, src.via)
         for _i in 0..3u64 {
-            let hurried = Shared.with_mutex(hub, { mut s => std.sys.Clock.now() - s.freed[src.provider] < 8 * SECOND_NS && s.freed[src.provider] > 0 })
+            let hurried = Shared.with_mutex(hub, { mut s => src.provider < s.freed.len() && std.sys.Clock.now() - s.freed[src.provider] < 8 * SECOND_NS && s.freed[src.provider] > 0 })
             if t.saved > 0 || !(ending is .Failed(_)) || !hurried || !wanted(cfg, hub, id, run) { break }
             std.sys.Clock.sleep(std.time.millis(1000))
             ending = play(cfg, hub, id, run, mut t, src.url, src.via)

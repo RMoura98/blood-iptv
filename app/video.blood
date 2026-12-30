@@ -1,0 +1,27 @@
+/// The player underneath the interface.
+namespace blood_iptv.app
+
+@repr(C) @derive(Copy)
+pub struct TvState {
+    pub pos: f64 = 0.0
+    pub start: f64 = 0.0
+    pub end: f64 = 0.0
+    pub idle: f64 = 0.0
+    pub playing: i32 = 0
+    pub waiting: i32 = 0
+    pub failed: i32 = 0
+    pub ready: i32 = 0
+    pub visible: i32 = 0
+}
+
+pub extern service Tv {
+    fn attach() -> i32 = "tv_attach"
+    fn inset(left: f64, top: f64, right: f64, bottom: f64) = "tv_inset"
+    fn open(url: [u8]) = "tv_open"
+    fn close() = "tv_close"
+    fn breathe() = "tv_breathe"
+    fn play(on: i32) = "tv_play"
+    fn mute(on: i32) = "tv_mute"
+    fn seek(at: f64) = "tv_seek"
+    fn state(mut out: TvState) = "tv_state"
+}

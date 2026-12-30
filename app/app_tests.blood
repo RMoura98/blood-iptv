@@ -1,0 +1,63 @@
+namespace blood_iptv.app
+
+priv fn sample() -> Desk {
+    let d = Desk { phase: .Ready, groups: ["News", "Sport"], sizes: [2, 1] }
+    let add: Vec<(u64, str, u64)> = [(11, "RTP 1", 0), (12, "SIC Notícias", 0), (13, "Sport TV 1", 1)]
+    for a in add { d.rows.push(Row { id: a.0, title: a.1.clone(), folded: fold(a.1), group: a.2, qualities: ["Full HD", "HD"] }) }
+    d.sift()
+    d
+}
+
+test "searching, groups and favourites narrow the list" {
+    let d = sample()
+    assert d.shown.len() == 3
+    d.query = "sic"
+    d.sift()
+    assert d.shown == [1]
+    d.query = ""
+    d.tab = .Groups
+    d.group = .Some(1)
+    d.sift()
+    assert d.shown == [2]
+    d.tab = .Favourites
+    d.sift()
+    assert d.shown.len() == 0
+    d.star(12)
+    assert d.shown == [1]
+    d.star(12)
+    assert d.shown.len() == 0
+}
+
+test "changing channel goes round the list" {
+    let d = sample()
+    assert d.neighbour(1) == Option<u64>.Some(11)
+    d.current = .Some(13)
+    assert d.neighbour(1) == Option<u64>.Some(11)
+    assert d.neighbour(-1) == Option<u64>.Some(12)
+    d.shown = []
+    assert d.neighbour(1) is .None
+}
+
+test "every screen draws, and clicking a channel asks for it" {
+    let d = sample()
+    let sh = ui.FakeShell {}
+    for phase in [Phase.Setup, Phase.Loading, Phase.Ready] {
+        d.phase = phase
+        let w = ui.Scene.open<Msg>(512, 1180.0, 720.0)
+        let _ = w.step_with(d, mut sh, ui.OutlineText {}, draw)
+    }
+    d.current = .Some(11)
+    d.title = "RTP 1"
+    d.toast = "That stream died."
+    d.qualities = ["Full HD", "HD"]
+    d.choosing = true
+    d.tv = TvState { pos: 30.0, start: 0.0, end: 100.0, ready: 1, visible: 1, playing: 1 }
+    let w = ui.Scene.open<Msg>(512, 1180.0, 720.0)
+    let _ = w.step_with(d, mut sh, ui.OutlineText {}, draw)
+    let row = ui.key("root").child("side").child("list").index(13)
+    w.input_with(mut d, .Activate { id: row }, draw, { mut s, move m, move cmds =>
+        if m is .Play(id) { s.current = .Some(id) }
+        cmds
+    })
+    assert d.current == Option<u64>.Some(13)
+}

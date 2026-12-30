@@ -3,3 +3,5 @@
 blood-iptv.json
 blood-iptv-buffer/
 __pycache__/
+dist/
+shots/

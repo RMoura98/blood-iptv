@@ -1,0 +1,134 @@
+/// What the app knows, and what each action does to it.
+namespace blood_iptv.app
+
+/// Rows drawn at once; longer lists are narrowed by searching or by group.
+pub const LIST_MAX: u64 = 300
+/// This close to the newest moment still counts as live, in seconds.
+pub const LIVE_SLACK: f64 = 8.0
+
+@derive(Copy, Eq) pub enum Phase { Setup, Loading, Ready }
+@derive(Copy, Eq) pub enum Tab { All, Groups, Favourites }
+@derive(Copy, Eq) pub enum Entry { Address, Username, Password }
+
+pub struct Row {
+    pub id: u64
+    pub title: str
+    /// The title in capitals, for searching.
+    pub folded: str
+    pub group: u64
+    pub qualities: Vec<str>
+}
+
+pub enum Msg {
+    Nothing
+    Edit(Entry, str)
+    SwapKind
+    Connect
+    ChangeProvider
+    BackToTv
+    Search(str)
+    Show(Tab)
+    Enter(u64)
+    LeaveGroup
+    Play(u64)
+    Star(u64)
+    Zap(i64)
+    Toggle
+    Skip(i64)
+    Seek(f32)
+    GoLive
+    Mute
+    Choose
+    Prefer(str)
+    Wide
+    Narrow
+}
+
+pub struct Desk {
+    pub phase: Phase = .Setup
+    pub by_link: bool = false
+    pub address: str = ""
+    pub username: str = ""
+    pub password: str = ""
+    pub problem: str = ""
+
+    pub rows: Vec<Row> = []
+    pub groups: Vec<str> = []
+    pub sizes: Vec<u64> = []
+    /// Positions in `rows` that match the search, group or tab.
+    pub shown: Vec<u64> = []
+    pub favourites: Vec<u64> = []
+    pub query: str = ""
+    pub tab: Tab = .All
+    pub group: Option<u64> = .None
+
+    pub current: Option<u64> = .None
+    pub title: str = ""
+    pub now_on: str = ""
+    /// The quality asked for, or empty for automatic.
+    pub quality: str = ""
+    /// The quality on screen.
+    pub showing: str = ""
+    pub qualities: Vec<str> = []
+    pub choosing: bool = false
+    pub trouble: str = ""
+    pub toast: str = ""
+    pub toast_until: u64 = 0
+    pub switches: u64 = 0
+    pub lost: bool = false
+    /// Whether the current channel has shown a picture yet.
+    pub seen: bool = false
+    /// Whether the player has something to show right now.
+    pub picture: bool = false
+    pub opened_at: u64 = 0
+    pub tv: TvState = TvState {}
+    pub muted: bool = false
+    pub wide: bool = false
+}
+
+pub fn fold(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        out.push_byte(if b >= 'a' && b <= 'z' { b - 32 } else { b })
+    }
+    out.to_str() ?? ""
+}
+
+/// Works out which channels the list shows.
+pub fn Desk.sift(mut d: Desk) {
+    let want = fold(d.query.trim())
+    let out: Vec<u64> = []
+    for i in 0..d.rows.len() {
+        if want.len() > 0 && !d.rows[i].folded.contains(want) { continue }
+        let fits = match d.tab {
+            .All => true
+            .Groups => if d.group is .Some(g) { d.rows[i].group == g } else { true }
+            .Favourites => d.favourites.contains(d.rows[i].id)
+        }
+        if fits { out.push(i) }
+    }
+    d.shown = move out
+}
+
+/// The channel `by` places away in the list on screen, going round at the ends.
+pub fn Desk.neighbour(d: Desk, by: i64) -> Option<u64> {
+    let n = d.shown.len().to_i64()
+    if n == 0 { return .None }
+    let at: i64 = if by > 0 { -1 } else { 0 }
+    for i in 0..d.shown.len() {
+        if d.current is .Some(id) && d.rows[d.shown[i]].id == id { at = i.to_i64() }
+    }
+    let to = ((at + by) % n + n) % n
+    .Some(d.rows[d.shown[to.to_u64()]].id)
+}
+
+pub fn Desk.star(mut d: Desk, id: u64) {
+    if d.favourites.contains(id) { d.favourites.retain({ x => x != id }) } else { d.favourites.push(id) }
+    d.sift()
+}
+
+/// Whether the waiting drop is on screen, which needs a new frame each time.
+pub fn Desk.waiting(d: Desk) -> bool {
+    d.phase is .Loading || (d.phase is .Ready && d.current is .Some(_) && (!d.picture || d.lost))
+}

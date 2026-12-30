@@ -1,8 +1,8 @@
 ![Blood IPTV: the stream dies, the picture doesn't](docs/assets/banner.png)
 
 <p align="center">
-  <b>IPTV that heals itself, in one 1.3 MB file.</b><br>
-  Switches to another copy when a stream dies. Pauses live TV on every channel. Written in <a href="https://blood-lang.org">Blood</a>. No Docker inside.
+  <b>IPTV that heals itself.</b><br>
+  Switches to another copy when a stream dies. Pauses live TV on every channel. Written in <a href="https://blood-lang.org">Blood</a>, window and all.
 </p>
 
 <p align="center">
@@ -17,35 +17,37 @@
   <a href="#quickstart">Quickstart</a> ·
   <a href="#what-its-for">What it's for</a> ·
   <a href="#numbers">Numbers</a> ·
-  <a href="#use-it-with-your-player">Players</a> ·
-  <a href="#settings">Settings</a> ·
+  <a href="#use-the-server-with-your-player">Players</a> ·
+  <a href="#server-settings">Settings</a> ·
   <a href="#good-to-know">Good to know</a>
 </p>
 
+![The app: channels on the left, the picture on the right, and a note that a dead stream was replaced](docs/assets/app.png)
+
 ## Quickstart
 
-**macOS (Apple silicon) and Linux**
+**Mac app** (Apple silicon, macOS 15 or newer)
+
+1. Download `Blood-IPTV-mac.zip` from the [latest release](https://github.com/RMoura98/blood-iptv/releases/latest) and unzip it.
+2. The app isn't signed by Apple, so macOS blocks it the first time. Run this once: `xattr -dr com.apple.quarantine "Blood IPTV.app"`
+3. Open it, and type in the login your provider gave you.
+
+**Server**, for a home server, TV or another player (Linux, macOS, Windows)
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/RMoura98/blood-iptv/main/install.sh | sh
-```
-
-**Windows x64** (experimental): unzip `blood-iptv-windows-x64.zip` from the [latest release](https://github.com/RMoura98/blood-iptv/releases/latest).
-
-Create the settings, add your provider and choose a password for your players:
-
-```sh
-blood-iptv init        # writes blood-iptv.json
+blood-iptv init        # writes blood-iptv.json, for you to fill in
 blood-iptv
 ```
 
-Then add an **Xtream** source to your player: `http://<this computer>:8080`, with the username and password from `blood-iptv.json`. That's it. No Docker, no database, nothing else to install.
+Then add an **Xtream** source to your player: `http://<this computer>:8080`, with the username and password from `blood-iptv.json`. On Windows (experimental), unzip `blood-iptv-windows-x64.zip` from the release instead.
 
 Btw, since you're here already, mind dropping a star? [![Star on GitHub](https://img.shields.io/github/stars/RMoura98/blood-iptv?style=social)](https://github.com/RMoura98/blood-iptv)
 
 ## What it's for
 
 - **Streams that die mid-match.** `PT: RTP 1 FHD`, `RTP1 HD` and `RTP 1 (Backup)` become one channel with three copies. If one is cut, or freezes for 5 seconds, the next takes over and your player stays connected.
+- **One entry per channel.** Not five. Pick the quality in the player, or leave it on Auto.
 - **Pausing live TV.** On any channel, in any player. Rewind up to an hour, or as long as you choose.
 - **Catch-up.** Channels with a provider archive keep it, including plain playlists with `catchup` tags.
 - **One-connection accounts.** Zapping closes the old channel first, so the provider doesn't lock you out.
@@ -55,15 +57,26 @@ Btw, since you're here already, mind dropping a star? [![Star on GitHub](https:/
 
 | | Blood IPTV |
 | --- | ---: |
-| Size on disk | 1.3 MB |
+| Server, size on disk | 1.3 MB |
 | Load a list of 30,000 streams | 0.05 s |
-| Processor use, 4 channels at 9 Mbit/s | 1.2% of one core |
-| Memory, those 4 channels with 15,000 in the list | 103 MB |
+| Server processor use, 4 channels at 9 Mbit/s | 1.2% of one core |
+| Server memory, those 4 channels with 15,000 in the list | 103 MB |
 | Frozen stream replaced | about 8 s |
 
 <sub>Measured on a 2-core 2.3 GHz cloud Xeon with pretend providers on the same machine. It hasn't been compared with other tools yet. Video is passed along as it is, never decoded, so no graphics card is needed.</sub>
 
-## Use it with your player
+## Keys
+
+| Key | Does |
+| --- | --- |
+| Space | Pause and resume |
+| ← → | Back and forward 10 seconds |
+| ↑ ↓ | Previous and next channel |
+| L | Back to live |
+| F, Esc | Full screen on and off |
+| M | Mute |
+
+## Use the server with your player
 
 | Works with | Give it |
 | --- | --- |
@@ -81,13 +94,14 @@ Btw, since you're here already, mind dropping a star? [![Star on GitHub](https:/
 | **How** | The provider replays its archive | Blood IPTV records while you watch |
 | **How far back** | Days | From when you opened the channel, up to `buffer_minutes` |
 
-## Settings
+## Server settings
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `port` | 8080 | Where players connect |
 | `username`, `password` | | The login for your players, not your provider's |
-| `country` | none | Assumed for channels that don't name one, such as `PT`. Copies only merge within a country |
+| `country` | none | Assumed for channels that don't name one, such as `PT`. Usually not needed |
+| `quality` | auto | Prefer `4K`, `Full HD`, `HD` or `SD` |
 | `buffer_dir` | `.` | Recordings go in a `blood-iptv-buffer` folder here, emptied at each start |
 | `buffer_minutes` | 60 | How far back you can go. An 8 Mbit/s channel needs about 3.6 GB an hour |
 | `max_buffer_gb` | 20 | Most disk space for all buffers |
@@ -100,7 +114,10 @@ A provider's `kind` is `xtream` or `m3u` (a web address or a file). `backup_urls
 
 It's early. Not there yet:
 
+- **The app is Mac only.** Windows and Linux have the server.
 - **Films and series.** Live TV only for now.
+- **Catch-up in the app.** Rewinding works from when you opened the channel. The provider's own archive works through the server.
+- **HEVC and MPEG-2 channels** may not play in the app, because macOS doesn't accept them this way. Auto tries 4K last for that reason.
 - **Encrypted or fragmented-MP4 HLS** channels don't play.
 - **Switching needs a second copy.** With only one, there's nothing to switch to.
 - **The programme guide** comes from the first Xtream provider.
@@ -115,7 +132,8 @@ Needs [Blood](https://blood-lang.org) 0.0.28 and Clang 16 or newer.
 
 ```sh
 blood test
-blood build -o blood-iptv
+tools/make_app.sh dist                                  # the Mac app, on a Mac
+blood build blood_iptv.server.main -o blood-iptv         # the server
 python3 tests/e2e.py ./blood-iptv   # needs ffmpeg; cuts, freezes and pauses pretend streams
 ```
 

@@ -10,6 +10,8 @@ pub struct Label {
     pub title: str
     /// Higher is tried first.
     pub rank: u64
+    /// `4K`, `Full HD`, `HD` or `SD`; empty when the name doesn't say.
+    pub quality: str
 }
 
 priv fn upper(s: str) -> str {
@@ -41,14 +43,28 @@ priv fn words(s: str) -> Vec<str> {
     out
 }
 
-/// The quality a word names, or `None` when it is part of the channel's name.
-priv fn quality(word: str) -> Option<u64> {
+/// Providers decorate names with small raised letters, such as `ᴴᴰ`. This makes them plain.
+priv fn flatten(s: str) -> str {
+    let out = s.clone()
+    let pairs: Vec<(str, str)> = [
+        ("ᵁᴴᴰ", " UHD "), ("ᶠᴴᴰ", " FHD "), ("ᴴᴰ", " HD "), ("ˢᴰ", " SD "), ("ᴿᴬᵂ", " RAW "), ("ᴴᴱⱽᶜ", " HEVC "),
+        ("ᵘʰᵈ", " UHD "), ("ᶠʰᵈ", " FHD "), ("ʰᵈ", " HD "), ("ˢᵈ", " SD "), ("ʳᵃʷ", " RAW "), ("ʰᵉᵛᶜ", " HEVC "),
+        ("⁴ᴷ", " 4K "), ("⁴ᵏ", " 4K "), ("⁸ᴷ", " 8K "), ("ⱽᴵᴾ", " VIP "), ("ᵛᶦᵖ", " VIP "), ("⁶⁰ᶠᵖˢ", " "), ("⁵⁰ᶠᵖˢ", " "),
+        ("★", " "), ("☆", " "), ("●", " "), ("◉", " "), ("✦", " "), ("✪", " "), ("⭐", " "), ("®", " "), ("™", " "), ("•", " "),
+    ]
+    for p in pairs { if out.contains(p.0) { out = out.replace(p.0, p.1) } }
+    out
+}
+
+/// What a word says about quality: `(rank, name)`. `None` when it is part of the channel's name.
+priv fn quality(word: str) -> Option<(u64, str)> {
     match word {
-        "FHD" | "1080P" => .Some(5)
-        "HD" | "720P" => .Some(4)
-        "UHD" | "4K" | "2160P" | "3840P" => .Some(3)
-        "HEVC" | "H265" | "H264" | "RAW" | "VIP" | "50FPS" | "60FPS" | "HQ" => .Some(2)
-        "SD" | "LQ" | "576P" | "480P" | "BACKUP" | "BKP" | "ALT" => .Some(1)
+        "FHD" | "FULLHD" | "1080P" | "1080I" => .Some((5, "Full HD"))
+        "HD" | "720P" => .Some((4, "HD"))
+        "UHD" | "4K" | "8K" | "2160P" | "3840P" => .Some((3, "4K"))
+        "HEVC" | "H265" | "H264" | "X265" | "RAW" | "VIP" | "50FPS" | "60FPS" | "HQ" | "MULTI" => .Some((9, ""))
+        "SD" | "LQ" | "LOW" | "576P" | "480P" | "360P" => .Some((2, "SD"))
+        "BACKUP" | "BKP" | "ALT" | "RESERVA" => .Some((1, ""))
         _ => .None
     }
 }
@@ -80,17 +96,28 @@ pub fn label(name: str, group: str, home: str) -> Label {
     }
     let kept: Vec<str> = []
     let rank: u64 = 0
-    for w in words(name[from..name.len()]) {
-        if quality(upper(w)) is .Some(q) {
-            // The lowest-ranked word wins: "FHD BACKUP" is a backup.
-            rank = if rank == 0 { q } else { std.num.min(rank, q) }
-        } else { kept.push(w.clone()) }
+    let named = ""
+    let rest = name[from..name.len()].clone()
+    let list = words(flatten(rest))
+    for i in 0..list.len() {
+        let w = upper(list[i])
+        // "Full HD" and "Ultra HD" are written as two words.
+        let next = if i + 1 < list.len() { upper(list[i + 1]) } else { "" }
+        if next == "HD" && (w == "FULL" || w == "ULTRA") {
+            rank = if w == "FULL" { 5 } else { 3 }
+            named = if w == "FULL" { "Full HD" } else { "4K" }
+            continue
+        }
+        if quality(w) is .Some(q) {
+            if q.1.len() > 0 && named.len() == 0 { named = q.1.clone(); if rank != 1 { rank = q.0 } }
+            if q.0 == 1 { rank = 1 }
+        } else { kept.push(list[i].clone()) }
     }
     let title = std.text.join(kept, " ")
     if title.len() == 0 { title = name.trim() }
     let key = "$country/${upper(std.text.join(kept, ""))}"
     if kept.len() == 0 { key = "$country/${upper(name.trim())}" }
-    Label { key, title, rank: if rank == 0 { 2 } else { rank } }
+    Label { key, title, rank: if rank == 0 { 3 } else { rank }, quality: named }
 }
 
 /// A channel number that stays the same between restarts, so players keep their favourites.

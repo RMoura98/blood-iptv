@@ -1,0 +1,60 @@
+#!/bin/bash
+# Opens the real app against a pretend provider and photographs it. Mac only; needs ffmpeg.
+set -u
+app="$1"; shots="$2"; here="$(cd "$(dirname "$0")" && pwd)"; w="$(mktemp -d)"
+mkdir -p "$shots"
+ffmpeg -v error -y -f lavfi -i "testsrc2=s=1280x720:r=25,format=yuv420p" -f lavfi -i sine=440 -t 300 -c:v libx264 -preset ultrafast -g 50 -c:a aac -f mpegts "$w/a.ts"
+ffmpeg -v error -y -f lavfi -i "smptebars=s=1280x720:r=25,format=yuv420p" -f lavfi -i sine=880 -t 300 -c:v libx264 -preset ultrafast -g 50 -c:a aac -output_ts_offset 5000 -f mpegts "$w/b.ts"
+cp "$here/fake_provider.py" "$w/"
+python3 "$w/fake_provider.py" 19001 & fake=$!
+sleep 2
+export BLOOD_IPTV_HOME="$w/home"; mkdir -p "$BLOOD_IPTV_HOME"
+bin="$app/Contents/MacOS/Blood IPTV"
+shot() { screencapture -x "$shots/$1.png" || echo "no screenshot"; }
+
+"$bin" 2>"$shots/setup.log" & pid=$!
+sleep 8; shot 1-setup; kill $pid; wait $pid 2>/dev/null
+
+echo '{"port":8080,"username":"x","password":"y","country":"PT","buffer_dir":".","providers":[{"name":"T","kind":"xtream","url":"http://127.0.0.1:19001","username":"bob","password":"pw","max_connections":1}]}' > "$BLOOD_IPTV_HOME/settings.json"
+BLOOD_IPTV_AUTOPLAY=1 "$bin" 2>"$shots/play.log" & pid=$!
+sleep 3; shot 1-drop; sleep 0.4; shot 1-drop-b; sleep 10; shot 2-playing
+curl -s http://127.0.0.1:19001/ctl/kill/101 >/dev/null
+sleep 5; shot 3-switching
+sleep 15; shot 4-switched
+key() { osascript -e "tell application \"System Events\" to $1" || echo "no keyboard access"; }
+key 'keystroke " "'; sleep 7; shot 5-paused
+key 'keystroke " "'; key 'key code 123'; key 'key code 123'; sleep 4; shot 6-behind
+key 'key code 125'; sleep 12; shot 7-next-channel
+key 'keystroke "f"'; sleep 7; shot 8-full-screen
+key 'key code 53'; sleep 3
+curl -s http://127.0.0.1:19001/ctl/revive/101 >/dev/null
+key 'key code 126'; sleep 12
+frame() { osascript -e "tell application \"System Events\" to tell (first process whose unix id is $pid) to get {position, size} of window 1"; }
+echo "window after full screen: $(frame)"
+osascript -e "tell application \"System Events\" to tell (first process whose unix id is $pid)
+set position of window 1 to {0, 25}
+set size of window 1 to {1000, 680}
+end tell"
+sleep 2; echo "window resized: $(frame)"; shot 9-back
+# The quality button sits at the right end of the title row.
+click() { swift - "$1" "$2" <<'S'
+import CoreGraphics
+import Foundation
+let p = CGPoint(x: Double(CommandLine.arguments[1])!, y: Double(CommandLine.arguments[2])!)
+for t in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
+    CGEvent(mouseEventSource: nil, mouseType: t, mouseCursorPosition: p, mouseButton: .left)!.post(tap: .cghidEventTap)
+    usleep(120000)
+}
+S
+}
+click 930 626; sleep 2; shot 10-choosing
+click 960 626; sleep 5; shot 11-chosen; sleep 4; shot 12-chosen; sleep 6; shot 13-chosen
+grep -o '"quality": *"[^"]*"' "$BLOOD_IPTV_HOME/settings.json"
+ps -o rss=,pcpu= -p $pid
+ls "$BLOOD_IPTV_HOME" "$BLOOD_IPTV_HOME/blood-iptv-buffer"
+cat "$shots/play.log"
+alive=0; kill -0 $pid && alive=1
+kill $pid $fake
+# Every channel opened has to show a picture: at the start, after a zap, back again, and after a quality change.
+pictures="$(grep -c "picture after" "$shots/play.log")"; echo "pictures: $pictures"
+grep -q "playing PT: RTP1 HD" "$shots/play.log" && [ $alive = 1 ] && [ "$pictures" -ge 4 ]
