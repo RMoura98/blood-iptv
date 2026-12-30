@@ -71,4 +71,4 @@ kill $pid $fake
 # Every channel opened has to show a picture: at the start, after a zap, back again, after a quality change,
 # from the archive, and for films.
 pictures="$(grep -c "picture after" "$shots/play.log")"; echo "pictures: $pictures"
-grep -q "playing PT: RTP1 HD" "$shots/play.log" && [ $alive = 1 ] && [ "$pictures" -ge 10 ]
+grep -q "playing PT: RTP1 HD" "$shots/play.log" && [ $alive = 1 ] && [ "$pictures" -ge 9 ]

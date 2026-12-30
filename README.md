@@ -22,7 +22,7 @@
   <a href="#good-to-know">Good to know</a>
 </p>
 
-![The app: channels on the left, the picture on the right, and a note that a dead stream was replaced](docs/assets/app.png)
+![The app: the guide on the left, the picture on the right, with the delay and quality below](docs/assets/app.png)
 
 ## Quickstart
 
@@ -48,6 +48,9 @@ Btw, since you're here already, mind dropping a star? [![Star on GitHub](https:/
 
 - **Streams that die mid-match.** `PT: RTP 1 FHD`, `RTP1 HD` and `RTP 1 (Backup)` become one channel with three copies. If one is cut, or freezes for 5 seconds, the next takes over and your player stays connected.
 - **One entry per channel.** Not five. Pick the quality in the player, or leave it on Auto.
+- **The guide.** What's on now on every channel, what's next, and what was on before. Search finds programmes too.
+- **Going back.** Watch a programme from its start, or one from yesterday, on channels where your provider keeps an archive.
+- **Movies and series.** They pick up where you left off, and the next episode follows by itself. MKV files work.
 - **Pausing live TV.** On any channel, in any player. Rewind up to an hour, or as long as you choose.
 - **Catch-up.** Channels with a provider archive keep it, including plain playlists with `catchup` tags.
 - **One-connection accounts.** Zapping closes the old channel first, so the provider doesn't lock you out.
@@ -70,7 +73,8 @@ Btw, since you're here already, mind dropping a star? [![Star on GitHub](https:/
 | Key | Does |
 | --- | --- |
 | Space | Pause and resume |
-| ← → | Back and forward 10 seconds |
+| ← → | Back and forward 10 seconds, or a minute with Shift |
+| G | The guide |
 | ↑ ↓ | Previous and next channel |
 | L | Back to live |
 | F, Esc | Full screen on and off |
@@ -115,8 +119,7 @@ A provider's `kind` is `xtream` or `m3u` (a web address or a file). `backup_urls
 It's early. Not there yet:
 
 - **The app is Mac only.** Windows and Linux have the server.
-- **Films and series.** Live TV only for now.
-- **Catch-up in the app.** Rewinding works from when you opened the channel. The provider's own archive works through the server.
+- **Some films.** AVI and other old formats don't play in the app, and neither does an MKV without an index.
 - **HEVC and MPEG-2 channels** may not play in the app, because macOS doesn't accept them this way. Auto tries 4K last for that reason.
 - **Encrypted or fragmented-MP4 HLS** channels don't play.
 - **Switching needs a second copy.** With only one, there's nothing to switch to.

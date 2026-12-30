@@ -367,6 +367,7 @@ priv fn play(mut d: Desk, id: u64, asks: std.sync.Channel<u64>, blank: blood_ipt
     open(mut d, .Film, id, title, "$base/${if d.series.len() > 0 { "series" } else { "movie" }}/$login/${r.file}$wrap?p=${r.provider}")
     d.guide = false
     d.playing = 0
+    d.now_on = ""
     d.qualities = []
     if d.memory.place(id) is .Some(p) { d.resume = p.at }
 }

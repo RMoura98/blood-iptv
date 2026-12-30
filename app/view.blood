@@ -407,7 +407,8 @@ priv fn bar(s: Desk, mut v: ui.View<Msg>) {
             ui.kit.icon_button(mut v, "back", "Back 10 seconds", "gobackward.10", .Lg, .Ghost, .Dark, .Skip(-10))
             ui.kit.icon_button(mut v, "play", if s.tv.playing != 0 { "Pause" } else { "Play" }, if s.tv.playing != 0 { "pause.fill" } else { "play.fill" }, .Lg, .Ghost, .Dark, .Toggle)
             ui.kit.icon_button(mut v, "on", "Forward 10 seconds", "goforward.10", .Lg, .Ghost, .Dark, .Skip(10))
-            let span = std.num.max(s.tv.end - s.tv.start, 0.0)
+            // A past programme can be ahead of what the player has counted so far.
+            let span = std.num.max(s.tv.end, s.tv.pos) - s.tv.start
             let at: f64 = if span > 1.0 { (s.tv.pos - s.tv.start) / span } else { 1.0 }
             ui.kit.slider(mut v, "line", "Position", at.to_f32(), ui.kit.SliderSpec { width: std.num.max(room - 424.0, 120.0) }, .Dark) { x => Msg.Seek(x) }
             let total = "${clock(s.tv.pos - s.tv.start)} / ${clock(span)}"
