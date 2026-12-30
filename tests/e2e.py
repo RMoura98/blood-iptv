@@ -48,11 +48,13 @@ L="-v error -y -f lavfi -i testsrc2=s=640x360:r=24 -f lavfi -i sine=440:r=48000 
 sh("ffmpeg",*L,"-c:v","libx264","-preset","ultrafast","-g","48","-bf","3","-pix_fmt","yuv420p","-c:a","aac","-t","40",f"{W}/f1.mkv")
 sh("ffmpeg","-v","error","-y","-i",f"{W}/f1.mkv","-c","copy",f"{W}/f2.mp4")
 sh("ffmpeg",*L,"-map","2","-c:v","libx264","-preset","ultrafast","-g","48","-pix_fmt","yuv420p","-c:a:0","ac3","-c:a:1","eac3","-t","40",f"{W}/f3.mkv")
-# Films without an index. f4 also hides its length, as if made while it aired: six minutes, keyframes ten seconds
-# apart, and a middle with far more in it than the rest. f5 only lost its index. f6 was cut off half-way.
+sh("ffmpeg",*L,"-c:v","libx264","-preset","veryfast","-x264-params","open-gop=1:keyint=48:b-pyramid=normal","-bf","4","-pix_fmt","yuv420p","-c:a","libmp3lame","-ar","44100","-t","40",f"{W}/f4.avi")
+sh("ffmpeg",*L,"-c:v","mpeg4","-vtag","XVID","-bf","2","-c:a","libmp3lame","-t","20",f"{W}/f5.avi")
+# Films without an index. f6 also hides its length, as if made while it aired: six minutes, keyframes ten seconds
+# apart, and a middle with far more in it than the rest. f7 only lost its index. f8 was cut off half-way.
 sh("ffmpeg","-v","error","-y","-f","lavfi","-i","testsrc2=s=320x180:r=24,format=yuv420p,noise=alls=40:allf=t:enable='between(t,120,210)'","-f","lavfi","-i","sine=440:r=48000","-t","360","-c:v","libx264","-preset","ultrafast","-g","250","-bf","3","-c:a","aac",f"{W}/long.mkv")
-with open(f"{W}/f4.mkv","wb") as h:subprocess.run(["ffmpeg","-v","error","-i",f"{W}/long.mkv","-c","copy","-f","matroska","-"],stdout=h,check=True)
-raw=open(f"{W}/f1.mkv","rb").read();open(f"{W}/f5.mkv","wb").write(raw.replace(b"\x1c\x53\xbb\x6b",b"\x1c\x53\xbb\x6c"));open(f"{W}/f6.mkv","wb").write(raw[:len(raw)//2])
+with open(f"{W}/f6.mkv","wb") as h:subprocess.run(["ffmpeg","-v","error","-i",f"{W}/long.mkv","-c","copy","-f","matroska","-"],stdout=h,check=True)
+raw=open(f"{W}/f1.mkv","rb").read();open(f"{W}/f7.mkv","wb").write(raw.replace(b"\x1c\x53\xbb\x6b",b"\x1c\x53\xbb\x6c"));open(f"{W}/f8.mkv","wb").write(raw[:len(raw)//2])
 def frames(f,*sel):
     """A fingerprint of every decoded frame and sample."""
     r=subprocess.run(["ffmpeg","-v","error","-i",f,"-map",*sel,"-f","framehash","-hash","md5","-"],capture_output=True,text=True)
@@ -117,21 +119,27 @@ try:
     ok("and its sound",n>1800 and abs(len(x[0])-len(y[0]))<=2 and len(set(x[0])&set(y[0]))>len(set(y[0]))*.95 and not x[1],f"{len(x[0])}/{len(y[0])} {x[1][:200]}")
     x=frames(f"{F}/503.mkv.m3u8","0:a");y=frames(f"{W}/f3.mkv","0:a:0")
     ok("Dolby sound too",len(y[0])>1000 and abs(len(x[0])-len(y[0]))<=2 and not x[1],f"{len(x[0])}/{len(y[0])} {x[1][:200]}")
+    for part in("0:v","0:a"):
+        x=frames(f"{F}/504.avi.m3u8",part);y=frames(f"{W}/f4.avi",part);ok("an AVI plays with every frame intact" if part=="0:v" else "and its MP3 sound",x[0]==y[0] and len(x[0])>900 and not x[1],f"{len(x[0])}/{len(y[0])} {x[1][:200]}")
+    r=urllib.request.urlopen(f"{F}/504.avi.m3u8");u=r.url.rsplit("/",1)[0];open(f"{W}/late.ts","wb").write(get(f"{u}/3.ts")[1]);n=round(sum(float(x) for x in re.findall(r"EXTINF:([\d.]+)",r.read().decode())[:3])*24)
+    # Pictures shown before the first whole one need the piece before, so a player leaves them out.
+    x=frames(f"{W}/late.ts","0:v")[0];y=frames(f"{W}/f4.avi","0:v")[0];k=y.index(x[8])-8;ok("skipping ahead in an AVI lands on the right frames",len(x)>90 and 0<=k-n<=4 and x[8:]==y[k+8:k+len(x)],f"{len(x)} frames from {k}, expected {n}")
+    ok("an Xvid film is refused, for the app to explain",get(f"{F}/505.avi.m3u8")[0]==503 and get(f"{F}/505.avi")[1]==open(f"{W}/f5.avi","rb").read())
     ok("a film's pieces are spelled out in full, for Windows",b"\n/film/home/tv/" in get(f"{F}/501.mkv.m3u8")[1])
     u=urllib.request.urlopen(f"{F}/501.mkv.m3u8").url.rsplit("/",1)[0];open(f"{W}/late.mp4","wb").write(get(f"{u}/init.mp4?a=0")[1]+get(f"{u}/4.m4s?a=0")[1])
     x=frames(f"{W}/late.mp4","0:v");y=frames(f"{W}/f1.mkv","0:v")[0];ok("skipping ahead lands on the right frames",len(x[0])>90 and x[0]==y[4*144:4*144+len(x[0])] and not x[1],f"{len(x[0])} frames {x[1][:200]}")
     # Films without an index
     def pieces(i):r=urllib.request.urlopen(f"{F}/{i}.mkv.m3u8");return r.url.rsplit("/",1)[0],re.findall(r"#EXTINF:([\d.]+)",r.read().decode())
-    whole=frames(f"{W}/long.mkv","0:v")[0];ctl("freeze","slow");t0=time.time();u,q=pieces(504);first=time.time()-t0
-    ok("a film without an index opens without a full download",first<6 and len(q)==30 and abs(sum(map(float,q))-360)<1,f"{first:.1f}s of about {os.path.getsize(f'{W}/f4.mkv')/3.2e6:.0f}s, {len(q)} pieces, {sum(map(float,q)):.1f}s long")
+    whole=frames(f"{W}/long.mkv","0:v")[0];ctl("freeze","slow");t0=time.time();u,q=pieces(506);first=time.time()-t0
+    ok("a film without an index opens without a full download",first<6 and len(q)==30 and abs(sum(map(float,q))-360)<1,f"{first:.1f}s of about {os.path.getsize(f'{W}/f6.mkv')/3.2e6:.0f}s, {len(q)} pieces, {sum(map(float,q)):.1f}s long")
     head=get(f"{u}/init.mp4?a=0")[1]
     for k in(24,12,14,29,3):
         t0=time.time();b=get(f"{u}/{k}.m4s?a=0",60)[1];took=time.time()-t0;open(f"{W}/late.mp4","wb").write(head+b);x=frames(f"{W}/late.mp4","0:v");n=k*288//250*250
         ok(f"skipping to {k*12}s in it lands on the right frames",len(x[0])>30 and x[0]==whole[n:n+len(x[0])] and not x[1] and took<12,f"{len(x[0])} frames in {took:.1f}s {x[1][:200]}")
     ctl("revive","slow")
-    for i,like in((504,"long"),(505,"f1"),(506,"f6")):
+    for i,like in((506,"long"),(507,"f1"),(508,"f8")):
         x=frames(f"{F}/{i}.mkv.m3u8","0:v");y=frames(f"{W}/{like}.mkv","0:v");d=len(y[0])-len(x[0])
-        ok(f"every frame of film {i} plays",0<=d<=(3 if i==506 else 0) and x[0][:-3]==y[0][:len(x[0])-3] and not x[1],f"{len(x[0])}/{len(y[0])} {x[1][:200]}")
+        ok(f"every frame of film {i} plays",0<=d<=(3 if i==508 else 0) and x[0][:-3]==y[0][:len(x[0])-3] and not x[1],f"{len(x[0])}/{len(y[0])} {x[1][:200]}")
         x=frames(f"{F}/{i}.mkv.m3u8","0:a");y=frames(f"{W}/{like}.mkv","0:a");ok("and its sound",len(x[0])>400 and abs(len(x[0])-len(y[0]))<=3 and not x[1],f"{len(x[0])}/{len(y[0])} {x[1][:200]}")
     # Windows asks for four pieces at once. They should come over one download.
     ctl("freeze","slow");before=ctl("stats")["films"];u=urllib.request.urlopen(f"{F}/501.mkv.m3u8").url.rsplit("/",1)[0];got=[];t0=time.time()

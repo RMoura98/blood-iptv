@@ -33,12 +33,14 @@ pub struct Film {
     pub trouble: str
     /// How an MKV film divides into pieces, once read.
     pub reel: Option<Reel>
+    /// The same for an AVI film.
+    pub avi: Option<Avi>
     /// Someone is looking for where a piece of a film without an index begins.
     finding: bool
 }
 
 pub fn Film.new(id: u64, url: str, provider: u64) -> Film {
-    Film { id, url: url.clone(), provider, size: 0, have: [], want: 0, want_ns: 0, fed_ns: 0, whole: false, begun: 0, stop: false, peer: 0, seen_ns: 0, taken: false, trouble: "", reel: .None, finding: false }
+    Film { id, url: url.clone(), provider, size: 0, have: [], want: 0, want_ns: 0, fed_ns: 0, whole: false, begun: 0, stop: false, peer: 0, seen_ns: 0, taken: false, trouble: "", reel: .None, avi: .None, finding: false }
 }
 
 /// The first byte at or after `at` that isn't here yet.
@@ -238,14 +240,14 @@ priv fn find_mark(cfg: Config, hub: Shared<Mutex<State>>, id: u64, k: u64) -> Op
     }
 }
 
-/// `/film/USER/PASS/ID/...`: `file.mp4` as it is, or an MKV as a playlist with its pieces.
+/// `/film/USER/PASS/ID/...`: `file.mp4` as it is, or an MKV or AVI as a playlist with its pieces.
 priv fn serve_film(cfg: Config, hub: Shared<Mutex<State>>, fd: std.os.Fd, a: Ask, id: u64, name: str) needs { Outside } {
     if name.starts_with("file.") {
         if film_read(cfg, hub, id, 0, 1) is .None { unavailable(fd); return }
         let size = Shared.with_mutex(hub, { mut s => let i = s.film(id) ?? return 0; s.films[i].size })
         if size == 0 { unavailable(fd); return }
         let r = parse_range(a.range, size)
-        let head = "HTTP/1.1 ${if a.range.len() > 0 { "206 Partial Content" } else { "200 OK" }}\r\nContent-Type: ${if name.ends_with(".mkv") { "video/x-matroska" } else { "video/mp4" }}\r\nAccept-Ranges: bytes\r\nConnection: close\r\nContent-Length: ${r.1 - r.0}\r\n"
+        let head = "HTTP/1.1 ${if a.range.len() > 0 { "206 Partial Content" } else { "200 OK" }}\r\nContent-Type: ${film_type(name)}\r\nAccept-Ranges: bytes\r\nConnection: close\r\nContent-Length: ${r.1 - r.0}\r\n"
         if a.range.len() > 0 { head.push("Content-Range: bytes ${r.0}-${r.1 - 1}/$size\r\n") }
         head.push("\r\n")
         if !((try std.sys.Net.send(fd, std.bytes.of_str(head))) is .Ok(_)) { return }
@@ -257,6 +259,7 @@ priv fn serve_film(cfg: Config, hub: Shared<Mutex<State>>, fd: std.os.Fd, a: Ask
         }
         return
     }
+    if serve_avi(cfg, hub, fd, id, name) { return }
     let track: u64 = digits(param(a, "a")) ?? 0
     let reel: Option<Reel> = Shared.with_mutex(hub, { mut s =>
         let i = s.film(id) ?? return .None
@@ -296,4 +299,42 @@ priv fn serve_film(cfg: Config, hub: Shared<Mutex<State>>, fd: std.os.Fd, a: Ask
     let raw = film_read(cfg, hub, id, from, len) ?? { unavailable(fd); return }
     let b = m.piece(raw.view_of(), k, track)
     if send_head(fd, "200 OK", "video/iso.segment", .Some(b.len())) { std.sys.Net.send(fd, b) ?? () }
+}
+
+priv fn film_type(name: str) -> str {
+    if name.ends_with(".mkv") { "video/x-matroska" }
+    else if name.ends_with(".avi") || name.ends_with(".divx") { "video/avi" }
+    else if name.ends_with(".wmv") || name.ends_with(".asf") { "video/x-ms-wmv" }
+    else if name.ends_with(".mpg") || name.ends_with(".mpeg") { "video/mpeg" }
+    else { "video/mp4" }
+}
+
+/// Answers for an AVI film's playlist or pieces. False when the film is something else.
+priv fn serve_avi(cfg: Config, hub: Shared<Mutex<State>>, fd: std.os.Fd, id: u64, name: str) -> bool needs { Outside } {
+    let known: (Option<Avi>, bool) = Shared.with_mutex(hub, { mut s =>
+        let i = s.film(id) ?? return (.None, true)
+        (s.films[i].avi.clone(), s.films[i].reel is .Some(_))
+    })
+    let avi = known.0
+    if avi is .None {
+        if known.1 { return false }
+        let top = film_read(cfg, hub, id, 0, 12) ?? return false
+        if !is_avi(top.view_of()) { return false }
+        let opened = open_avi({ at, len => film_read(cfg, hub, id, at, len) })
+        if opened.trouble.len() > 0 {
+            Shared.with_mutex(hub, { mut s => if s.film(id) is .Some(i) && s.films[i].trouble.len() == 0 { s.films[i].trouble = opened.trouble.clone() } })
+            unavailable(fd)
+            return true
+        }
+        Shared.with_mutex(hub, { mut s => if s.film(id) is .Some(i) { s.films[i].avi = .Some(opened.clone()) } })
+        avi = .Some(opened.clone())
+    }
+    let .Some(m) = avi else { return false }
+    if name == "index.m3u8" { reply(fd, "200 OK", "application/vnd.apple.mpegurl", m.playlist("/film/${cfg.username}/${cfg.password}/$id/")); return true }
+    let k = digits(stem(name)) ?? { not_found(fd); return true }
+    if k >= m.parts.len() { not_found(fd); return true }
+    let raw = film_read(cfg, hub, id, m.parts[k].at, m.parts[k].len) ?? { unavailable(fd); return true }
+    let b = m.piece(raw.view_of(), k)
+    if send_head(fd, "200 OK", "video/mp2t", .Some(b.len())) { std.sys.Net.send(fd, b) ?? () }
+    true
 }

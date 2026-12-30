@@ -56,7 +56,7 @@ Btw, since you're here already, mind dropping a star? [![Star on GitHub](https:/
 - **One entry per channel.** Not five. Pick the quality in the player, or leave it on Auto.
 - **The guide.** What's on now on every channel, what's next, and what was on before. Search finds programmes too.
 - **Going back.** Watch a programme from its start, or one from yesterday, on channels where your provider keeps an archive.
-- **Movies and series.** They pick up where you left off, and the next episode follows by itself. MKV files work.
+- **Movies and series.** They pick up where you left off, and the next episode follows by itself. MKV and most AVI files work.
 - **Pausing live TV.** On any channel, in any player. Rewind up to an hour, or as long as you choose.
 - **Catch-up.** Channels with a provider archive keep it, including plain playlists with `catchup` tags.
 - **One-connection accounts.** Zapping closes the old channel first, so the provider doesn't lock you out.
@@ -125,7 +125,7 @@ A provider's `kind` is `xtream` or `m3u` (a web address or a file). `backup_urls
 It's early. Not there yet:
 
 - **There is no Linux app yet.** Linux has the server.
-- **Some films.** AVI and other old formats don't play in the app.
+- **Some old films on a Mac.** AVI films with H.264 video play, but ones with Xvid or DivX video, and WMV, only play on Windows.
 - **HEVC and MPEG-2 channels** may not play in the app, because macOS and Windows don't accept them this way. Auto tries 4K last for that reason.
 - **Encrypted or fragmented-MP4 HLS** channels don't play.
 - **Switching needs a second copy.** With only one, there's nothing to switch to.
