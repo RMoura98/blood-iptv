@@ -36,6 +36,9 @@ priv fn blank_track() -> Track {
 
 priv fn no_reel(why: str) -> Reel { Reel { parts: [], video: blank_track(), sounds: [], scale: 1_000_000, trouble: why.clone() } }
 
+/// No film lasts longer than this: a thousand hours.
+priv const LONGEST_NS: u64 = 3_600_000_000_000_000
+
 /// One element's id, its body and its end. An end of `u64.MAX` means "not said".
 @derive(Copy)
 priv struct Elem { id: u64, body: u64, end: u64 }
@@ -86,6 +89,9 @@ priv fn decimal(b: [u8], e: Elem) -> f64 {
     if e.end - e.body == 4 { std.f32.from_bits(raw.to_u32()).to_f64() } else { std.f64.from_bits(raw) }
 }
 
+/// A number from a file as a whole one, or 0 when it is negative, not a number or above `most`.
+priv fn whole_number(x: f64, most: u64) -> u64 { if x >= 0.0 && x <= most.to_f64() { x.to_u64() } else { 0 } }
+
 priv fn letters(b: [u8], e: Elem) -> str { std.text.from_utf8_lossy(b[e.body..e.end]).replace("\0", "") }
 
 /// Reads the film's index: its tracks, and where each stretch of a few seconds lies.
@@ -93,7 +99,7 @@ pub fn open_reel(read: |u64, u64| -> Option<std.bytes.Bytes>) -> Reel {
     let gone = "The film could not be read."
     let top = read(0, 64) ?? return no_reel(gone)
     let ebml = elem(top.view_of(), 0) ?? return no_reel("This isn't a film that can be played.")
-    if ebml.id != 0x1a45dfa3 || ebml.end + 12 > top.len() { return no_reel("This isn't a film that can be played.") }
+    if ebml.id != 0x1a45dfa3 || ebml.end > top.len() - 12 { return no_reel("This isn't a film that can be played.") }
     let seg = elem(top.view_of(), ebml.end) ?? return no_reel(gone)
     if seg.id != 0x18538067 { return no_reel(gone) }
     let base = seg.body
@@ -122,9 +128,9 @@ pub fn open_reel(read: |u64, u64| -> Option<std.bytes.Bytes>) -> Reel {
                         if y.id == 0x53ab { what = number(v, y) }
                         if y.id == 0x53ac { spot = number(v, y) }
                     }
-                    if what == 0x1c53bb6b { cue_at = base + spot }
+                    if what == 0x1c53bb6b && spot < LARGEST { cue_at = base + spot }
                 }
-                if e.id == 0x1549a966 && x.id == 0x2ad7b1 { scale = std.num.max(number(v, x), 1) }
+                if e.id == 0x1549a966 && x.id == 0x2ad7b1 { scale = std.num.clamp(number(v, x), 1, SECOND_NS) }
                 if e.id == 0x1549a966 && x.id == 0x4489 { long = decimal(v, x) }
                 if e.id == 0x1654ae6b && x.id == 0xae { tracks.push(read_track(v, x)) }
             }
@@ -149,20 +155,25 @@ pub fn open_reel(read: |u64, u64| -> Option<std.bytes.Bytes>) -> Reel {
     // Cut at least every six seconds, always where a picture can start.
     let marks: Vec<(u64, u64)> = []
     for c in cues {
+        if c.0 > LONGEST_NS / scale || c.1 > LARGEST { continue }
         let ns = c.0 * scale
         let n = marks.len()
         if n > 0 && (c.1 <= marks[n - 1].1 || ns < marks[n - 1].0 + 6 * SECOND_NS) { continue }
         marks.push((ns, c.1))
     }
-    let end_ns = std.num.max((long * scale.to_f64()).to_u64(), marks[marks.len() - 1].0 + SECOND_NS)
+    if marks.len() == 0 { return no_reel("This film's index is damaged.") }
+    let end_ns = std.num.max(whole_number(long * scale.to_f64(), LONGEST_NS), marks[marks.len() - 1].0 + SECOND_NS)
     // Where the picture data stops: the index, when it comes last, or the end of the file.
     let last = if cue_at > base + marks[marks.len() - 1].1 { cue_at } else { std.num.min(seg.end, base + marks[marks.len() - 1].1 + 64 * 1024 * 1024) }
     let parts: Vec<Part> = []
     for i in 0..marks.len() {
         let more = i + 1 < marks.len()
         let from = base + marks[i].1
-        parts.push(Part { at: from, len: (if more { base + marks[i + 1].1 } else { last }) - from, start_ns: marks[i].0, long_ns: (if more { marks[i + 1].0 } else { end_ns }) - marks[i].0 })
+        parts.push(Part { at: from, len: std.u64.saturating_sub(if more { base + marks[i + 1].1 } else { last }, from), start_ns: marks[i].0, long_ns: (if more { marks[i + 1].0 } else { end_ns }) - marks[i].0 })
     }
+
+    // Each piece is held in memory while it is repackaged.
+    if parts.find_index({ p => p.len > 512 * 1024 * 1024 }) is .Some(_) { return no_reel("This film's index is too coarse to play from.") }
 
     // Dolby sound describes itself only in its frames, so look at the first few seconds.
     let first = read(parts[0].at, parts[0].len) ?? return no_reel(gone)
@@ -202,7 +213,7 @@ priv fn read_track(b: [u8], t: Elem) -> Track {
                 if y.id == 0xba { out.height = number(b, y) }
             }
             0xe1 => for y in inside(b, x.body, x.end) {
-                if y.id == 0xb5 { out.rate = std.num.max(decimal(b, y).to_u64(), 1) }
+                if y.id == 0xb5 { out.rate = std.num.max(whole_number(decimal(b, y), 768_000), 1) }
                 if y.id == 0x9f { out.channels = number(b, y) }
             }
             0x6d80 => for y in inside(b, x.body, x.end) {
@@ -219,6 +230,10 @@ priv fn read_track(b: [u8], t: Elem) -> Track {
             }
             _ => ()
         }
+    }
+    // These go into fields of a fixed size.
+    if out.width > 32_767 || out.height > 32_767 || out.channels > 255 || out.frame_ns > 60 * SECOND_NS || out.prefix.len() > 1024 || out.setup.len() > (if out.codec == "A_AAC" { 64 } else { 65_536 }) {
+        out.trouble = "This film's description is damaged."
     }
     out
 }
@@ -254,7 +269,13 @@ priv fn frames(b: [u8], track: u64, scale: u64) -> Vec<Frame> {
         // Step into clusters and groups, over everything else.
         if e.id == 0x1f43b675 || e.id == 0xa0 { at = e.body; continue }
         if e.end > b.len() { break }
-        if e.id == 0xe7 { cluster = number(b, e).to_i64() }
+        // Frames can be empty and packed 256 to a block, so a small file could ask for a lot of memory.
+        if out.len() > 1_000_000 { break }
+        if e.id == 0xe7 {
+            let at_time = number(b, e)
+            if at_time > LONGEST_NS / scale { break }
+            cluster = at_time.to_i64()
+        }
         if e.id == 0xa3 || e.id == 0xa1 {
             if vint(b, e.body, false) is .Some(n) && n.0 == track && e.body + n.1 + 3 <= e.end {
                 let p = e.body + n.1
@@ -287,6 +308,7 @@ priv fn unlace(b: [u8], from: u64, end: u64, how: u64, ns: u64, mut out: Vec<Fra
         for i in 1..count {
             let v = vint(b, at, false) ?? return
             at += v.1
+            if v.0 > LARGEST { return }
             // After the first, each size is a signed difference from the one before.
             n = if i == 1 { v.0.to_i64() } else { n + v.0.to_i64() - ((1i64 << (7 * v.1 - 1).to_i64()) - 1) }
             if n < 0 { return }
@@ -471,7 +493,7 @@ pub fn Reel.piece(m: Reel, raw: [u8], k: u64, track: u64) -> std.bytes.Bytes {
         let trun = full_box(mut b, "trun", 1, 0xf01)
         b.push_u32_be(pictures.len().to_u32()); data_marks.push(b.len()); b.push_u32_be(0)
         for i in 0..pictures.len() {
-            let long = if i + 1 < order.len() { order[i + 1] - order[i] } else { usual }
+            let long = if i + 1 < order.len() { std.num.min(order[i + 1] - order[i], 0xffff_ffff) } else { usual }
             b.push_u32_be(long.to_u32())
             b.push_u32_be((pictures[i].len + m.video.prefix.len()).to_u32())
             b.push_u32_be(if i == 0 { 0x0200_0000 } else { 0x0101_0000 })

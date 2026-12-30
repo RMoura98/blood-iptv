@@ -188,9 +188,17 @@ pub fn login_path(p: Provider) -> str {
 /// The nearest quarter hour, in seconds.
 pub fn quarter_hours(s: i64) -> i64 { if s >= 0 { (s + 450) / 900 * 900 } else { 0 - (450 - s) / 900 * 900 } }
 
+/// Dates past this one (in the year 2096) are mistakes, and could be too large to count with.
+pub const LATEST: i64 = 4_000_000_000
+
+pub fn is_ascii(s: str) -> bool {
+    for i in 0..s.len() { if s.byte(i) >= 128 { return false } }
+    true
+}
+
 /// `2026-12-30 16:20:05` as seconds, ignoring the zone.
 pub fn clock_text_seconds(s: str) -> Option<i64> {
-    if s.len() < 19 { return .None }
+    if s.len() < 19 || !is_ascii(s) { return .None }
     let t = std.time.parse_rfc3339("${s[0..10]}T${s[11..19]}Z") catch { _ => return .None }
     .Some(t.ns / 1_000_000_000)
 }
@@ -231,7 +239,8 @@ priv fn load_xtream(mut c: Catalog, at: u64, p: Provider, home: str) -> Account 
         let stamp = loose_number(server, "timestamp_now")
         if clock_text_seconds(loose_text(server, "time_now")) is .Some(local) {
             // Rounded to the quarter hour: zones are never finer, and the two readings can differ.
-            if stamp > 0 { offset = quarter_hours(local - stamp) }
+            if stamp > 0 && stamp < LATEST { offset = quarter_hours(local - stamp) }
+            if offset > 86_400 || offset < 0 - 86_400 { offset = 0 }
         }
     }
     let groups: Map<str, str> = Map.new()

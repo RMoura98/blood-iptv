@@ -397,11 +397,14 @@ priv fn play_hls(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, mut 
     let main = Follow.new(0, start)
     let sound: Option<Follow> = .None
     let mp4 = Rewrap.new(false)
+    let hops: u64 = 0
     while wanted(cfg, hub, id, run) {
         let text = pull_text(main.url, via, 4 * 1024 * 1024) catch { PullError { reason } => return .Failed(reason.clone()) }
         let list = parse_hls(text)
         if list.unsupported.len() > 0 { return .Failed(list.unsupported.clone()) }
         if list.variant.len() > 0 {
+            hops += 1
+            if hops > 5 { return .Failed("the playlist only leads to other playlists") }
             if list.sound.len() > 0 { sound = .Some(Follow.new(1, resolve_url(main.url, list.sound))) }
             main.url = resolve_url(main.url, list.variant)
             continue

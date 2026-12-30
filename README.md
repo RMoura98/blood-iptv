@@ -42,7 +42,7 @@
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/RMoura98/blood-iptv/main/install.sh | sh
-blood-iptv init        # writes blood-iptv.json, for you to fill in
+blood-iptv init        # writes blood-iptv.json with a made-up password; add your provider
 blood-iptv
 ```
 
@@ -130,9 +130,18 @@ It's early. Not there yet:
 - **HLS channels with DRM** don't play.
 - **Switching needs a second copy.** With only one, there's nothing to switch to.
 - **`https://` addresses use `curl`**, because Blood's own TLS hasn't been audited.
-- **Keep it at home.** It hasn't had a security audit, so don't open its port to the internet.
+- **Keep the server at home.** Don't open its port to the internet: see [Is it safe?](#is-it-safe)
 
 Blood IPTV includes no channels. Use it with services you're entitled to watch.
+
+## Is it safe?
+
+- **The app** only answers the computer it runs on, with a password made up at each start.
+- **The server** is made for your home network. It turns a device away for a minute after 20 wrong logins, and `blood-iptv init` makes up a password that can't be guessed. The code was reviewed by Claude, not by an outside security firm.
+- **Nothing is encrypted.** Players send the username and password inside plain `http://` addresses, so anyone who can watch your network's traffic can read them. Don't reuse a password you use elsewhere.
+- **Away from home,** connect through a VPN such as [WireGuard](https://www.wireguard.com) or [Tailscale](https://tailscale.com), and use the same address as at home. Don't forward the port on your router. HTTPS proxies aren't supported yet: the playlists would still point to `http://`.
+- **Provider logins** are kept as plain text in the settings file. `init` makes that file readable by your user only (not on Windows).
+- **Disk use:** `max_buffer_gb` limits live channels. A film also takes up to its own size while you watch it, and is deleted afterwards.
 
 ## Build from source
 

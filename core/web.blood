@@ -59,10 +59,14 @@ priv fn same(a: str, b: str) -> bool {
     diff == 0
 }
 
-priv fn allowed(cfg: Config, user: str, pass: str) -> bool {
+/// Checks a login. A device that keeps getting it wrong is turned away for a while.
+priv fn allowed(cfg: Config, hub: Shared<Mutex<State>>, peer: u32, user: str, pass: str) -> bool needs { Outside } {
     let a = same(user, cfg.username)
     let b = same(pass, cfg.password)
-    a && b
+    let now = std.sys.Clock.now()
+    let shut = Shared.with_mutex(hub, { mut s => s.knock(peer, a && b, now) })
+    if shut is .Some(true) { std.sys.Stdio.eprintln("Too many wrong logins from one device. It has to wait a minute.") }
+    a && b && shut is .None
 }
 
 priv fn send_head(fd: std.os.Fd, status: str, kind: str, length: Option<u64>) -> bool needs { Outside } {
@@ -89,16 +93,24 @@ priv fn readable_within(fd: std.os.Fd, ms: u64) -> bool needs { Outside } {
     } catch { std.sys.IoError { .. } => false }
 }
 
+/// The whole request has to arrive within ten seconds.
 priv fn read_ask(fd: std.os.Fd) -> Option<Ask> needs { Outside } {
     let rx = std.bytes.Bytes.new()
-    for _i in 0..64u64 {
-        if !readable_within(fd, 10_000) { return .None }
+    let began = std.sys.Clock.now()
+    loop {
+        let spent = (std.sys.Clock.now() - began) / 1_000_000
+        if spent >= 10_000 || !readable_within(fd, 10_000 - spent) { return .None }
         let n = std.sys.Net.recv_upto(fd, mut rx, 16_384) catch { _ => return .None }
         if n == 0 || rx.len() > 16_384 { return .None }
-        let text = std.text.from_utf8_lossy(rx.view_of())
-        if text.contains("\r\n\r\n") { return parse_ask(text) }
+        if std.bytes.find(rx.view_of(), 0, rx.len(), std.bytes.of_str("\r\n\r\n")) < rx.len() { return parse_ask(plain_ascii(rx.view_of())) }
     }
-    .None
+}
+
+/// Request heads are ASCII. Anything else becomes `?`, so that cutting the text is always safe.
+pub fn plain_ascii(b: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..b.len() { out.push_byte(if b[i] < 128 { b[i] } else { '?' }) }
+    out.to_str() ?? ""
 }
 
 pub fn serve_client(cfg: Config, hub: Shared<Mutex<State>>, starts: std.sync.Channel<(u64, u64)>, fd: std.os.Fd, peer: u32) needs { Outside } {
@@ -115,7 +127,7 @@ pub fn serve_client(cfg: Config, hub: Shared<Mutex<State>>, starts: std.sync.Cha
     }
     let at_root = p.len() == 1
     if at_root && (p[0] == "player_api.php" || p[0] == "get.php" || p[0] == "xmltv.php" || p[0] == "status") {
-        if !allowed(cfg, param(a, "username"), param(a, "password")) {
+        if !allowed(cfg, hub, peer, param(a, "username"), param(a, "password")) {
             if p[0] == "player_api.php" { reply(fd, "200 OK", "application/json", "{\"user_info\":{\"auth\":0}}") }
             else { reply(fd, "403 Forbidden", "text/plain", "Wrong username or password\n") }
             return
@@ -131,33 +143,34 @@ pub fn serve_client(cfg: Config, hub: Shared<Mutex<State>>, starts: std.sync.Cha
 
     // /timeshift/USER/PASS/MINUTES/START/ID.ts
     if p.len() == 6 && p[0] == "timeshift" {
-        if !allowed(cfg, p[1], p[2]) { reply(fd, "403 Forbidden", "text/plain", ""); return }
+        if !allowed(cfg, hub, peer, p[1], p[2]) { reply(fd, "403 Forbidden", "text/plain", ""); return }
         let id = digits(stem(p[5])) ?? { not_found(fd); return }
         let minutes = digits(p[3]) ?? { not_found(fd); return }
+        if minutes > 10_000 { not_found(fd); return }
         catch_up(cfg, hub, fd, peer, id, minutes, p[4])
         return
     }
     if p.len() == 4 && (p[0] == "movie" || p[0] == "series") {
-        if !allowed(cfg, p[1], p[2]) { reply(fd, "403 Forbidden", "text/plain", ""); return }
+        if !allowed(cfg, hub, peer, p[1], p[2]) { reply(fd, "403 Forbidden", "text/plain", ""); return }
         open_title(cfg, hub, fd, peer, a, p[0], p[3])
         return
     }
     // /film/USER/PASS/ID/NAME
     if p.len() == 5 && p[0] == "film" {
-        if !allowed(cfg, p[1], p[2]) { reply(fd, "403 Forbidden", "text/plain", ""); return }
+        if !allowed(cfg, hub, peer, p[1], p[2]) { reply(fd, "403 Forbidden", "text/plain", ""); return }
         let id = digits(p[3]) ?? { not_found(fd); return }
         serve_film(cfg, hub, fd, a, id, p[4])
         return
     }
     if p.len() == 5 && p[0] == "tape" {
-        if !allowed(cfg, p[1], p[2]) { reply(fd, "403 Forbidden", "text/plain", ""); return }
+        if !allowed(cfg, hub, peer, p[1], p[2]) { reply(fd, "403 Forbidden", "text/plain", ""); return }
         let id = digits(p[3]) ?? { not_found(fd); return }
         serve_take(cfg, hub, fd, id, p[4])
         return
     }
     // /live/USER/PASS/RUN/SEQ.ts under a channel: /live/USER/PASS/ID/RUN/SEQ.ts
     if p.len() == 6 && p[0] == "live" {
-        if !allowed(cfg, p[1], p[2]) { reply(fd, "403 Forbidden", "text/plain", ""); return }
+        if !allowed(cfg, hub, peer, p[1], p[2]) { reply(fd, "403 Forbidden", "text/plain", ""); return }
         let id = digits(p[3]) ?? { not_found(fd); return }
         let run = digits(p[4]) ?? { not_found(fd); return }
         let seq = digits(stem(p[5])) ?? { not_found(fd); return }
@@ -167,11 +180,11 @@ pub fn serve_client(cfg: Config, hub: Shared<Mutex<State>>, starts: std.sync.Cha
     // /live/USER/PASS/ID.ts, or the same without /live
     let skip: u64 = if p.len() == 4 && p[0] == "live" { 1 } else { 0 }
     if p.len() == 3 + skip {
-        if !allowed(cfg, p[skip], p[skip + 1]) { reply(fd, "403 Forbidden", "text/plain", ""); return }
+        if !allowed(cfg, hub, peer, p[skip], p[skip + 1]) { reply(fd, "403 Forbidden", "text/plain", ""); return }
         let file = p[skip + 2].clone()
         let id = digits(stem(file)) ?? { not_found(fd); return }
         if file.ends_with(".m3u8") { hls(cfg, hub, starts, fd, peer, id, param(a, "as") == "windows") }
-        else { stream(cfg, hub, starts, fd, peer, id, digits(param(a, "ago")) ?? 0) }
+        else { stream(cfg, hub, starts, fd, peer, id, std.num.min(digits(param(a, "ago")) ?? 0, 1_000_000)) }
         return
     }
     not_found(fd)
@@ -467,7 +480,7 @@ priv fn programmes(hub: Shared<Mutex<State>>, id: u64, action: str) -> Vec<Progr
         let title = plain_title(raw)
         let start = loose_number(p, "start_timestamp")
         let stop = loose_number(p, "stop_timestamp")
-        if title.len() > 0 && stop > start { out.push(Programme { title, start, stop }) }
+        if title.len() > 0 && start > 0 && stop > start && stop < LATEST { out.push(Programme { title, start, stop }) }
     }
     out
 }
