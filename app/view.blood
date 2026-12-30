@@ -49,6 +49,7 @@ priv fn loading(mut v: ui.View<Msg>) {
         let big = v.style(words(c.ink, 20.0, ui.FACE_SEMIBOLD))
         let small = v.style(words(c.dim, 13.0, ui.FACE_REGULAR))
         v.col("wait", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            drop(mut v, "drop", false)
             v.text("a", "Loading your channels", big)
             v.text("b", "Large lists can take a few seconds.", small)
         }
@@ -244,15 +245,17 @@ priv fn stage(s: Desk, mut v: ui.View<Msg>) {
     let showing = s.current is .Some(_)
     v.col("stage", ui.Box { h: .Fill }) { mut v =>
         // While something plays this stays unpainted, and the video below shows through.
-        v.col("picture", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 8.0, style: if showing && s.tv.ready != 0 { hole } else { dark } }) { mut v =>
+        v.col("picture", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 8.0, style: if showing && s.picture && !s.lost { hole } else { dark } }) { mut v =>
             v.on_click(if showing { .Toggle } else { .Nothing })
             if !showing {
                 v.text("pick", "Pick a channel", big)
                 v.text("tip", "Space pauses, ← → skip, ↑ ↓ change channel, F fills the screen.", small)
             } else if s.lost {
+                drop(mut v, "drop", true)
                 v.text("pick", "This channel isn't working right now", big)
                 v.text("tip", if s.trouble.len() > 0 { s.trouble } else { "Every copy was tried. It will keep trying." }, small)
-            } else if s.tv.ready == 0 {
+            } else if !s.picture {
+                drop(mut v, "drop", false)
                 v.text("pick", "Opening ${s.title}", big)
             }
             if s.toast.len() > 0 {

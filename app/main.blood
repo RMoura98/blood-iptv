@@ -145,6 +145,9 @@ priv fn window(
         { mut s, move m, mut cmds => act(mut s, move m, mut cmds, logins, asks, blank, base, stars, hub, settings) },
     ) {
         let now = std.sys.Clock.now()
+        // Smooth while the drop bounces, idle the rest of the time.
+        r.set_idle_wait_ms(if d.waiting() { 16 } else { 100 })
+        if d.waiting() { r.invalidate_all() }
         if now < due { continue }
         due = now + TICK_NS
         if Tv.attach() == 0 { continue }
@@ -208,6 +211,7 @@ priv fn play(mut d: Desk, id: u64, asks: std.sync.Channel<u64>, base: str) needs
     d.switches = 0
     d.lost = false
     d.seen = false
+    d.picture = false
     d.opened_at = std.sys.Clock.now()
     d.tv = TvState {}
     Tv.open(std.bytes.of_str("$base/$id.m3u8"))
@@ -244,7 +248,9 @@ priv fn tick(mut d: Desk, hub: Shared<Mutex<blood_iptv.State>>, post: Shared<Mut
         Tv.open(std.bytes.of_str("$base/$id.m3u8"))
     }
     if d.tv.ready != 0 && d.tv.playing != 0 { d.lost = false }
-    if d.tv.ready != 0 && !d.seen {
+    // Radio never has a picture, so it stops waiting for one after a while.
+    d.picture = d.tv.ready != 0 && (d.tv.visible != 0 || waited > 8 * blood_iptv.SECOND_NS)
+    if d.picture && !d.seen {
         d.seen = true
         std.sys.Stdio.eprintln("${d.title}: picture after ${waited / 1_000_000} ms")
     }

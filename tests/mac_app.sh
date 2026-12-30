@@ -17,7 +17,7 @@ sleep 8; shot 1-setup; kill $pid; wait $pid 2>/dev/null
 
 echo '{"port":8080,"username":"x","password":"y","country":"PT","buffer_dir":".","providers":[{"name":"T","kind":"xtream","url":"http://127.0.0.1:19001","username":"bob","password":"pw","max_connections":1}]}' > "$BLOOD_IPTV_HOME/settings.json"
 BLOOD_IPTV_AUTOPLAY=1 "$bin" 2>"$shots/play.log" & pid=$!
-sleep 14; shot 2-playing
+sleep 3; shot 1-drop; sleep 0.4; shot 1-drop-b; sleep 10; shot 2-playing
 curl -s http://127.0.0.1:19001/ctl/kill/101 >/dev/null
 sleep 5; shot 3-switching
 sleep 15; shot 4-switched

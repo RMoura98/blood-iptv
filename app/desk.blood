@@ -78,6 +78,8 @@ pub struct Desk {
     pub lost: bool = false
     /// Whether the current channel has shown a picture yet.
     pub seen: bool = false
+    /// Whether the player has something to show right now.
+    pub picture: bool = false
     pub opened_at: u64 = 0
     pub tv: TvState = TvState {}
     pub muted: bool = false
@@ -124,4 +126,9 @@ pub fn Desk.neighbour(d: Desk, by: i64) -> Option<u64> {
 pub fn Desk.star(mut d: Desk, id: u64) {
     if d.favourites.contains(id) { d.favourites.retain({ x => x != id }) } else { d.favourites.push(id) }
     d.sift()
+}
+
+/// Whether the waiting drop is on screen, which needs a new frame each time.
+pub fn Desk.waiting(d: Desk) -> bool {
+    d.phase is .Loading || (d.phase is .Ready && d.current is .Some(_) && (!d.picture || d.lost))
 }

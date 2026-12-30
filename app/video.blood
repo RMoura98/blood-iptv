@@ -11,6 +11,7 @@ pub struct TvState {
     pub waiting: i32 = 0
     pub failed: i32 = 0
     pub ready: i32 = 0
+    pub visible: i32 = 0
 }
 
 pub extern service Tv {

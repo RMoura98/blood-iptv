@@ -51,7 +51,7 @@ test "every screen draws, and clicking a channel asks for it" {
     d.toast = "That stream died."
     d.qualities = ["Full HD", "HD"]
     d.choosing = true
-    d.tv = TvState { pos: 30.0, start: 0.0, end: 100.0, ready: 1, playing: 1 }
+    d.tv = TvState { pos: 30.0, start: 0.0, end: 100.0, ready: 1, visible: 1, playing: 1 }
     let w = ui.Scene.open<Msg>(512, 1180.0, 720.0)
     let _ = w.step_with(d, mut sh, ui.OutlineText {}, draw)
     let row = ui.key("root").child("side").child("list").index(13)

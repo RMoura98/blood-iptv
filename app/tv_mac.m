@@ -10,7 +10,7 @@
 typedef struct TvState {
     double pos, start, end; // seconds, on the stream's own clock
     double idle;            // seconds since the mouse last moved
-    int32_t playing, waiting, failed, ready;
+    int32_t playing, waiting, failed, ready, visible;
 } TvState;
 
 @interface TvView : NSView
@@ -103,7 +103,8 @@ void tv_state(TvState *out) {
         out->start = seconds(r.start);
         out->end = seconds(CMTimeRangeGetEnd(r));
     }
-    out->ready = item.status == AVPlayerItemStatusReadyToPlay && layer.readyForDisplay;
+    out->ready = item.status == AVPlayerItemStatusReadyToPlay;
+    out->visible = layer.readyForDisplay;
     out->failed = item.status == AVPlayerItemStatusFailed || player.status == AVPlayerStatusFailed;
     out->playing = player.rate > 0;
     out->waiting = player.timeControlStatus == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate;
