@@ -26,7 +26,7 @@ Package {
         windows: Link {
             c_sources: ["tv_win.cpp"]
             c_flags: ["-std=c++17", "-DUNICODE", "-DNOMINMAX"]
-            libs: ["d3d11", "dxgi", "dcomp", "mfplat", "mfuuid", "ole32", "oleaut32", "user32", "comctl32", "shell32", "dwmapi", "winmm", "uuid"]
+            libs: ["d3d11", "dxgi", "dcomp", "mfplat", "mfuuid", "ole32", "oleaut32", "user32", "comctl32", "shell32", "dwmapi", "winmm", "d3dcompiler", "uuid"]
             ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
         }
     }

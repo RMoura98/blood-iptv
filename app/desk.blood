@@ -292,7 +292,7 @@ pub fn Desk.controls(d: Desk) -> bool { d.wide && (d.tv.idle < 3.0 || d.tv.playi
 /// The picture's size and pace, such as `1080p · 50 fps`.
 pub fn Desk.make(d: Desk) -> str {
     if !d.picture || d.lost || d.tv.high <= 0 { return "" }
-    let size = "${d.tv.high}p"
+    let size = "${d.tv.high}${if d.tv.laced != 0 { "i" } else { "p" }}"
     if d.pictures == 0 { size } else { "$size · ${d.pictures} fps" }
 }
 
