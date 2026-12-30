@@ -1,0 +1,165 @@
+/// Shared state: the channel list and every channel being recorded. All of it sits behind one
+/// lock, held only for quick bookkeeping, never while waiting on a network or a disk.
+namespace blood_iptv
+
+pub struct Segment {
+    pub seq: u64
+    /// When it aired, in Unix milliseconds.
+    pub at_ms: i64
+    pub duration_ms: u64
+    pub bytes: u64
+    /// The picture doesn't follow on from the piece before (another copy took over).
+    pub jump: bool
+}
+
+pub struct Live {
+    pub id: u64
+    /// Tells this recording from an earlier one of the same channel.
+    pub run: u64
+    pub segments: Vec<Segment>
+    pub next_seq: u64
+    /// Jumps that have already left the buffer, which HLS players need to be told.
+    pub jumps_gone: u64
+    pub bytes: u64
+    /// Open `.ts` connections.
+    pub clients: u64
+    pub seen_ns: u64
+    /// The device that asked last.
+    pub peer: u32
+    pub provider: Option<u64>
+    pub source: str
+    pub switches: u64
+    pub stop: bool
+    pub trouble: str
+}
+
+pub struct State {
+    pub catalog: Catalog
+    pub lives: Vec<Live>
+    /// Provider connections in use, by provider.
+    pub busy: Vec<u64>
+    /// When each provider last had a connection closed.
+    pub freed: Vec<u64>
+    pub next_run: u64
+    pub bytes: u64
+}
+
+
+pub fn State.new(move catalog: Catalog, providers: u64) -> State {
+    State { catalog, lives: [], busy: Vec.filled(providers, 0), freed: Vec.filled(providers, 0), next_run: 1, bytes: 0 }
+}
+
+pub fn State.live(s: State, id: u64) -> Option<u64> { s.lives.find_index({ l => l.id == id }) }
+
+pub fn State.running(s: State, id: u64, run: u64) -> Option<u64> {
+    let i = s.live(id) ?? return .None
+    if s.lives[i].run == run { .Some(i) } else { .None }
+}
+
+/// Joins the recording of `id`, or registers a new one that the caller must start.
+pub fn State.join(mut s: State, id: u64, peer: u32, now: u64) -> (u64, bool) {
+    if s.live(id) is .Some(i) {
+        if !s.lives[i].stop {
+            s.lives[i].seen_ns = now
+            s.lives[i].peer = peer
+            return (s.lives[i].run, false)
+        }
+        // On its way out; the newcomer gets a fresh one under the same id once it is gone.
+        return (0, false)
+    }
+    let run = s.next_run
+    s.next_run += 1
+    s.lives.push(Live {
+        id, run, segments: [], next_seq: 0, jumps_gone: 0, bytes: 0, clients: 0, seen_ns: now, peer,
+        provider: .None, source: "", switches: 0, stop: false, trouble: "",
+    })
+    (run, true)
+}
+
+/// Adds a piece and returns the file names that are no longer needed.
+pub fn State.append(mut s: State, i: u64, move seg: Segment, keep_ms: u64, max_bytes: u64) -> Vec<str> {
+    let gone: Vec<str> = []
+    s.bytes += seg.bytes
+    s.lives[i].bytes += seg.bytes
+    s.lives[i].next_seq = seg.seq + 1
+    s.lives[i].segments.push(move seg)
+    let total: u64 = 0
+    for x in s.lives[i].segments { total += x.duration_ms }
+    let drop: u64 = 0
+    while drop + 4 < s.lives[i].segments.len() && (total > keep_ms || s.bytes > max_bytes) {
+        let x = s.lives[i].segments[drop].clone()
+        total -= x.duration_ms
+        s.bytes -= x.bytes
+        s.lives[i].bytes -= x.bytes
+        if x.jump { s.lives[i].jumps_gone += 1 }
+        gone.push(piece_name(s.lives[i].id, s.lives[i].run, x.seq))
+        drop += 1
+    }
+    if drop > 0 { s.lives[i].segments = s.lives[i].segments.slice(drop, s.lives[i].segments.len()) }
+    gone
+}
+
+pub fn piece_name(id: u64, run: u64, seq: u64) -> str { "$id-$run-$seq.ts" }
+
+@derive(Copy, Eq, Show)
+pub enum Claim { Granted, Wait, Refused }
+
+/// Asks for one of a provider's connections. When all are taken, a channel nobody is watching
+/// gives way; so does the one this same device just zapped away from.
+pub fn State.claim(mut s: State, provider: u64, peer: u32, self_id: u64, now: u64) -> Claim {
+    let limit = s.catalog.accounts[provider].limit
+    if s.busy[provider] < limit {
+        s.busy[provider] += 1
+        return .Granted
+    }
+    let victim: Option<u64> = .None
+    let oldest = std.u64.MAX
+    for i in 0..s.lives.len() {
+        if s.lives[i].id == self_id || !(s.lives[i].provider is .Some(p) && p == provider) { continue }
+        if s.lives[i].stop { return .Wait }
+        if s.lives[i].clients > 0 { continue }
+        let quiet = now - std.num.min(s.lives[i].seen_ns, now) > 15_000_000_000
+        if (quiet || s.lives[i].peer == peer) && s.lives[i].seen_ns < oldest {
+            victim = .Some(i)
+            oldest = s.lives[i].seen_ns
+        }
+    }
+    if victim is .Some(i) {
+        s.lives[i].stop = true
+        return .Wait
+    }
+    .Refused
+}
+
+pub fn State.release(mut s: State, provider: u64, now: u64) {
+    if s.busy[provider] > 0 { s.busy[provider] -= 1 }
+    s.freed[provider] = now
+}
+
+/// The HLS playlist for a recording: the whole buffer, so players can pause and rewind.
+pub fn playlist(l: Live, prefix: str) -> str {
+    let longest: u64 = 6
+    for x in l.segments { longest = std.num.max(longest, (x.duration_ms + 999) / 1000) }
+    let first: u64 = if l.segments.len() > 0 { l.segments[0].seq } else { l.next_seq }
+    let out = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:$longest\n#EXT-X-MEDIA-SEQUENCE:$first\n#EXT-X-DISCONTINUITY-SEQUENCE:${l.jumps_gone}\n"
+    for i in 0..l.segments.len() {
+        let x = l.segments[i].clone()
+        if x.jump { out.push("#EXT-X-DISCONTINUITY\n") }
+        if x.jump || i == 0 { out.push("#EXT-X-PROGRAM-DATE-TIME:${std.time.format_rfc3339(std.time.Timestamp { ns: x.at_ms * 1_000_000 })}\n") }
+        let part = "${1000 + x.duration_ms % 1000}"
+        out.push("#EXTINF:${x.duration_ms / 1000}.${part[1..4]},\n$prefix/${l.run}/${x.seq}.ts\n")
+    }
+    out
+}
+
+/// The piece that aired `ago_s` seconds before the newest one ended.
+pub fn seek_back(segments: Vec<Segment>, ago_s: u64) -> u64 {
+    let left = ago_s * 1000
+    let i = segments.len()
+    while i > 1 {
+        i -= 1
+        if segments[i].duration_ms >= left { return segments[i].seq }
+        left -= segments[i].duration_ms
+    }
+    if segments.len() > 0 { segments[0].seq } else { 0 }
+}

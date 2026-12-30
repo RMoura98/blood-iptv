@@ -1,0 +1,141 @@
+/// Reads M3U playlists.
+namespace blood_iptv
+
+pub struct M3uEntry {
+    pub name: str
+    pub url: str
+    pub group: str
+    pub logo: str
+    pub epg_id: str
+    /// How to replay the past, with markers such as `{utc}`; empty when the channel can't.
+    pub replay: str
+    pub replay_days: u64
+    pub via: Via
+}
+
+/// Builds the replay address a `catchup` tag describes. The modes are the ones Kodi documents.
+pub fn replay_template(mode: str, source: str, url: str) -> str {
+    let join: view str = if url.contains("?") { "&" } else { "?" }
+    match mode {
+        "default" => if source.contains("://") { source.clone() } else if source.len() > 0 { "$url$source" } else { "" }
+        "append" => if source.len() > 0 { "$url$source" } else { "" }
+        "shift" | "timeshift" => "$url${join}utc={utc}&lutc={lutc}"
+        "fs" | "flussonic" | "flussonic-ts" => flussonic(url)
+        "xc" => xtream_replay(url)
+        _ => ""
+    }
+}
+
+/// `http://host/channel/mpegts?token=x` replays from `http://host/channel/timeshift_abs-{utc}.ts?token=x`.
+priv fn flussonic(url: str) -> str {
+    let q = url.find("?") ?? url.len()
+    let cut = last_slash(url[0..q]) ?? return ""
+    let file: view str = url[cut + 1..q]
+    let query: view str = url[q..url.len()]
+    if file == "mpegts" { "${url[0..cut]}/timeshift_abs-{utc}.ts$query" }
+    else if file == "index.m3u8" || file == "video.m3u8" { "${url[0..cut]}/timeshift_abs-{utc}.m3u8$query" }
+    else { "" }
+}
+
+/// `http://host/live/user/pass/5.ts` replays from `http://host/timeshift/user/pass/MINUTES/START/5.ts`.
+priv fn xtream_replay(url: str) -> str {
+    let root = (url.find("://") catch { _ => return "" }) + 3
+    let host = url.find_from("/", root) catch { _ => return "" }
+    let rest = url[host + 1..url.len()].clone()
+    let parts = rest.split("/")
+    let at: u64 = if parts.len() == 4 && parts[0] == "live" { 1 } else { 0 }
+    if parts.len() != at + 3 { return "" }
+    let file = parts[at + 2].clone()
+    let dot = file.find(".") ?? file.len()
+    "${url[0..host]}/timeshift/${parts[at]}/${parts[at + 1]}/{minutes}/{Y}-{m}-{d}:{H}-{M}/${file[0..dot]}.ts"
+}
+
+priv fn last_slash(s: str) -> Option<u64> {
+    let at: Option<u64> = .None
+    for i in 0..s.len() { if s.byte(i) == '/' { at = .Some(i) } }
+    at
+}
+
+/// Fills a replay address in. `start` and `now` are Unix seconds.
+pub fn fill_replay(template: str, start: i64, minutes: u64, now: i64) -> str {
+    let secs = (minutes * 60).to_i64()
+    let t = std.time.format_rfc3339(std.time.Timestamp { ns: start * 1_000_000_000 })
+    let out = template.clone()
+    let marks: Vec<(str, str)> = [
+        ("utc", "$start"), ("start", "$start"), ("utcend", "${start + secs}"), ("end", "${start + secs}"),
+        ("lutc", "$now"), ("now", "$now"), ("timestamp", "$now"), ("duration", "$secs"), ("offset", "${now - start}"),
+        ("minutes", "$minutes"), ("duration:60", "$minutes"), ("offset:60", "${(now - start) / 60}"), ("offset:1", "${now - start}"),
+        ("Y", t[0..4].clone()), ("m", t[5..7].clone()), ("d", t[8..10].clone()),
+        ("H", t[11..13].clone()), ("M", t[14..16].clone()), ("S", t[17..19].clone()),
+    ]
+    for m in marks {
+        // Playlists write both ${start} and {start}.
+        out = out.replace("$${${m.0}}", m.1).replace("{${m.0}}", m.1)
+    }
+    out
+}
+
+/// `#EXTVLCOPT:http-user-agent=...`
+priv fn option_value(line: str, key: str) -> Option<str> {
+    let mark = "#EXTVLCOPT:$key="
+    if line.starts_with(mark) { .Some(line[mark.len()..line.len()].trim().clone()) } else { .None }
+}
+
+/// The value of `key="..."` in an `#EXTINF` line.
+priv fn attribute(line: str, key: str) -> str {
+    let mark = "$key=\""
+    let from = (line.find(mark) catch { _ => return "" }) + mark.len()
+    let to = line.find_from("\"", from) catch { _ => return "" }
+    line[from..to].clone()
+}
+
+/// The display name follows the first comma that is outside quotes.
+priv fn display_name(line: str) -> str {
+    let quoted = false
+    for i in 0..line.len() {
+        let b = line.byte(i)
+        if b == '"' { quoted = !quoted }
+        else if b == ',' && !quoted { return line[i + 1..line.len()].trim().clone() }
+    }
+    ""
+}
+
+pub fn parse_m3u(text: str) -> Vec<M3uEntry> {
+    let out: Vec<M3uEntry> = []
+    let info = ""
+    let group = ""
+    let via = Via {}
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.starts_with("#EXTINF") { info = line }
+        else if line.starts_with("#EXTGRP:") { group = line[8..line.len()].trim().clone().clone() }
+        else if option_value(line, "http-user-agent") is .Some(v) { via.agent = v.clone() }
+        else if option_value(line, "http-referrer") is .Some(v) { via.referer = v.clone() }
+        else if line.len() > 0 && !line.starts_with("#") {
+            if info.len() > 0 {
+                let own = attribute(info, "group-title")
+                let name = display_name(info)
+                if name.len() == 0 { name = attribute(info, "tvg-name") }
+                let mode = attribute(info, "catchup")
+                let days = std.num.parse_u64(attribute(info, "catchup-days")) ?? 1
+                let old_days = std.num.parse_u64(attribute(info, "timeshift")) ?? 0
+                if mode.len() == 0 && old_days > 0 { mode = "shift"; days = old_days }
+                let replay = replay_template(mode, attribute(info, "catchup-source"), line)
+                out.push(M3uEntry {
+                    name: name.clone(),
+                    url: line.clone(),
+                    group: if own.len() > 0 { own.clone() } else { group.clone() },
+                    logo: attribute(info, "tvg-logo"),
+                    epg_id: attribute(info, "tvg-id"),
+                    replay_days: if replay.len() > 0 { std.num.max(days, 1) } else { 0 },
+                    replay: replay.clone(),
+                    via: via.clone(),
+                })
+            }
+            info = ""
+            group = ""
+            via = Via {}
+        }
+    }
+    out
+}

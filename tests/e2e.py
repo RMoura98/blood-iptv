@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""Runs a real Blood IPTV against pretend providers. Usage: python3 tests/e2e.py path/to/blood-iptv
+Needs ffmpeg and ffprobe."""
+import json,os,re,socket,subprocess,sys,tempfile,time,urllib.request,urllib.error,threading
+BIN=os.path.abspath(sys.argv[1]);HERE=os.path.dirname(os.path.abspath(__file__));W=tempfile.mkdtemp()
+P1,P2,PB=19001,19002,18090;B=f"http://127.0.0.1:{PB}";A="username=home&password=tv";fails=0
+def sh(*a):subprocess.run(a,check=True)
+def get(u,t=30):
+    try:
+        with urllib.request.urlopen(u,timeout=t) as r:return r.status,r.read()
+    except urllib.error.HTTPError as e:return e.code,e.read()
+def ctl(c,i="",p=P1):return json.loads(get(f"http://127.0.0.1:{p}/ctl/{c}/{i}")[1])
+def status():return json.loads(get(f"{B}/status?{A}")[1])["recording"]
+def rec(i):return next((r for r in status() if r["id"]==i),None)
+def ok(name,cond,extra=""):
+    global fails;print(("PASS " if cond else "FAIL ")+name,extra,flush=True);fails+=not cond
+def until(f,t=20):
+    e=time.time()+t
+    while time.time()<e:
+        if f():return True
+        time.sleep(.2)
+    return False
+def probe(f):
+    """Frame times, plus anything the decoder complains about."""
+    r=subprocess.run(["ffprobe","-v","error","-select_streams","v","-show_entries","packet=dts_time","-of","csv=p=0",f],capture_output=True,text=True)
+    d=[float(x.strip(",")) for x in r.stdout.split() if x.strip(",") not in("","N/A")]
+    return d,max([b-a for a,b in zip(d,d[1:])] or [0]),min([b-a for a,b in zip(d,d[1:])] or [0])
+class Client(threading.Thread):
+    """A .ts player that can pause."""
+    def __init__(s,path):
+        super().__init__(daemon=True);s.data=b"";s.paused=False;s.done=False
+        s.s=socket.create_connection(("127.0.0.1",PB));s.s.setsockopt(socket.SOL_SOCKET,socket.SO_RCVBUF,65536)
+        s.s.sendall(f"GET {path} HTTP/1.1\r\nHost: x\r\n\r\n".encode());s.start()
+    def run(s):
+        try:
+            while not s.done:
+                if s.paused:time.sleep(.1);continue
+                b=s.s.recv(65536)
+                if not b:break
+                s.data+=b
+        except OSError:pass
+    def save(s,f):open(f,"wb").write(s.data.split(b"\r\n\r\n",1)[1]);return f
+    def close(s):s.done=True;s.s.shutdown(2);s.s.close()
+for n,src,snd in(("a","testsrc2",440),("b","smptebars",880)):
+    sh("ffmpeg","-v","error","-y","-f","lavfi","-i",f"{src}=s=640x360:r=25,format=yuv420p","-f","lavfi","-i",f"sine={snd}","-t","300","-c:v","libx264","-preset","ultrafast","-g","50","-bf","2","-c:a","aac",*(["-output_ts_offset","5000"] if n=="b" else []),"-f","mpegts",f"{W}/{n}.ts")
+sh("ffmpeg","-v","error","-y","-i",f"{W}/a.ts","-t","240","-c","copy","-f","segment","-segment_time","4","-segment_format","mpegts",f"{W}/hls%03d.ts")
+open(f"{W}/fake.py","w").write(open(f"{HERE}/fake_provider.py").read())
+procs=[subprocess.Popen([sys.executable,f"{W}/fake.py",str(p),"old"]) for p in(P1,P2)]
+json.dump({"port":PB,"username":"home","password":"tv","country":"PT","buffer_dir":W,"buffer_minutes":1,"providers":[
+ {"name":"One","url":"http://127.0.0.1:9","backup_urls":[f"127.0.0.1:{P1}/"],"username":"bob","password":"pw"},
+ {"name":"Late","url":f"http://127.0.0.1:{P1}","username":"late","password":"pw"},
+ {"name":"Down","url":"http://127.0.0.1:9","username":"x","password":"y"},
+ {"name":"List","kind":"m3u","url":f"http://127.0.0.1:{P2}/list.m3u"}]},open(f"{W}/c.json","w"))
+time.sleep(1);by=subprocess.Popen([BIN,f"{W}/c.json"],stderr=open(f"{W}/log","w"))
+try:
+    ok("starts even with a provider down",until(lambda:not socket.socket().connect_ex(("127.0.0.1",PB)),30))
+    ch={c["name"]:c["stream_id"] for c in json.loads(get(f"{B}/player_api.php?{A}&action=get_live_streams")[1])}
+    ok("copies merge into one channel",set(ch)=={"RTP 1","SIC","HLS One"},str(list(ch)))
+    rtp,sic,web=ch["RTP 1"],ch["SIC"],ch["HLS One"]
+    ok("a backup address takes over",rtp>0 and "Expired" not in open(f"{W}/log").read() and "expired" in open(f"{W}/log").read(),"and an expired account is named")
+    ok("wrong password is refused",get(f"{B}/live/home/no/{rtp}.ts")[0]==403 and get(f"{B}/get.php?username=home&password=x")[0]==403 and get(f"{B}/live/x/y/{rtp}/1/0.ts")[0]==403)
+    ok("odd paths are refused",all(get(B+p)[0]==404 for p in("/live/home/tv/abc.ts","/live/home/tv/1/1/..%2f..%2fc.json","/live/home/tv/../../c.json","/live/home/tv/1/1/c.json")))
+    ok("unknown channel is 503",get(f"{B}/live/home/tv/5.ts")[0]==503)
+    t=time.time();s,b=get(f"{B}/live/home/tv/{rtp}.m3u8");ok("a channel opens quickly",s==200 and b"#EXTINF" in b,f"{time.time()-t:.1f}s")
+    c=Client(f"/live/home/tv/{rtp}.ts");time.sleep(9)
+    ctl("kill","101");ok("switches when a stream is cut",until(lambda:rec(rtp)["switches"]==1),rec(rtp)["playing"])
+    time.sleep(8);c.close();d,hi,lo=probe(c.save(f"{W}/cut.ts"))
+    ok("picture carries on across the switch",len(d)>300 and hi<1 and lo>-0.001,f"{len(d)} frames, biggest gap {hi:.2f}s, smallest step {lo:.3f}s")
+    ctl("revive","101");ctl("freeze","102");t=time.time()
+    ok("switches when a stream freezes",until(lambda:"FHD" in rec(rtp)["playing"],45),f"{time.time()-t:.1f}s");ctl("revive","102")
+    c=Client(f"/live/home/tv/{rtp}.ts");time.sleep(5);c.paused=True;time.sleep(20);n=len(c.data);c.paused=False;time.sleep(4);c.close()
+    d,hi,lo=probe(c.save(f"{W}/pause.ts"));ok("live TV can be paused and resumed",hi<1 and lo>-0.001 and d[-1]-d[0]>20,f"{d[-1]-d[0]:.0f}s of unbroken video")
+    c=Client(f"/live/home/tv/{rtp}.ts?ago=30");time.sleep(3);c.close();d,_,_=probe(c.save(f"{W}/ago.ts"));ok("rewinds 30 seconds",d[-1]-d[0]>=28,f"{d[-1]-d[0]:.0f}s arrived at once")
+    s,b=get(f"{B}/live/home/tv/{rtp}.m3u8");subprocess.run(["ffmpeg","-v","error","-y","-live_start_index","0","-t","25","-i",f"{B}/live/home/tv/{rtp}.m3u8","-c","copy",f"{W}/hls.ts"],timeout=60)
+    d,hi,_=probe(f"{W}/hls.ts");ok("HLS players can rewind through the buffer",d[-1]-d[0]>20 and hi<1,f"{d[-1]-d[0]:.0f}s, biggest gap {hi:.2f}s")
+    r=rec(rtp);ok("buffer stays within its limit",until(lambda:rec(rtp)["buffered_seconds"]>=55,40) and (time.sleep(12) or rec(rtp)["buffered_seconds"]<=66),str(rec(rtp)["buffered_seconds"])+"s")
+    files=[f for f in os.listdir(W+"/blood-iptv-buffer") if f.startswith(str(rtp))];ok("old pieces are deleted",len(files)<=40,f"{len(files)} files")
+    t=time.time();c=Client(f"/live/home/tv/{sic}.ts");ok("zapping works on a one-connection account",until(lambda:len(c.data)>50000),f"{time.time()-t:.1f}s");ok("never more than one connection",ctl("stats")["peak"]==1,"peak "+str(ctl("stats")["peak"]))
+    c.close();s,b=get(f"{B}/live/home/tv/{web}.m3u8");ok("HLS sources work",s==200 and b"#EXTINF" in b)
+    ok("a channel's own headers are sent",ctl("stats",p=P2)["agents"]["live.m3u8"]=="Special/1")
+    c=Client(f"/live/home/tv/{web}.ts");time.sleep(14);c.close();d,hi,lo=probe(c.save(f"{W}/web.ts"));ok("HLS sources play without gaps",len(d)>200 and hi<1 and lo>-0.001,f"{len(d)} frames, gap {hi:.2f}s")
+    c=Client(f"/timeshift/home/tv/60/2026-12-29:20-00/{rtp}.ts");time.sleep(7);c.close();l=[x for x in ctl("stats")["log"] if "timeshift" in x]
+    ok("catch-up reaches the provider in its own time zone",len(c.data)>50000 and l and "/60/2026-12-29:21-00/101.ts" in l[-2] and "timeshift.php" in l[-1] and "start=2026-12-29:21-00" in l[-1],"and falls back to the older address")
+    ok("catch-up is refused where there is none",get(f"{B}/timeshift/home/tv/60/2026-12-29:20-00/{sic}.ts")[0]==404)
+    ok("programme listings pass through",json.loads(get(f"{B}/player_api.php?{A}&action=get_short_epg&stream_id={rtp}")[1])["epg_listings"][0]["stream"]=="101" and get(f"{B}/xmltv.php?{A}")[1]==b"<tv></tv>")
+    time.sleep(1);ok("connections are handed back",sum(ctl("stats")["open"].values())<=1,str(ctl("stats")["open"]))
+    ctl("kill","101");ctl("kill","102");t=time.time();ok("says so when nothing works",get(f"{B}/live/home/tv/{rtp}.ts",60)[0]==503,f"{time.time()-t:.0f}s");ctl("revive","101");ctl("revive","102")
+    ok("recovers afterwards",until(lambda:get(f"{B}/live/home/tv/{rtp}.m3u8",60)[0]==200,70))
+    x=[socket.create_connection(("127.0.0.1",PB)) for _ in range(20)];ok("idle connections don't block others",get(f"{B}/")[0]==200);[y.close() for y in x]
+    ok("still running",by.poll() is None)
+    if os.path.exists(f"/proc/{by.pid}/status"):print("memory",re.search(r"VmRSS:\s+(.*)",open(f"/proc/{by.pid}/status").read())[1])
+    ok("passwords stay out of the log","pw" not in open(f"{W}/log").read())
+finally:
+    for p in procs+[by]:p.kill()
+print("log:",f"{W}/log");sys.exit(bool(fails))

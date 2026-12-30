@@ -1,0 +1,93 @@
+/// The settings file.
+namespace blood_iptv
+
+@derive(std.Json)
+pub struct Provider {
+    pub name: str = ""
+    /// `xtream`, or `m3u` for a plain playlist (a web address or a file).
+    pub kind: str = "xtream"
+    pub url: str
+    pub username: str = ""
+    pub password: str = ""
+    /// Other addresses for the same account. They stand in when the main one is down.
+    pub backup_urls: Vec<str> = []
+    /// How many streams the provider allows at once. Xtream accounts report their own limit.
+    pub max_connections: u64 = 1
+}
+
+@derive(std.Json)
+pub struct Config {
+    pub port: u64 = 8080
+    /// The login your players use for Blood IPTV. This is not your provider's login.
+    pub username: str
+    pub password: str
+    /// Country assumed for channels that don't say, such as `PT`.
+    pub country: str = ""
+    pub buffer_dir: str = "."
+    /// How far back you can rewind.
+    pub buffer_minutes: u64 = 60
+    /// Most disk space the buffers may use together.
+    pub max_buffer_gb: u64 = 20
+    /// How long a channel keeps recording after the last viewer goes quiet.
+    pub keep_minutes: u64 = 10
+    pub refresh_hours: u64 = 12
+    pub providers: Vec<Provider>
+}
+
+/// What is wrong with the settings, if anything.
+pub fn Config.problem(c: Config) -> Option<str> {
+    if c.port == 0 || c.port > 65535 { return .Some("port must be between 1 and 65535") }
+    if c.username.len() == 0 || c.password.len() == 0 { return .Some("set a username and password for your players") }
+    if !is_plain(c.username) || !is_plain(c.password) { return .Some("username and password may only use letters, digits, - and _") }
+    if c.password == "change-me" { return .Some("change the example password first") }
+    if c.buffer_minutes == 0 || c.buffer_minutes > 1440 { return .Some("buffer_minutes must be between 1 and 1440") }
+    if c.max_buffer_gb == 0 || c.max_buffer_gb > 100_000 { return .Some("max_buffer_gb must be between 1 and 100000") }
+    if c.keep_minutes == 0 || c.keep_minutes > 1440 { return .Some("keep_minutes must be between 1 and 1440") }
+    if c.refresh_hours == 0 || c.refresh_hours > 720 { return .Some("refresh_hours must be between 1 and 720") }
+    if c.providers.len() == 0 { return .Some("add at least one provider") }
+    for p in c.providers {
+        if p.kind != "xtream" && p.kind != "m3u" { return .Some("a provider's kind must be xtream or m3u") }
+        if p.url.len() == 0 { return .Some("every provider needs a url") }
+        if p.max_connections == 0 { return .Some("max_connections must be at least 1") }
+    }
+    .None
+}
+
+priv fn is_plain(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_'
+        if !ok { return false }
+    }
+    true
+}
+
+pub const EXAMPLE: str = r#"{
+  "port": 8080,
+  "username": "home",
+  "password": "change-me",
+  "country": "",
+  "buffer_dir": ".",
+  "buffer_minutes": 60,
+  "max_buffer_gb": 20,
+  "keep_minutes": 10,
+  "providers": [
+    {
+      "name": "My provider",
+      "kind": "xtream",
+      "url": "http://example.com:8080",
+      "username": "your-login",
+      "password": "your-password",
+      "backup_urls": [],
+      "max_connections": 1
+    }
+  ]
+}
+"#
+
+/// Adds `http://` when it was left out, and drops trailing slashes.
+pub fn tidy_url(s: str) -> str {
+    let t = s.trim().clone()
+    while t.ends_with("/") { t = t[0..t.len() - 1].clone() }
+    if t.contains("://") { t } else { "http://$t" }
+}

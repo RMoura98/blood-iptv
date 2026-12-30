@@ -1,0 +1,132 @@
+![Blood IPTV: the stream dies, the picture doesn't](docs/assets/banner.png)
+
+<p align="center">
+  <b>IPTV that heals itself, in one 1.3 MB file.</b><br>
+  Switches to another copy when a stream dies. Pauses live TV on every channel. Written in <a href="https://blood-lang.org">Blood</a>. No Docker inside.
+</p>
+
+<p align="center">
+  <a href="https://github.com/RMoura98/blood-iptv/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/RMoura98/blood-iptv?style=flat&color=e0263c"></a>
+  <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-2b2b2b"></a>
+  <a href="#quickstart"><img alt="macOS, Linux and Windows" src="https://img.shields.io/badge/platform-macOS_·_Linux_·_Windows-2b2b2b"></a>
+  <a href="https://blood-lang.org"><img alt="Written in Blood" src="https://img.shields.io/badge/written_in-Blood-e0263c"></a>
+  <a href="https://github.com/sponsors/RMoura98"><img alt="Sponsor" src="https://img.shields.io/badge/sponsor-%E2%99%A5-ea4aaa"></a>
+</p>
+
+<p align="center">
+  <a href="#quickstart">Quickstart</a> ·
+  <a href="#what-its-for">What it's for</a> ·
+  <a href="#numbers">Numbers</a> ·
+  <a href="#use-it-with-your-player">Players</a> ·
+  <a href="#settings">Settings</a> ·
+  <a href="#good-to-know">Good to know</a>
+</p>
+
+## Quickstart
+
+**macOS (Apple silicon) and Linux**
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/RMoura98/blood-iptv/main/install.sh | sh
+```
+
+**Windows x64** (experimental): unzip `blood-iptv-windows-x64.zip` from the [latest release](https://github.com/RMoura98/blood-iptv/releases/latest).
+
+Create the settings, add your provider and choose a password for your players:
+
+```sh
+blood-iptv init        # writes blood-iptv.json
+blood-iptv
+```
+
+Then add an **Xtream** source to your player: `http://<this computer>:8080`, with the username and password from `blood-iptv.json`. That's it. No Docker, no database, nothing else to install.
+
+Btw, since you're here already, mind dropping a star? [![Star on GitHub](https://img.shields.io/github/stars/RMoura98/blood-iptv?style=social)](https://github.com/RMoura98/blood-iptv)
+
+## What it's for
+
+- **Streams that die mid-match.** `PT: RTP 1 FHD`, `RTP1 HD` and `RTP 1 (Backup)` become one channel with three copies. If one is cut, or freezes for 5 seconds, the next takes over and your player stays connected.
+- **Pausing live TV.** On any channel, in any player. Rewind up to an hour, or as long as you choose.
+- **Catch-up.** Channels with a provider archive keep it, including plain playlists with `catchup` tags.
+- **One-connection accounts.** Zapping closes the old channel first, so the provider doesn't lock you out.
+- **Several providers at once.** They merge into one clean list.
+
+## Numbers
+
+| | Blood IPTV |
+| --- | ---: |
+| Size on disk | 1.3 MB |
+| Load a list of 30,000 streams | 0.05 s |
+| Processor use, 4 channels at 9 Mbit/s | 1.2% of one core |
+| Memory, those 4 channels with 15,000 in the list | 103 MB |
+| Frozen stream replaced | about 8 s |
+
+<sub>Measured on a 2-core 2.3 GHz cloud Xeon with pretend providers on the same machine. It hasn't been compared with other tools yet. Video is passed along as it is, never decoded, so no graphics card is needed.</sub>
+
+## Use it with your player
+
+| Works with | Give it |
+| --- | --- |
+| **Xtream** apps | `http://<this computer>:8080`, and your username and password |
+| **M3U** players, Kodi | `http://<this computer>:8080/get.php?username=U&password=P` |
+| **mpv, VLC** | `http://<this computer>:8080/live/U/P/ID.m3u8` |
+| **mpv, 5 minutes back** | `http://<this computer>:8080/live/U/P/ID.ts?ago=300` |
+
+`.m3u8` links let the player pause and rewind through the buffer. `.ts` links can be paused; add `&output=ts` to the playlist address to get them. `/status?username=U&password=P` shows what is playing and the last problem.
+
+### How pausing works
+
+| | Provider has catch-up | Provider doesn't |
+| --- | --- | --- |
+| **How** | The provider replays its archive | Blood IPTV records while you watch |
+| **How far back** | Days | From when you opened the channel, up to `buffer_minutes` |
+
+## Settings
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `port` | 8080 | Where players connect |
+| `username`, `password` | | The login for your players, not your provider's |
+| `country` | none | Assumed for channels that don't name one, such as `PT`. Copies only merge within a country |
+| `buffer_dir` | `.` | Recordings go in a `blood-iptv-buffer` folder here, emptied at each start |
+| `buffer_minutes` | 60 | How far back you can go. An 8 Mbit/s channel needs about 3.6 GB an hour |
+| `max_buffer_gb` | 20 | Most disk space for all buffers |
+| `keep_minutes` | 10 | How long a channel keeps recording after you stop watching |
+| `refresh_hours` | 12 | How often the channel lists reload |
+
+A provider's `kind` is `xtream` or `m3u` (a web address or a file). `backup_urls` lists other addresses for the same Xtream account; they stand in when the main one is down.
+
+## Good to know
+
+It's early. Not there yet:
+
+- **Films and series.** Live TV only for now.
+- **Encrypted or fragmented-MP4 HLS** channels don't play.
+- **Switching needs a second copy.** With only one, there's nothing to switch to.
+- **The programme guide** comes from the first Xtream provider.
+- **`https://` addresses use `curl`**, because Blood's own TLS hasn't been audited.
+- **Keep it at home.** It hasn't had a security audit, so don't open its port to the internet.
+
+Blood IPTV includes no channels. Use it with services you're entitled to watch.
+
+## Build from source
+
+Needs [Blood](https://blood-lang.org) 0.0.28 and Clang 16 or newer.
+
+```sh
+blood test
+blood build -o blood-iptv
+python3 tests/e2e.py ./blood-iptv   # needs ffmpeg; cuts, freezes and pauses pretend streams
+```
+
+## Support
+
+If this saved your match, you can [sponsor the project](https://github.com/sponsors/RMoura98). Stars and bug reports help too.
+
+## Thanks
+
+Ideas came from studying [pvr.iptvsimple](https://github.com/kodi-pvr/pvr.iptvsimple), [inputstream.ffmpegdirect](https://github.com/xbmc/inputstream.ffmpegdirect) and [IPTVnator](https://github.com/4gray/iptvnator). No code was copied. The tone of this page owes a lot to [Blood Browser](https://github.com/context-dot-dev/blood-browser).
+
+## License
+
+[MIT](LICENSE)

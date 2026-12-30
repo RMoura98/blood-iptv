@@ -1,0 +1,258 @@
+/// The merged channel list: one entry per channel, each with every copy the providers offer.
+namespace blood_iptv
+
+pub struct Source {
+    pub provider: u64
+    /// The provider's own channel number, empty for playlists.
+    pub stream: str
+    pub url: str
+    pub rank: u64
+    /// Days of catch-up the provider keeps for this copy.
+    pub archive_days: u64
+    /// How a playlist channel replays the past; Xtream channels have a fixed way.
+    pub replay: str
+    pub via: Via
+    /// The server this copy comes from.
+    pub base: str
+    /// What the provider calls it.
+    pub name: str
+}
+
+pub struct Station {
+    pub id: u64
+    pub title: str
+    pub group: u64
+    pub logo: str
+    pub epg_id: str
+    pub sources: Vec<Source>
+}
+
+/// What a provider told us about itself.
+pub struct Account {
+    pub limit: u64
+    /// Its clock minus UTC. Catch-up times are written in the provider's own time zone.
+    pub offset_s: i64
+    pub loaded: bool
+}
+
+pub struct Catalog {
+    pub stations: Vec<Station>
+    pub groups: Vec<str>
+    pub accounts: Vec<Account>
+    pub by_id: Map<u64, u64>
+    by_key: Map<str, u64>
+    by_group: Map<str, u64>
+}
+
+pub fn Catalog.empty() -> Catalog {
+    Catalog { stations: [], groups: [], accounts: [], by_id: Map.new(), by_key: Map.new(), by_group: Map.new() }
+}
+
+pub struct Offer {
+    pub name: str
+    pub group: str
+    pub logo: str
+    pub epg_id: str
+    pub source: Source
+}
+
+pub fn Catalog.add(mut c: Catalog, move o: Offer, home: str) {
+    let l = label(o.name, o.group, home)
+    let src = o.source.clone()
+    src.rank = l.rank
+    if c.by_key.get_cloned(l.key) is .Some(i) {
+        if c.stations[i].logo.len() == 0 { c.stations[i].logo = o.logo.clone() }
+        if c.stations[i].epg_id.len() == 0 { c.stations[i].epg_id = o.epg_id.clone() }
+        c.stations[i].sources.push(move src)
+        return
+    }
+    let group: u64 = if c.by_group.get_cloned(o.group) is .Some(g) { g } else {
+        let g = c.groups.len()
+        c.groups.push(o.group.clone())
+        c.by_group.insert(o.group.clone(), g)
+        g
+    }
+    let id = stable_id(l.key)
+    while c.by_id.contains(id) { id = id % 0x7fff_ffff + 1 }
+    let at = c.stations.len()
+    c.by_id.insert(id, at)
+    c.by_key.insert(l.key.clone(), at)
+    c.stations.push(Station { id, title: l.title.clone(), group, logo: o.logo.clone(), epg_id: o.epg_id.clone(), sources: [move src] })
+}
+
+/// Puts the best copy of every channel first. Equal copies keep the provider's order.
+pub fn Catalog.settle(mut c: Catalog) {
+    for i in 0..c.stations.len() {
+        c.stations[i].sources.sort_by { a, b => b.rank.cmp(a.rank) }
+    }
+}
+
+pub fn Station.archive(s: Station) -> Option<Source> {
+    for x in s.sources { if x.archive_days > 0 { return .Some(x.clone()) } }
+    .None
+}
+
+/// Providers write the same field as text, a number or null.
+pub fn loose_text(v: std.json.Value, key: str) -> str {
+    let .Some(f) = v.get_view(key) else { return "" }
+    if f.is_str() { return f.as_str() ?? "" }
+    if f.as_i64() is .Some(n) { return "$n" }
+    ""
+}
+
+pub fn loose_number(v: std.json.Value, key: str) -> i64 {
+    std.num.parse_i64(loose_text(v, key).trim()) ?? 0
+}
+
+pub fn api_url(p: Provider, base: str, action: str) -> str {
+    let out = "$base/player_api.php?username="
+    std.url.encode_component(mut out, p.username)
+    out.push("&password=")
+    std.url.encode_component(mut out, p.password)
+    if action.len() > 0 { out.push("&action=$action") }
+    out
+}
+
+pub fn login_path(p: Provider) -> str {
+    let out = ""
+    std.url.encode_component(mut out, p.username)
+    out.push("/")
+    std.url.encode_component(mut out, p.password)
+    out
+}
+
+/// The nearest quarter hour, in seconds.
+pub fn quarter_hours(s: i64) -> i64 { if s >= 0 { (s + 450) / 900 * 900 } else { 0 - (450 - s) / 900 * 900 } }
+
+/// `2026-12-30 16:20:05` as seconds, ignoring the zone.
+pub fn clock_text_seconds(s: str) -> Option<i64> {
+    if s.len() < 19 { return .None }
+    let t = std.time.parse_rfc3339("${s[0..10]}T${s[11..19]}Z") catch { _ => return .None }
+    .Some(t.ns / 1_000_000_000)
+}
+
+/// Shifts a catch-up start such as `2026-12-30:16-20` by `by_s` seconds.
+pub fn shift_start(start: str, by_s: i64) -> Option<str> {
+    if start.len() != 16 { return .None }
+    let secs = clock_text_seconds("${start[0..10]} ${start[11..13]}:${start[14..16]}:00") ?? return .None
+    let text = std.time.format_rfc3339(std.time.Timestamp { ns: (secs + by_s) * 1_000_000_000 })
+    .Some("${text[0..10]}:${text[11..13]}-${text[14..16]}")
+}
+
+priv fn load_xtream(mut c: Catalog, at: u64, p: Provider, home: str) -> Account needs { Outside } fails { PullError } {
+    let servers: Vec<str> = [tidy_url(p.url)]
+    for b in p.backup_urls { if b.trim().len() > 0 { servers.push(tidy_url(b)) } }
+    let picked: Option<(str, std.json.Value)> = .None
+    let trouble = ""
+    for b in servers {
+        if picked is .Some(_) { continue }
+        match (try read_json(api_url(p, b, ""))) {
+            .Ok(v) => { picked = .Some((b.clone(), v.clone())) }
+            .Err(e) => { trouble = e.reason.clone() }
+        }
+    }
+    let .Some(found) = picked else { fail PullError { reason: trouble } }
+    let root = found.0.clone()
+    let hello = found.1.clone()
+    let limit = p.max_connections
+    let offset: i64 = 0
+    if hello.get_view("user_info") is .Some(user) {
+        if loose_number(user, "auth") != 1 { fail PullError { reason: "the provider refused the login" } }
+        let state = loose_text(user, "status")
+        if state.len() > 0 && state != "Active" { fail PullError { reason: "the provider says this account is ${std.text.ascii_lower_str(state)}" } }
+        let most = loose_number(user, "max_connections")
+        if most > 0 { limit = most.to_u64() }
+    } else { fail PullError { reason: "this doesn't look like an xtream server" } }
+    if hello.get_view("server_info") is .Some(server) {
+        let stamp = loose_number(server, "timestamp_now")
+        if clock_text_seconds(loose_text(server, "time_now")) is .Some(local) {
+            // Rounded to the quarter hour: zones are never finer, and the two readings can differ.
+            if stamp > 0 { offset = quarter_hours(local - stamp) }
+        }
+    }
+    let groups: Map<str, str> = Map.new()
+    let cats = read_json(api_url(p, root, "get_live_categories"))?
+    for i in 0..cats.len() {
+        if cats.at_view(i) is .Some(v) { groups.insert(loose_text(v, "category_id"), loose_text(v, "category_name")) }
+    }
+    let list = read_json(api_url(p, root, "get_live_streams"))?
+    // An account that ran out often answers with an empty list rather than an error.
+    if list.len() == 0 { fail PullError { reason: "it sent an empty channel list" } }
+    for i in 0..list.len() {
+        let .Some(v) = list.at_view(i) else { continue }
+        let stream = loose_text(v, "stream_id")
+        let name = loose_text(v, "name")
+        if stream.len() == 0 || name.len() == 0 { continue }
+        let days: i64 = if loose_number(v, "tv_archive") > 0 { std.num.max(loose_number(v, "tv_archive_duration"), 1) } else { 0 }
+        // The working server first, then the same channel through each backup address.
+        for k in 0..servers.len() + 1 {
+            let base = if k == 0 { root.clone() } else { servers[k - 1].clone() }
+            if k > 0 && base == root { continue }
+            c.add(Offer {
+                name: name.clone(),
+                group: groups.get_cloned(loose_text(v, "category_id")) ?? "Other",
+                logo: loose_text(v, "stream_icon"),
+                epg_id: loose_text(v, "epg_channel_id"),
+                source: Source {
+                    provider: at, stream: stream.clone(), url: "$base/live/${login_path(p)}/$stream.ts", rank: 0,
+                    archive_days: days.to_u64(), replay: "", via: Via {}, base: base.clone(), name: name.clone(),
+                },
+            }, home)
+        }
+    }
+    Account { limit, offset_s: offset, loaded: true }
+}
+
+pub fn read_json(url: str) -> std.json.Value needs { Outside } fails { PullError } {
+    let text = pull_text(url, Via {}, 128 * 1024 * 1024)?
+    std.json.Value.parse(text) catch { _ => fail PullError { reason: "the reply was not JSON" } }
+}
+
+priv fn load_m3u(mut c: Catalog, at: u64, p: Provider, home: str) -> Account needs { Outside } fails { PullError } {
+    let text = if p.url.starts_with("http") { pull_text(p.url, Via {}, 128 * 1024 * 1024)? } else {
+        std.sys.Fs.read_text(p.url) catch { _ => fail PullError { reason: "could not read that playlist file" } }
+    }
+    let entries = parse_m3u(text)
+    if entries.len() == 0 { fail PullError { reason: "there are no channels in that playlist" } }
+    for e in entries {
+        if e.name.len() == 0 || !e.url.starts_with("http") { continue }
+        c.add(Offer {
+            name: e.name.clone(),
+            group: if e.group.len() > 0 { e.group.clone() } else { "Other" },
+            logo: e.logo.clone(),
+            epg_id: e.epg_id.clone(),
+            source: Source {
+                provider: at, stream: "", url: e.url.clone(), rank: 0, archive_days: e.replay_days,
+                replay: e.replay.clone(), via: e.via.clone(), base: "", name: e.name.clone(),
+            },
+        }, home)
+    }
+    Account { limit: p.max_connections, offset_s: 0, loaded: true }
+}
+
+/// Whether `new` may replace `old`: a provider that worked before must have worked again.
+pub fn Catalog.replaces(new: Catalog, old: Catalog) -> bool {
+    for i in 0..old.accounts.len() { if old.accounts[i].loaded && !new.accounts[i].loaded { return false } }
+    true
+}
+
+/// Loads every provider. One that fails is reported and left out. `None` when all of them failed.
+pub fn load_catalog(cfg: Config) -> Option<Catalog> needs { Outside } {
+    let c = Catalog.empty()
+    let good: u64 = 0
+    for i in 0..cfg.providers.len() {
+        let p = cfg.providers[i].clone()
+        let name = if p.name.len() > 0 { p.name.clone() } else { safe_name(p.url) }
+        let got = try { if p.kind == "m3u" { load_m3u(mut c, i, p, cfg.country)? } else { load_xtream(mut c, i, p, cfg.country)? } }
+        match got {
+            .Ok(a) => { good += 1; c.accounts.push(a.clone()) }
+            .Err(e) => {
+                std.sys.Stdio.eprintln("$name: ${e.reason}")
+                c.accounts.push(Account { limit: p.max_connections, offset_s: 0, loaded: false })
+            }
+        }
+    }
+    if good == 0 { return .None }
+    c.settle()
+    .Some(move c)
+}

@@ -1,0 +1,160 @@
+/// Fetches from providers. `http://` is spoken natively. `https://` goes through the system's
+/// `curl`, because Blood's own TLS has not been audited yet.
+namespace blood_iptv
+
+/// Why a download stopped.
+@derive(Eq, Show)
+pub enum Ending {
+    /// The server finished.
+    Done
+    /// The caller asked to stop.
+    Stopped
+    Failed(str)
+}
+
+/// Some IPTV servers turn away clients they don't recognise.
+pub const AGENT: str = "VLC/3.0.20 LibVLC/3.0.20"
+/// Headers a playlist asks for on one of its channels.
+@derive(Eq)
+pub struct Via {
+    pub agent: str = ""
+    pub referer: str = ""
+}
+
+priv fn Via.agent_or_default(v: Via) -> str { if v.agent.len() > 0 { v.agent.clone() } else { AGENT.clone() } }
+
+priv const MAX_REDIRECTS: u64 = 5
+priv const IDLE_MS: u64 = 5_000
+
+/// `http://user:pass@host/path` becomes `host`, so logs and the status page never show a login.
+pub fn safe_name(url: str) -> str {
+    let from: u64 = (url.find("://") ?? 0) + (if url.contains("://") { 3 } else { 0 })
+    let to = url.find_from("/", from) ?? url.len()
+    let host = url[from..to].clone()
+    let at = host.find("@") catch { _ => return host.clone() }
+    host[at + 1..host.len()].clone()
+}
+
+/// Resolves a `Location` or playlist entry against the address it came from.
+pub fn resolve_url(base: str, target: str) -> str {
+    if target.contains("://") { return target.clone() }
+    let scheme_end = (base.find("://") catch { _ => return target.clone() }) + 3
+    if target.starts_with("//") { return "${base[0..scheme_end - 2]}$target" }
+    let root = base.find_from("/", scheme_end) ?? base.len()
+    if target.starts_with("/") { return "${base[0..root]}$target" }
+    let clean = base.find_from("?", root) ?? base.len()
+    let cut = root
+    for i in root..clean { if base.byte(i) == '/' { cut = i } }
+    "${base[0..cut]}/$target"
+}
+
+priv fn pull_http(first: str, via: Via, on_bytes: [u8] -> bool) -> Ending
+    needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Process }
+{
+    let url = first.clone()
+    for _hop in 0..MAX_REDIRECTS + 1 {
+        if url.starts_with("https://") { return pull_curl(url, via, on_bytes) }
+        let next = ""
+        let ending = try {
+            let req = http.ClientRequest.get(url)
+                .with_header("User-Agent", via.agent_or_default())?
+                .with_timeout(http.ClientTimeout { connect_ms: 5_000, headers_ms: 8_000, total_ms: 0, idle_ms: IDLE_MS })
+            if via.referer.len() > 0 { req = req.with_header("Referer", via.referer)? }
+            let s = http.HttpStream.open(req, http.StreamConfig { allow_http: true, allow_private_ips: true, read_chunk_bytes: 65_536 })?
+            defer http.HttpStream.close(move s)
+            if s.is_redirect() {
+                next = resolve_url(url, s.header("location") ?? "")
+                Ending.Done
+            } else if !s.is_ok() {
+                Ending.Failed("the server answered ${s.status()}")
+            } else {
+                let ended = Ending.Done
+                while s.next_chunk()? is .Some(chunk) {
+                    if !on_bytes(chunk) { ended = .Stopped; break }
+                }
+                ended
+            }
+        } catch {
+            http.ClientError.Request { kind, .. } => Ending.Failed(plain_reason(kind))
+            _ => Ending.Failed("the reply made no sense")
+        }
+        if next.len() == 0 { return ending }
+        url = next
+    }
+    .Failed("too many redirects")
+}
+
+/// A reason without the address, which can hold a password.
+priv fn plain_reason(e: http.RequestError) -> str {
+    match e {
+        .Timeout { phase } => if phase is .Idle { "no data for ${IDLE_MS / 1000} seconds" } else { "the server took too long to answer" }
+        .Connect { .. } => "could not connect"
+        .Dns { .. } => "the server's name was not found"
+        .BodyRead { .. } | .Transport { .. } => "the connection dropped"
+        .InvalidUrl { .. } => "the address is not valid"
+        _ => "the request failed"
+    }
+}
+
+priv fn pull_curl(url: str, via: Via, on_bytes: [u8] -> bool) -> Ending needs { std.sys.Process } {
+    let words: Vec<str> = [
+        "curl", "--silent", "--location", "--fail", "--globoff", "--max-redirs", "5",
+        "--proto", "=http,https", "--proto-redir", "=http,https",
+        "--connect-timeout", "5", "--speed-limit", "1", "--speed-time", "5",
+        "--no-buffer", "--user-agent", via.agent_or_default(),
+    ]
+    if via.referer.len() > 0 { words.push("--referer"); words.push(via.referer.clone()) }
+    words.push("--")
+    words.push(url.clone())
+    let argv: Vec<std.bytes.Bytes> = []
+    for w in words { argv.push(std.bytes.Bytes.from_vec(std.bytes.of_str(w))) }
+    let cmd = std.sys.RawCommand { argv, cwd: "", raw_win_args: .None }
+    try {
+        let child = std.sys.spawn_stdout_raw(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Null, own_group: false, reset_sigpipe: true })?
+        let buf = std.bytes.Bytes.new()
+        let stopped = false
+        loop {
+            buf.clear()
+            let n = try child.read_some(mut buf)
+            if !(n is .Ok(_)) || buf.len() == 0 { break }
+            if !on_bytes(buf.view_of()) { stopped = true; break }
+        }
+        if stopped {
+            std.sys.ReadPipeChild.abort(move child)
+            return .Stopped
+        }
+        let exit = std.sys.ReadPipeChild.close(move child)?
+        if exit is .Code(0) { Ending.Done } else { Ending.Failed("the secure connection ended") }
+    } catch {
+        std.sys.IoError { .. } => Ending.Failed("could not run curl, which https needs")
+    }
+}
+
+/// Downloads `url`, handing over each chunk until it ends or `on_bytes` answers `false`.
+pub fn pull(url: str, via: Via, on_bytes: [u8] -> bool) -> Ending
+    needs { Outside }
+{
+    if url.starts_with("http://") { provide { http.TlsNone, http.DnsLookup } { pull_http(url, via, on_bytes) } }
+    else if url.starts_with("https://") { pull_curl(url, via, on_bytes) }
+    else { .Failed("only http and https addresses work") }
+}
+
+/// Downloads a whole text reply of at most `limit` bytes.
+pub fn pull_text(url: str, via: Via, limit: u64) -> str
+    needs { Outside }
+    fails { PullError }
+{
+    let all = std.bytes.Bytes.new()
+    let ending = pull(url, via) { part =>
+        all.push_bytes(part)
+        all.len() <= limit
+    }
+    match ending {
+        .Done => std.text.from_utf8_lossy(all.view_of())
+        .Stopped => fail PullError { reason: "the reply was too large" }
+        .Failed(reason) => fail PullError { reason: reason.clone() }
+    }
+}
+
+@derive(Show)
+pub struct PullError { pub reason: str }

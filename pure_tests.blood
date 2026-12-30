@@ -1,0 +1,145 @@
+namespace blood_iptv
+
+test "copies of a channel share a key" {
+    let a = label("PT: RTP 1 FHD", "", "PT")
+    let b = label("RTP1 HD", "Generalistas", "pt")
+    let c = label("|PT| RTP 1 (Backup)", "", "UK")
+    assert a.key == b.key && b.key == c.key
+    assert a.rank > b.rank && b.rank > c.rank
+    assert a.title == "RTP 1"
+}
+
+test "different channels stay apart" {
+    assert label("PT: Eurosport 1", "", "PT").key != label("UK: Eurosport 1", "", "PT").key
+    assert label("ITV", "UK | General", "PT").key != label("ITV", "", "PT").key
+    assert label("SIC", "", "PT").key != label("SIC +1", "", "PT").key
+    assert label("SPORT TV 1", "", "PT").key != label("SPORT TV 2", "", "PT").key
+}
+
+test "a name that is only a quality word survives" {
+    let l = label("HD", "", "PT")
+    assert l.title == "HD" && l.key == "PT/HD"
+}
+
+test "non-English names survive" {
+    assert label("PT: Açores TV HD", "", "PT").title == "Açores TV"
+}
+
+test "m3u attributes and commas" {
+    let text = "#EXTM3U\r\n#EXTINF:-1 tvg-id=\"rtp1.pt\" tvg-logo=\"http://x/l.png\" group-title=\"News, PT\",RTP 1, HD\r\nhttp://h/1.ts\r\n#EXTINF:0,Bare\nhttp://h/2.ts\n"
+    let es = parse_m3u(text)
+    assert es.len() == 2
+    assert es[0].name == "RTP 1, HD" && es[0].group == "News, PT" && es[0].epg_id == "rtp1.pt" && es[0].url == "http://h/1.ts"
+    assert es[1].name == "Bare" && es[1].group == ""
+}
+
+test "rubbish is skipped, not cut" {
+    let c = Cutter.new(4000)
+    let junk: Vec<u8> = Vec.filled(5000, 60)
+    assert c.feed(junk).len() == 0
+    assert c.packets == 0 && c.skipped > 4000
+    assert c.finish() is .None
+}
+
+test "ids are stable and never zero" {
+    assert stable_id("PT/RTP1") == stable_id("PT/RTP1")
+    assert stable_id("PT/RTP1") != stable_id("PT/RTP2")
+    assert stable_id("") > 0
+}
+
+test "addresses resolve against their base" {
+    assert resolve_url("http://h:80/a/b.m3u8?x=/1", "c.ts") == "http://h:80/a/c.ts"
+    assert resolve_url("http://h/a/b", "/c") == "http://h/c"
+    assert resolve_url("http://h", "c") == "http://h/c"
+    assert resolve_url("https://h/a", "//k/c") == "https://k/c"
+    assert resolve_url("http://h/a", "https://k/c") == "https://k/c"
+}
+
+test "logins are kept out of names" {
+    assert safe_name("http://bob:secret@tv.example:8080/live/x") == "tv.example:8080"
+    assert safe_name("http://tv.example/get.php?password=x") == "tv.example"
+}
+
+test "catch-up times move between zones" {
+    assert (shift_start("2026-12-30:23-30", 3600) ?? "") == "2026-12-31:00-30"
+    assert (shift_start("2026-12-30:23-30", 0) ?? "") == "2026-12-30:23-30"
+    assert shift_start("rubbish", 0) is .None
+    assert shift_start("2026-13-90:23-30", 0) is .None
+}
+
+test "timestamps move and keep their markers" {
+    // PTS 0 in its usual coding: '0010' 000 1, 0, 1, 0, 1.
+    let p: Vec<u8> = [0x21, 0, 1, 0, 1]
+    move_stamp(mut p.items.slice_mut(0, 5), 0, 8_589_934_591)
+    assert p == [0x2f, 0xff, 0xff, 0xff, 0xff]
+    // One more tick wraps to zero.
+    move_stamp(mut p.items.slice_mut(0, 5), 0, 1)
+    assert p == [0x21, 0, 1, 0, 1]
+}
+
+test "a variant playlist picks the best quality" {
+    let l = parse_hls("#EXTM3U\n#EXT-X-STREAM-INF:AVERAGE-BANDWIDTH=9,BANDWIDTH=100\nlow.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=900\nhigh.m3u8\n")
+    assert l.variant == "high.m3u8" && l.parts.len() == 0
+}
+
+test "a live playlist lists its parts" {
+    let l = parse_hls("#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:70\n#EXTINF:4,\na.ts\n#EXTINF:4,\nb.ts\n")
+    assert l.first == 70 && l.target_s == 4 && l.parts.len() == 2 && !l.ended
+    assert parse_hls("#EXT-X-KEY:METHOD=AES-128,URI=x\na.ts").unsupported.len() > 0
+}
+
+test "rewinding finds the right piece" {
+    let segs: Vec<Segment> = []
+    for i in 0..10u64 { segs.push(Segment { seq: i + 5, at_ms: 0, duration_ms: 4000, bytes: 1, jump: false }) }
+    assert seek_back(segs, 0) == 14
+    assert seek_back(segs, 10) == 12
+    assert seek_back(segs, 9999) == 5
+    assert seek_back([], 10) == 0
+}
+
+test "requests are read carefully" {
+    let a = parse_ask("GET /live/u/p/1.ts?ago=30 HTTP/1.1\r\nhost: 192.168.1.5:8080\r\n\r\n")
+    if a is .Some(x) { assert x.path == "/live/u/p/1.ts" && x.query == "ago=30" && x.host == "192.168.1.5:8080" } else { assert false }
+    assert parse_ask("GET / HTTP/1.1\r\nHost: a\"b\r\n\r\n") is .None
+    assert parse_ask("rubbish") is .None
+}
+
+test "a busy provider gives way to the device that zapped" {
+    let c = Catalog.empty()
+    c.accounts.push(Account { limit: 1, offset_s: 0, loaded: true })
+    let s = State.new(move c, 1)
+    let _ = s.join(7, 42, 1_000)
+    assert s.claim(0, 42, 7, 1_000) == .Granted
+    s.lives[0].provider = .Some(0)
+    let _ = s.join(8, 42, 2_000)
+    // Someone else may not take it while it is being watched; the same device may.
+    assert s.claim(0, 99, 8, 2_000) == .Refused
+    assert s.claim(0, 42, 8, 2_000) == .Wait
+    assert s.lives[0].stop
+    s.release(0, 2_000)
+    assert s.claim(0, 42, 8, 2_000) == .Granted
+}
+
+test "playlist channels can replay the past" {
+    let u = "http://h:80/live/bob/pw/5.ts"
+    assert fill_replay(replay_template("xc", "", u), 1_798_646_400, 60, 1_798_650_000) == "http://h:80/timeshift/bob/pw/60/2026-12-30:16-00/5.ts"
+    assert fill_replay(replay_template("shift", "", "http://h/c?t=1"), 100, 1, 200) == "http://h/c?t=1&utc=100&lutc=200"
+    assert fill_replay(replay_template("append", "?from=$${start}&len={duration}", "http://h/c"), 100, 2, 200) == "http://h/c?from=100&len=120"
+    assert replay_template("fs", "", "http://h/9/mpegts?token=x") == "http://h/9/timeshift_abs-{utc}.ts?token=x"
+    assert replay_template("xc", "", "http://h/9") == "" && replay_template("", "", u) == ""
+}
+
+test "playlist headers belong to one channel only" {
+    let es = parse_m3u("#EXTM3U\n#EXTINF:-1 catchup=\"shift\" catchup-days=\"3\",A\n#EXTVLCOPT:http-user-agent=Foo/1\nhttp://h/a\n#EXTINF:-1,B\nhttp://h/b\n")
+    assert es[0].via.agent == "Foo/1" && es[0].replay_days == 3
+    assert es[1].via.agent == "" && es[1].replay_days == 0
+}
+
+test "addresses are tidied" {
+    assert tidy_url(" tv.example:8080/ ") == "http://tv.example:8080"
+    assert tidy_url("https://tv.example//") == "https://tv.example"
+}
+
+test "a bare number is part of the name" {
+    assert label("Channel 720", "", "").key != label("Channel 1080", "", "").key
+}

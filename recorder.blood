@@ -1,0 +1,263 @@
+/// Records one channel to disk for as long as someone wants it, moving to another copy whenever
+/// the current one fails.
+namespace blood_iptv
+
+/// How long a copy that failed is left alone.
+priv const REST_NS: u64 = 30_000_000_000
+pub const SECOND_NS: u64 = 1_000_000_000
+
+pub fn buffer_path(cfg: Config) -> str { std.path.join(cfg.buffer_dir, "blood-iptv-buffer") }
+
+priv struct Tape {
+    cutter: Cutter
+    seq: u64
+    jump: bool
+    /// Pieces saved from the current copy.
+    saved: u64
+    disk_failed: bool
+}
+
+/// Saves finished pieces. `false` once the recording should end.
+priv fn keep(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, mut t: Tape, pieces: Vec<Piece>) -> bool needs { Outside } {
+    for p in pieces {
+        let name = piece_name(id, run, t.seq)
+        let dir = buffer_path(cfg)
+        let size = p.bytes.len()
+        if !((try std.sys.Fs.write(std.path.join(dir, name), p.bytes)) is .Ok(_)) {
+            t.disk_failed = true
+            return false
+        }
+        let now_ms = std.sys.Clock.wall().ns / 1_000_000
+        let seg = Segment { seq: t.seq, at_ms: now_ms - p.duration_ms.to_i64(), duration_ms: p.duration_ms, bytes: size, jump: t.jump }
+        let gone = Shared.with_mutex(hub, { mut s =>
+            let i = s.running(id, run) ?? return []
+            s.append(i, seg.clone(), cfg.buffer_minutes * 60_000, cfg.max_buffer_gb * 1_000_000_000)
+        })
+        for g in gone { std.sys.Fs.remove(std.path.join(dir, g)) ?? () }
+        t.seq += 1
+        t.saved += 1
+        t.jump = false
+    }
+    true
+}
+
+/// Whether anyone still wants this channel.
+priv fn wanted(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64) -> bool needs { Outside } {
+    let now = std.sys.Clock.now()
+    Shared.with_mutex(hub, { mut s =>
+        let i = s.running(id, run) ?? return false
+        if s.lives[i].clients > 0 { s.lives[i].seen_ns = now }
+        !s.lives[i].stop && now - std.num.min(s.lives[i].seen_ns, now) < cfg.keep_minutes * 60 * SECOND_NS
+    })
+}
+
+priv fn note(hub: Shared<Mutex<State>>, id: u64, run: u64, text: str) {
+    Shared.with_mutex(hub, { mut s =>
+        if s.running(id, run) is .Some(i) { s.lives[i].trouble = text.clone() }
+    })
+}
+
+/// Waits for a provider connection.
+priv fn claim(cfg: Config, hub: Shared<Mutex<State>>, provider: u64, peer: u32, id: u64) -> bool needs { Outside } {
+    for _i in 0..80u64 {
+        let now = std.sys.Clock.now()
+        match Shared.with_mutex(hub, { mut s => s.claim(provider, peer, id, now) }) {
+            .Granted => return true
+            .Refused => return false
+            .Wait => std.sys.Clock.sleep(std.time.millis(100))
+        }
+    }
+    false
+}
+
+pub fn record(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64) needs { Outside } {
+    let found = Shared.with_mutex(hub, { mut s =>
+        let none: Option<(str, Vec<Source>, u32)> = .None
+        let at = s.catalog.by_id.get_cloned(id) ?? return none
+        let i = s.running(id, run) ?? return none
+        .Some((s.catalog.stations[at].title.clone(), s.catalog.stations[at].sources.clone(), s.lives[i].peer))
+    })
+    if found is .Some(f) { record_from(cfg, hub, id, run, f.0, f.1, f.2) }
+    let names = Shared.with_mutex(hub, { mut s =>
+        let names: Vec<str> = []
+        if s.running(id, run) is .Some(i) {
+            for x in s.lives[i].segments { names.push(piece_name(id, run, x.seq)) }
+            s.bytes -= s.lives[i].bytes
+            let _ = try s.lives.remove(i)
+        }
+        names
+    })
+    for n in names { std.sys.Fs.remove(std.path.join(buffer_path(cfg), n)) ?? () }
+}
+
+priv fn record_from(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, title: str, sources: Vec<Source>, peer: u32) needs { Outside } {
+    let t = Tape { cutter: Cutter.new(4000), seq: 0, jump: false, saved: 0, disk_failed: false }
+    let rests: Vec<u64> = Vec.filled(sources.len(), 0)
+    let began = std.sys.Clock.now()
+    let at: u64 = 0
+    let last: Option<u64> = .None
+    while wanted(cfg, hub, id, run) {
+        // Best copy first, skipping any that failed a moment ago.
+        let now = std.sys.Clock.now()
+        let pick: Option<u64> = .None
+        for k in 0..sources.len() { if pick is .None && rests[k] <= now { pick = .Some(k) } }
+        // With every copy resting, go back to the one that failed longest ago, but not in a rush.
+        if pick is .None {
+            let first: u64 = 0
+            for k in 0..sources.len() { if rests[k] < rests[first] { first = k } }
+            if now + REST_NS > rests[first] + 3 * SECOND_NS { pick = .Some(first) }
+        }
+        let .Some(k) = pick else {
+            if t.seq == 0 && now - began > 20 * SECOND_NS { return }
+            std.sys.Clock.sleep(std.time.millis(250))
+            continue
+        }
+        at = k
+        let src = sources[at].clone()
+        if !claim(cfg, hub, src.provider, peer, id) {
+            note(hub, id, run, "all of the provider's connections are in use")
+            rests[at] = std.sys.Clock.now() + 5 * SECOND_NS
+            continue
+        }
+        let moved = if last is .Some(before) { before != at } else { false }
+        Shared.with_mutex(hub, { mut s =>
+            if s.running(id, run) is .Some(i) {
+                s.lives[i].provider = .Some(src.provider)
+                s.lives[i].source = src.name.clone()
+                if moved { s.lives[i].switches += 1 }
+            }
+        })
+        std.sys.Stdio.eprintln("$title: playing ${src.name}")
+        last = .Some(at)
+        t.cutter = t.cutter.next_source()
+        t.saved = 0
+        t.jump = t.seq > 0
+        let opened = std.sys.Clock.now()
+        // Providers can take a few seconds to notice that an old connection closed, and refuse a
+        // new one until then. A refusal right after a zap is worth another try.
+        let ending = play(cfg, hub, id, run, mut t, src.url, src.via)
+        for _i in 0..3u64 {
+            let hurried = Shared.with_mutex(hub, { mut s => std.sys.Clock.now() - s.freed[src.provider] < 8 * SECOND_NS && s.freed[src.provider] > 0 })
+            if t.saved > 0 || !(ending is .Failed(_)) || !hurried || !wanted(cfg, hub, id, run) { break }
+            std.sys.Clock.sleep(std.time.millis(1000))
+            ending = play(cfg, hub, id, run, mut t, src.url, src.via)
+        }
+        Shared.with_mutex(hub, { mut s =>
+            s.release(src.provider, std.sys.Clock.now())
+            if s.running(id, run) is .Some(i) { s.lives[i].provider = .None }
+        })
+        if t.disk_failed {
+            std.sys.Stdio.eprintln("$title: could not write to the buffer folder, stopping")
+            return
+        }
+        if t.cutter.finish() is .Some(rest) { let _ = keep(cfg, hub, id, run, mut t, [rest.clone()]) }
+        if ending is .Stopped { return }
+        let why = match ending { .Failed(r) => r.clone(), _ => "the stream ended" }
+        if t.saved == 0 && t.cutter.packets == 0 && ending is .Done { why = "it sent something that isn't video" }
+        note(hub, id, run, "${src.name}: $why")
+        std.sys.Stdio.eprintln("$title: ${src.name} failed ($why)")
+        // A stream that ran well and then ended is usually just being recycled: try it again once.
+        let ran = std.sys.Clock.now() - opened
+        let recycled = ending is .Done && ran > 60 * SECOND_NS && t.saved > 0
+        rests[at] = if recycled { 0 } else { std.sys.Clock.now() + REST_NS }
+    }
+}
+
+/// Plays one copy until it ends.
+priv fn play(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, mut t: Tape, url: str, via: Via) -> Ending needs { Outside } {
+    let head = std.bytes.Bytes.new()
+    let is_playlist = false
+    let ending = pull(url, via) { bytes =>
+        if t.cutter.packets == 0 && head.len() < 16 {
+            head.push_bytes(bytes)
+            if head.len() >= 7 && std.text.from_utf8_lossy(head.view_of()[0..7]) == "#EXTM3U" { is_playlist = true }
+        }
+        if is_playlist { false }
+        else if t.cutter.packets == 0 && t.cutter.skipped > 400_000 { false }
+        else {
+            let done = t.cutter.feed(bytes)
+            wanted(cfg, hub, id, run) && keep(cfg, hub, id, run, mut t, done)
+        }
+    }
+    if is_playlist {
+        t.cutter = t.cutter.next_source()
+        return play_hls(cfg, hub, id, run, mut t, url, via)
+    }
+    if t.cutter.packets == 0 && ending is .Stopped && wanted(cfg, hub, id, run) { return .Done }
+    ending
+}
+
+pub struct HlsList {
+    pub variant: str
+    pub target_s: u64
+    pub first: u64
+    pub parts: Vec<str>
+    pub ended: bool
+    pub unsupported: str
+}
+
+pub fn parse_hls(text: str) -> HlsList {
+    let out = HlsList { variant: "", target_s: 6, first: 0, parts: [], ended: false, unsupported: "" }
+    let best: u64 = 0
+    let bandwidth: Option<u64> = .None
+    for raw in text.lines() {
+        let line = raw.trim().clone()
+        if line.starts_with("#EXT-X-STREAM-INF:") {
+            let n: u64 = 0
+            // Skips AVERAGE-BANDWIDTH, which ends in the same word.
+            if (try line.find(":BANDWIDTH=")) is .Ok(i) { n = leading_number(line[i + 11..line.len()]) }
+            else if (try line.find(",BANDWIDTH=")) is .Ok(i) { n = leading_number(line[i + 11..line.len()]) }
+            bandwidth = .Some(n)
+        } else if line.starts_with("#EXT-X-TARGETDURATION:") { out.target_s = std.num.clamp(leading_number(line[22..line.len()]), 1, 30) }
+        else if line.starts_with("#EXT-X-MEDIA-SEQUENCE:") { out.first = leading_number(line[22..line.len()]) }
+        else if line.starts_with("#EXT-X-ENDLIST") { out.ended = true }
+        else if line.starts_with("#EXT-X-KEY:") && !line.contains("METHOD=NONE") { out.unsupported = "this channel is encrypted" }
+        else if line.starts_with("#EXT-X-MAP:") { out.unsupported = "this channel uses fragmented MP4, which isn't supported yet" }
+        else if line.len() > 0 && !line.starts_with("#") {
+            if bandwidth is .Some(n) {
+                if out.variant.len() == 0 || n > best { out.variant = line.clone(); best = n }
+                bandwidth = .None
+            } else { out.parts.push(line.clone()) }
+        }
+    }
+    out
+}
+
+priv fn leading_number(s: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..std.num.min(s.len(), 18) {
+        let b = s.byte(i)
+        if b < '0' || b > '9' { return n }
+        n = n * 10 + (b - '0').to_u64()
+    }
+    n
+}
+
+priv fn play_hls(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, mut t: Tape, start: str, via: Via) -> Ending needs { Outside } {
+    let url = start.clone()
+    let next: Option<u64> = .None
+    let fresh = std.sys.Clock.now()
+    while wanted(cfg, hub, id, run) {
+        let text = pull_text(url, via, 4 * 1024 * 1024) catch { PullError { reason } => return .Failed(reason.clone()) }
+        let list = parse_hls(text)
+        if list.unsupported.len() > 0 { return .Failed(list.unsupported.clone()) }
+        if list.variant.len() > 0 { url = resolve_url(url, list.variant); continue }
+        let end = list.first + list.parts.len()
+        let from = next ?? (end - std.num.min(3, list.parts.len()))
+        // The server restarted its numbering, or we fell behind what it still keeps.
+        if from > end + 5 || from < list.first { from = end - std.num.min(3, list.parts.len()) }
+        for n in from..std.num.max(end, from) {
+            let ending = pull(resolve_url(url, list.parts[n - list.first]), via) { bytes =>
+                let done = t.cutter.feed(bytes)
+                wanted(cfg, hub, id, run) && keep(cfg, hub, id, run, mut t, done)
+            }
+            if !(ending is .Done) { return ending }
+            fresh = std.sys.Clock.now()
+        }
+        next = .Some(std.num.max(end, from))
+        if list.ended { return .Done }
+        if std.sys.Clock.now() - fresh > (list.target_s * 3 + 5) * SECOND_NS { return .Failed("the playlist stopped moving") }
+        std.sys.Clock.sleep(std.time.millis((list.target_s * 400).to_i64()))
+    }
+    .Stopped
+}

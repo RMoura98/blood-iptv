@@ -1,0 +1,263 @@
+/// Cuts a live MPEG-TS stream into pieces that each start on a keyframe, so every piece can be
+/// played on its own. Pure: bytes in, finished pieces out.
+namespace blood_iptv
+
+pub const PACKET: u64 = 188
+priv const NO_PID: u64 = 0x1fff
+priv const CLOCK_HZ: u64 = 90_000
+/// PCR and PTS values are 33 bits and wrap about every 26.5 hours.
+priv const CLOCK_WRAP: u64 = 8_589_934_592
+
+/// One finished piece of video.
+pub struct Piece {
+    pub bytes: Vec<u8>
+    pub duration_ms: u64
+}
+
+pub struct Cutter {
+    /// Bytes not yet forming a whole packet.
+    carry: std.bytes.Bytes
+    piece: std.bytes.Bytes
+    pat: std.bytes.Bytes
+    pmt: std.bytes.Bytes
+    pmt_pid: u64
+    video_pid: u64
+    pcr_pid: u64
+    started: bool
+    /// Clock ticks in the current piece, counted so that a jump in the clock adds nothing.
+    ticks: u64
+    last_clock: Option<u64>
+    /// The clock as viewers see it. It never jumps, whatever the source does.
+    out_clock: Option<u64>
+    /// What to add to the source's timestamps to get the viewers'.
+    shift: u64
+    /// Pieces are at least this long; early ones are shorter so playback starts quickly.
+    min_ms: u64
+    cut_count: u64
+    /// Bytes thrown away while looking for packet boundaries.
+    pub skipped: u64
+    pub packets: u64
+}
+
+pub fn Cutter.new(min_ms: u64) -> Cutter {
+    Cutter {
+        carry: std.bytes.Bytes.new(),
+        piece: std.bytes.Bytes.new(),
+        pat: std.bytes.Bytes.new(),
+        pmt: std.bytes.Bytes.new(),
+        pmt_pid: NO_PID,
+        video_pid: NO_PID,
+        pcr_pid: NO_PID,
+        started: false,
+        ticks: 0,
+        last_clock: .None,
+        out_clock: .None,
+        shift: 0,
+        min_ms,
+        cut_count: 0,
+        skipped: 0,
+        packets: 0,
+    }
+}
+
+priv fn pid_of(p: [u8]) -> u64 { ((p[1].to_u64() & 0x1f) << 8) | p[2].to_u64() }
+
+/// Where the payload starts, or the packet's end when it has none.
+priv fn payload_at(p: [u8]) -> u64 {
+    let control = (p[3].to_u64() >> 4) & 3
+    if control == 1 { 4 }
+    else if control == 3 { std.num.min(5 + p[4].to_u64(), PACKET) }
+    else { PACKET }
+}
+
+priv fn is_unit_start(p: [u8]) -> bool { p[1] & 0x40 != 0 }
+
+priv fn has_adaptation(p: [u8]) -> bool { p[3] & 0x20 != 0 && p[4] > 0 }
+
+priv fn is_random_access(p: [u8]) -> bool { has_adaptation(p) && p[5] & 0x40 != 0 }
+
+/// The 90 kHz program clock, when the packet carries one.
+priv fn pcr_of(p: [u8]) -> Option<u64> {
+    if !has_adaptation(p) || p[4] < 7 || p[5] & 0x10 == 0 { return .None }
+    .Some((p[6].to_u64() << 25) | (p[7].to_u64() << 17) | (p[8].to_u64() << 9) | (p[9].to_u64() << 1) | (p[10].to_u64() >> 7))
+}
+
+/// The table section inside a PAT or PMT packet, starting at its table id.
+priv fn section_at(p: [u8]) -> u64 {
+    let at = payload_at(p)
+    if at >= PACKET || !is_unit_start(p) { return PACKET }
+    std.num.min(at + 1 + p[at].to_u64(), PACKET)
+}
+
+priv fn be16(p: [u8], at: u64) -> u64 { (p[at].to_u64() << 8) | p[at + 1].to_u64() }
+
+/// The first program's PMT pid.
+priv fn read_pat(p: [u8]) -> Option<u64> {
+    let s = section_at(p)
+    if s + 8 > PACKET || p[s] != 0 { return .None }
+    let end = std.num.min(s + 3 + (be16(p, s + 1) & 0xfff), PACKET)
+    let at = s + 8
+    while at + 8 <= end {
+        if be16(p, at) != 0 { return .Some(be16(p, at + 2) & 0x1fff) }
+        at += 4
+    }
+    .None
+}
+
+priv fn is_video_type(t: u64) -> bool {
+    t == 0x01 || t == 0x02 || t == 0x10 || t == 0x1b || t == 0x24 || t == 0x33 || t == 0x42 || t == 0xea
+}
+
+/// `(clock pid, video pid)`; radio channels have no video pid.
+priv fn read_pmt(p: [u8]) -> Option<(u64, u64)> {
+    let s = section_at(p)
+    if s + 12 > PACKET || p[s] != 2 { return .None }
+    let end = std.num.min(s + 3 + (be16(p, s + 1) & 0xfff), PACKET)
+    let clock = be16(p, s + 8) & 0x1fff
+    let at = s + 12 + (be16(p, s + 10) & 0xfff)
+    let video: u64 = NO_PID
+    while at + 9 <= end {
+        if video == NO_PID && is_video_type(p[at].to_u64()) { video = be16(p, at + 1) & 0x1fff }
+        at += 5 + (be16(p, at + 3) & 0xfff)
+    }
+    .Some((clock, video))
+}
+
+/// Ticks between two clock readings, or 0 when the clock jumped (a splice, not real time).
+priv fn clock_step(from: u64, to: u64) -> u64 {
+    let ticks = (to + CLOCK_WRAP - from) % CLOCK_WRAP
+    if ticks > 10 * CLOCK_HZ { 0 } else { ticks }
+}
+
+pub fn Cutter.elapsed_ms(c: Cutter) -> u64 { c.ticks / 90 }
+
+priv fn tick(mut c: Cutter, now: u64) {
+    let step: u64 = 0
+    if c.last_clock is .Some(before) { step = clock_step(before, now) }
+    let same_instant = c.last_clock is .Some(before) && before == now
+    if step == 0 && !same_instant {
+        // A new source, or a jump inside one: continue just after the last thing viewers saw.
+        if c.out_clock is .Some(o) { c.shift = (o + CLOCK_HZ / 10 + CLOCK_WRAP - now) % CLOCK_WRAP }
+    }
+    c.ticks += step
+    c.last_clock = .Some(now)
+    c.out_clock = .Some((now + c.shift) % CLOCK_WRAP)
+}
+
+/// Starts over on another copy of the channel, carrying on the viewers' clock.
+pub fn Cutter.next_source(c: Cutter) -> Cutter {
+    let n = Cutter.new(c.min_ms)
+    n.out_clock = c.out_clock
+    n
+}
+
+/// Moves a 33-bit PTS or DTS field by `shift`, keeping its marker bits.
+priv fn move_stamp(mut p: [u8], at: u64, shift: u64) {
+    let old = ((p[at].to_u64() >> 1 & 7) << 30) | (p[at + 1].to_u64() << 22) | ((p[at + 2].to_u64() >> 1) << 15) | (p[at + 3].to_u64() << 7) | (p[at + 4].to_u64() >> 1)
+    let v = (old + shift) % CLOCK_WRAP
+    p[at] = ((p[at].to_u64() & 0xf0) | (v >> 30 << 1) | 1).to_u8()
+    p[at + 1] = (v >> 22 & 0xff).to_u8()
+    p[at + 2] = ((v >> 15 & 0x7f) << 1 | 1).to_u8()
+    p[at + 3] = (v >> 7 & 0xff).to_u8()
+    p[at + 4] = ((v & 0x7f) << 1 | 1).to_u8()
+}
+
+/// Rewrites every timestamp in one packet.
+priv fn retime(mut p: [u8], shift: u64) {
+    if pcr_of(p) is .Some(old) {
+        let v = (old + shift) % CLOCK_WRAP
+        p[6] = (v >> 25 & 0xff).to_u8()
+        p[7] = (v >> 17 & 0xff).to_u8()
+        p[8] = (v >> 9 & 0xff).to_u8()
+        p[9] = (v >> 1 & 0xff).to_u8()
+        p[10] = ((v & 1) << 7 | (p[10].to_u64() & 0x7f)).to_u8()
+    }
+    let at = payload_at(p)
+    if !is_unit_start(p) || at + 19 > PACKET { return }
+    if p[at] != 0 || p[at + 1] != 0 || p[at + 2] != 1 { return }
+    let id = p[at + 3]
+    // Audio, video, private stream 1 (AC-3, subtitles) and extended ids carry this header.
+    if !((id >= 0xc0 && id <= 0xef) || id == 0xbd || id == 0xfd) || p[at + 6] >> 6 != 2 { return }
+    let flags = p[at + 7] >> 6
+    if flags & 2 != 0 { move_stamp(mut p, at + 9, shift) }
+    if flags == 3 { move_stamp(mut p, at + 14, shift) }
+}
+
+/// The first pieces are cut at any keyframe past one second, so a channel opens fast.
+priv fn wanted_ms(c: Cutter) -> u64 { if c.cut_count < 3 { std.num.min(1000, c.min_ms) } else { c.min_ms } }
+
+/// Ends the current piece, if it holds anything worth keeping.
+pub fn Cutter.finish(mut c: Cutter) -> Option<Piece> {
+    let took = c.elapsed_ms()
+    let body = std.mem.replace(mut c.piece, std.bytes.Bytes.new())
+    c.ticks = 0
+    if !c.started || took == 0 || body.len() == 0 { return .None }
+    c.cut_count += 1
+    .Some(Piece { bytes: std.bytes.Bytes.into_vec(move body), duration_ms: took })
+}
+
+priv fn take_packet(mut c: Cutter, p: [u8], mut out: Vec<Piece>) {
+    c.packets += 1
+    let pid = pid_of(p)
+    if pid == NO_PID { return }
+    if pid == 0 {
+        if read_pat(p) is .Some(found) {
+            c.pmt_pid = found
+            c.pat.clear()
+            c.pat.push_bytes(p)
+        }
+    } else if pid == c.pmt_pid {
+        if read_pmt(p) is .Some(found) {
+            c.pcr_pid = found.0
+            c.video_pid = found.1
+            c.pmt.clear()
+            c.pmt.push_bytes(p)
+        }
+    }
+    if c.pmt.len() == 0 { return }
+
+    let clock: Option<u64> = if pid == c.pcr_pid { pcr_of(p) } else { .None }
+    let entry = if c.video_pid == NO_PID {
+        // Radio: any place the clock ticks will do.
+        clock is .Some(_)
+    } else {
+        pid == c.video_pid && is_unit_start(p) && is_random_access(p)
+    }
+    if entry {
+        if clock is .Some(now) { tick(mut c, now) }
+        // Until the clock has been seen, timestamps can't be lined up.
+        if c.last_clock is .Some(_) && (!c.started || c.elapsed_ms() >= wanted_ms(c)) {
+            if c.finish() is .Some(done) { out.push(done) }
+            c.started = true
+            c.piece.push_bytes(c.pat.view_of())
+            c.piece.push_bytes(c.pmt.view_of())
+        }
+    }
+    if clock is .Some(now) { tick(mut c, now) }
+    if c.started {
+        let from = c.piece.len()
+        c.piece.push_bytes(p)
+        if c.shift != 0 { retime(mut c.piece.slice_mut(from, from + PACKET), c.shift) }
+    }
+}
+
+/// Feeds raw stream bytes and returns any pieces they completed.
+pub fn Cutter.feed(mut c: Cutter, bytes: [u8]) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    c.carry.push_bytes(bytes)
+    let work = std.mem.replace(mut c.carry, std.bytes.Bytes.new())
+    let all = work.view_of()
+    let at: u64 = 0
+    while at + PACKET <= all.len() {
+        // A real boundary has a sync byte here and one packet later.
+        if all[at] == 0x47 && (at + PACKET >= all.len() || all[at + PACKET] == 0x47) {
+            take_packet(mut c, all[at..at + PACKET], mut out)
+            at += PACKET
+        } else {
+            at += 1
+            c.skipped += 1
+        }
+    }
+    c.carry.push_bytes(all[at..all.len()])
+    out
+}

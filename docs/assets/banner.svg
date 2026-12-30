@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 400" width="1280" height="400">
+<rect width="1280" height="400" fill="#0b0a0c"/>
+<g stroke="#ffffff" stroke-opacity=".045"><path d="M0 80H1280M0 160H1280M0 240H1280M0 320H1280M160 0V400M320 0V400M480 0V400M640 0V400M800 0V400M960 0V400M1120 0V400"/></g>
+<text x="80" y="128" font-family="Inter,DejaVu Sans,sans-serif" font-weight="800" font-size="76" letter-spacing="-2" fill="#fff">Blood IPTV</text>
+<text x="83" y="176" font-family="Inter,DejaVu Sans,sans-serif" font-size="27" fill="#a9a3a8">The stream dies. The picture doesn't.</text>
+<g fill="none" stroke-width="6" stroke-linejoin="round" stroke-linecap="round">
+<path stroke="#e0263c" d="M80 290H250L272 250L300 338L326 268L342 290H470L492 250L520 338L546 268L562 290H620"/>
+<path stroke="#5b2029" stroke-dasharray="2 16" d="M644 290H760"/>
+<path stroke="#e0263c" d="M620 290C650 290 640 346 670 346H730C760 346 750 290 780 290H850L872 250L900 338L926 268L942 290H1070L1092 250L1120 338L1146 268L1162 290H1200"/></g>
+<g stroke="#8b8389" stroke-width="5" stroke-linecap="round"><path d="M690 262l20 20M710 262l-20 20"/></g>
+<circle cx="1200" cy="290" r="10" fill="#e0263c"/><circle cx="1200" cy="290" r="20" fill="none" stroke="#e0263c" stroke-opacity=".4" stroke-width="3"/>
+</svg>
