@@ -91,8 +91,11 @@ Btw, since you're here already, mind dropping a star? [![Star on GitHub](https:/
 | G | The guide |
 | ↑ ↓ | Previous and next channel |
 | L | Back to live |
-| F, Esc | Full screen on and off |
+| F, Esc, double click | Full screen on and off |
 | M | Mute |
+| R | Record, and stop recording |
+| B | Show or hide the list |
+| I | The picture's details |
 
 ## Use the server with your player
 
