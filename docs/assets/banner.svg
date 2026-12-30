@@ -1,14 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 400" width="1280" height="400">
-<title>Blood iptv: the stream dies, the picture doesn't</title>
+<title>Blood IPTV: the stream dies, the picture doesn't</title>
 <rect width="1280" height="400" fill="#0b0a0c"/>
-<g stroke="#ffffff" stroke-opacity=".045"><path d="M0 80H1280M0 160H1280M0 240H1280M0 320H1280M160 0V400M320 0V400M480 0V400M640 0V400M800 0V400M960 0V400M1120 0V400"/></g>
-<text x="72" y="216" font-family="Inter,DejaVu Sans,sans-serif" font-weight="800" font-size="140" letter-spacing="-4" fill="#fff">Blood</text>
-<text x="80" y="306" font-family="Inter,DejaVu Sans,sans-serif" font-size="26" fill="#a9a3a8">The stream dies. The picture doesn't.</text>
-<g fill="none" stroke-width="15" stroke-linejoin="round" stroke-linecap="round">
-<path stroke="#5b2029" stroke-width="7" stroke-dasharray="1 17" d="M944 210H1046"/>
-<path stroke="#e0263c" d="M486 210H535.0V119.0V210H589.0V119.0H612.0A45.5 45.5 0 0 1 612.0 210H589.0V252V210H712.0V62.0V119.0H687.0H745.0L781.0 210L817.0 119.0H826.0C860.0 119.0 844.0 210 878.0 210H910C940 210 930 266 960 266H1024C1054 266 1044 210 1074 210H1096L1116 166L1142 254L1162 210H1200"/></g>
-<circle cx="535.0" cy="75.0" r="13" fill="#fff"/>
-<path d="M589 274C594.0 292.0 609 299.0 609 314A20 20 0 0 1 569 314C569 299.0 584.0 292.0 589 274Z" fill="#e0263c"/>
-<g stroke="#8b8389" stroke-width="6" stroke-linecap="round"><path d="M982 168l22 22M1004 168l-22 22"/></g>
-<circle cx="1204" cy="210" r="15" fill="#e0263c"/><circle cx="1204" cy="210" r="28" fill="none" stroke="#e0263c" stroke-opacity=".4" stroke-width="3"/>
+<g transform="translate(40 82) scale(1.9)"><path fill="#ff2d46" d="M50 2C56.9 20.6 81.4 42.2 81.4 66.7A31.4 31.4 0 0 1 18.6 66.7C18.6 42.2 43.1 20.6 50 2Z"/><path d="M42 54V78L63 66Z" fill="#0b0a0c" stroke="#0b0a0c" stroke-width="6" stroke-linejoin="round"/></g>
+<text x="222" y="216" font-family="Inter,DejaVu Sans,sans-serif" font-weight="800" font-size="104" letter-spacing="-3" fill="#fff">Blood IPTV</text>
+<text x="228" y="276" font-family="Inter,DejaVu Sans,sans-serif" font-size="28" fill="#a9a3a8">The stream dies. The picture doesn't.</text>
+<g fill="none" stroke-linejoin="round" stroke-linecap="round"><path stroke="#5b2029" stroke-width="7" stroke-dasharray="1 17" d="M920 182H1022"/>
+<path stroke="#ff2d46" stroke-width="13" d="M824 182H886C916 182 906 238 936 238H1000C1030 238 1020 182 1050 182H1076L1096 138L1122 226L1142 182H1190"/>
+<path stroke="#8b8389" stroke-width="6" d="M960 136l22 22M982 136l-22 22"/></g>
+<circle cx="1196" cy="182" r="14" fill="#ff2d46"/><circle cx="1196" cy="182" r="27" fill="none" stroke="#ff2d46" stroke-opacity=".4" stroke-width="3"/>
 </svg>
