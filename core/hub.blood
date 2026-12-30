@@ -158,7 +158,8 @@ pub fn State.release(mut s: State, provider: u64, now: u64) {
 
 /// The HLS playlist for a recording: the whole buffer, so players can pause and rewind.
 pub fn playlist(l: Live, prefix: str) -> str {
-    let longest: u64 = 6
+    // Players look again about this often, so short pieces mean a quick start.
+    let longest: u64 = 2
     for x in l.segments { longest = std.num.max(longest, (x.duration_ms + 999) / 1000) }
     let first: u64 = if l.segments.len() > 0 { l.segments[0].seq } else { l.next_seq }
     let out = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:$longest\n#EXT-X-MEDIA-SEQUENCE:$first\n#EXT-X-DISCONTINUITY-SEQUENCE:${l.jumps_gone}\n"

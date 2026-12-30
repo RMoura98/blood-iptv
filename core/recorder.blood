@@ -91,7 +91,7 @@ pub fn record(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64) needs {
 }
 
 priv fn record_from(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, title: str, sources: Vec<Source>, peer: u32) needs { Outside } {
-    let t = Tape { cutter: Cutter.new(4000), seq: 0, jump: false, saved: 0, disk_failed: false }
+    let t = Tape { cutter: Cutter.new(2000), seq: 0, jump: false, saved: 0, disk_failed: false }
     let rests: Vec<u64> = Vec.filled(sources.len(), 0)
     let began = std.sys.Clock.now()
     let at: u64 = 0

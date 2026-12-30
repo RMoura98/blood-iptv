@@ -146,7 +146,7 @@ priv fn window(
     ) {
         let now = std.sys.Clock.now()
         // Smooth while the drop bounces, idle the rest of the time.
-        r.set_idle_wait_ms(if d.waiting() { 16 } else { 100 })
+        r.set_idle_wait_ms(if d.waiting() { 33 } else { 100 })
         if d.waiting() { r.invalidate_all() }
         if now < due { continue }
         due = now + TICK_NS

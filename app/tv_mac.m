@@ -6,6 +6,7 @@
 #import <CoreGraphics/CoreGraphics.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 
 typedef struct TvState {
     double pos, start, end; // seconds, on the stream's own clock
@@ -23,7 +24,7 @@ static TvView *view;
 static AVPlayer *player;
 static AVPlayerLayer *layer;
 static double in_l, in_t, in_r, in_b;
-static BOOL wanted, started; // playing is asked for; the current item has begun
+static BOOL wanted, started, told; // playing is asked for; the current item has begun
 
 static void place(void) {
     NSView *root = view.superview;
@@ -71,7 +72,7 @@ void tv_open(const uint8_t *url, size_t n) {
     view.hidden = NO;
     [player replaceCurrentItemWithPlayerItem:[AVPlayerItem playerItemWithURL:u]];
     wanted = YES;
-    started = NO;
+    started = told = NO;
     [player play];
 }
 
@@ -108,6 +109,11 @@ void tv_state(TvState *out) {
     out->ready = item.status == AVPlayerItemStatusReadyToPlay;
     out->visible = layer.readyForDisplay;
     out->failed = item.status == AVPlayerItemStatusFailed || player.status == AVPlayerStatusFailed;
+    if (out->failed && !told) {
+        told = YES;
+        NSError *e = item.error ?: player.error;
+        fprintf(stderr, "player: %s %ld\n", e.domain.UTF8String ?: "?", (long)e.code);
+    }
     if (!started && item.status == AVPlayerItemStatusReadyToPlay && layer.readyForDisplay) {
         // The first frame is here and the rest is already on this Mac, so there is no need to
         // wait for the player to fill its own buffer.
