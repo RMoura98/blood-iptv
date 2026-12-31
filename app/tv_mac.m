@@ -144,6 +144,7 @@ int32_t tv_small(int32_t on) {
         if (!over) over = [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidExitFullScreenNotification object:w queue:nil usingBlock:^(NSNotification *n) { (void)n; leaving = NO; }];
         if ((w.styleMask & NSWindowStyleMaskFullScreen) && !leaving) { leaving = YES; [w toggleFullScreen:nil]; }
         if (leaving) return 0;
+        BOOL active = NSApp.active;
         usual = w.frame;
         habits = w.collectionBehavior;
         // Only an app without a Dock icon may show a window over another app in full screen.
@@ -161,6 +162,16 @@ int32_t tv_small(int32_t on) {
         [w setFrame:corner display:YES];
         w.contentAspectRatio = NSMakeSize(16, 9);
         [w orderFrontRegardless];
+        // Without its Dock icon the app loses the keyboard to the next one, a moment later, so it is taken back.
+        if (active) {
+            [NSApp activateIgnoringOtherApps:YES];
+            [w makeKeyWindow];
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+                if (!small || NSApp.active) return;
+                [NSApp activateIgnoringOtherApps:YES];
+                [w makeKeyWindow];
+            });
+        }
     } else {
         corner = w.frame;
         small = held = NO;
