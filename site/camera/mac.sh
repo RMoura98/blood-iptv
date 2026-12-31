@@ -44,7 +44,7 @@ swiftc /tmp/screen.swift -o /tmp/screen
 read -r wide high pixels <<< "$(/tmp/screen)"; echo "screen: $wide x $high, $pixels pixels across"; sleep 3
 W=1180; H=740; if [ "$wide" -lt 1200 ]; then W=1000; H=680; fi
 gear=$((W - 85)); row=$((H - 14)); bar=$((H - 46)); foot=$((H - 5))   # in the picture and at the foot of the rail
-tv=100; movies=144; tapes=232                                          # the rail, 32 from the left
+tv=125; movies=169; tapes=257                                          # the rail, 32 from the left
 # The controls hide unless the pointer moved over the picture just now. It then leaves the window, so nothing looks hovered. The window only, without the desktop.
 stir() { /tmp/click 640 400 move; }
 shot() { stir; /tmp/click $((W + 15)) 400 move; sleep 1; screencapture -x -R0,25,$W,$H "$shots/$1.png"; echo "$1"; }
