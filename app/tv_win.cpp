@@ -409,6 +409,7 @@ float4 tidy(float4 at : SV_Position) : SV_Target {
 }
 // Makes edges steeper once the specks are gone. Faint differences are left as they are, and an edge
 // never goes far past the colours next to it, which would draw a bright line around it.
+// Strong edges are sharp already. They are left alone, or captions wobble more.
 float4 crisp(float4 at : SV_Position) : SV_Target {
     uint w, h; now.GetDimensions(w, h);
     int2 p = int2(at.xy), last = int2(w - 1, h - 1);
@@ -421,7 +422,7 @@ float4 crisp(float4 at : SV_Position) : SV_Target {
         sum += n * (x == 0 || y == 0 ? 2 : 1);
     }
     float d = c - sum / 16, a = abs(d);
-    float to = clamp(c + d * crisp_ * a / (a + .004) * saturate(1.25 - 1.5 * (most - least)), least - .02, most + .02);
+    float to = clamp(c + d * crisp_ * a / (a + .004) * saturate(1.2 - 4 * (most - least)), least - .02, most + .02);
     return float4(saturate(own + to - c), 1);
 }
 // Brings the picture to the size it is shown at, first across, then down. Every pixel takes in all
