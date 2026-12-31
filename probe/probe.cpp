@@ -44,6 +44,16 @@ static void self_test() {
         for (UINT y = 60; y < 64; y++) { const uint8_t *q = (const uint8_t *)m.pData + y * m.RowPitch; int f1 = -1, l1 = -1, f2 = -1, l2 = -1; for (UINT x = 0; x < W; x++) { if (q[x * 4] > 115) { if (f1 < 0) f1 = x; l1 = x; } if (q[x * 4 + 2] - q[x * 4 + 1] > 57) { if (f2 < 0) f2 = x; l2 = x; } } printf(" light %d-%d colour %d-%d;", f1, l1, f2, l2); }
         printf("\n"); c->Unmap(r, 0);
     }
+    // How much of fine stripes is left when the picture is made smaller, and that plain ground stays plain.
+    const double periods[] = { 3, 4, 5, 6, 8, 1e9 };
+    for (double period : periods) {
+        for (UINT y = 0; y < H; y++) for (UINT x = 0; x < W; x++) a[y * W + x] = 0xff000000 | (uint32_t)(128 + 80 * sin(y * 6.28318 / period) + .5) * 0x10101;
+        c->UpdateSubresource(s.now.t, 0, nullptr, a, W * 4, 0);
+        Sheet out = {}; make(out, 147, 74); render(c, s, out.v, 147, 74, -1); D3D11_BOX box = { 0, 0, 0, 147, 74, 1 }; c->CopySubresourceRegion(r, 0, 0, 0, 0, out.t, 0, &box);
+        D3D11_MAPPED_SUBRESOURCE m; c->Map(r, 0, D3D11_MAP_READ, 0, &m);
+        double sum = 0, sq = 0; for (UINT y = 6; y < 68; y++) { double q = ((const uint8_t *)m.pData + y * m.RowPitch)[70 * 4]; sum += q; sq += q * q; } sum /= 62; c->Unmap(r, 0);
+        printf("smaller, stripes of %.0f lines: %.2f left, ground %.0f\n", period, sqrt(fmax(0, sq / 62 - sum * sum)) / 56.6, sum);
+    }
     // A still, one line high bright line and letters over a ground that moves. They must look the same in both halves.
     auto ground = [](UINT x, UINT y, int t) { return 60 + 50 * sin((x + t * 5) * .21) * cos(y * .17 + t * .3) + 40 * sin((x * .5 + y + t * 7) * .13); };
     for (int back = 0; back < 2; back++) for (UINT y = 0; y < H; y++) for (UINT x = 0; x < W; x++) {
