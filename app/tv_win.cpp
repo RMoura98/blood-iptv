@@ -12,6 +12,7 @@
 #include <mmsystem.h>
 #include <avrt.h>
 #include <shellapi.h>
+#include <shlobj.h>
 #include <dwmapi.h>
 #include <d3d11.h>
 #include <d3d10.h>
@@ -737,6 +738,10 @@ int32_t tv_attach(void) {
     if (!found) return 0;
     window = found;
     SetWindowSubclass(window, smallest, 1, 0);
+    // Windows remembers icons by file name, so after an update it would go on showing the old one.
+    wchar_t self[MAX_PATH];
+    DWORD n = GetModuleFileNameW(nullptr, self, MAX_PATH);
+    if (n && n < MAX_PATH) SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, self, nullptr);
     // The title bar in the window's own colours. Windows 10 only knows dark or light.
     BOOL dark = TRUE;
     COLORREF bar = RGB(0x1a, 0x17, 0x1d), ink = RGB(0xa3, 0x9b, 0xa4);
@@ -878,6 +883,13 @@ void tv_state(TvState *out) {
         }
         r->Release();
     }
+    // The player doesn't always tell when it goes on. Half a second of steady movement says so too.
+    static double at;
+    static ULONGLONG since;
+    double by = out->pos - at;
+    if (!ears->waiting || aiming || engine->IsSeeking() || by <= 0 || by > 1) since = GetTickCount64();
+    else if (GetTickCount64() - since > 500) InterlockedExchange(&ears->waiting, 0);
+    at = out->pos;
     out->waiting = ears->waiting != 0;
     out->playing = !engine->IsPaused() && !engine->IsEnded();
     IMFMediaError *e = nullptr;

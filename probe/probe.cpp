@@ -45,6 +45,29 @@ static void self_test() {
     }
     fflush(stdout);
 }
+static double slowest; static const char *slow_at = "";
+static void timed(const char *what, double from) { double t = clock_ms() - from; if (t > slowest) { slowest = t; slow_at = what; } if (t > 300) { printf("  slow: %s %.0f ms\n", what, t); fflush(stdout); } }
+// Goes back and forth between two videos, at every stage of opening, as a viewer changing quality does.
+static void back_and_forth(const char *one, const char *two, int rounds) {
+    int pictures = 0, full = 0;
+    for (int i = 0; i < rounds; i++) {
+        const char *url = i & 1 ? two : one;
+        double t = clock_ms(), stay = i % 8 == 7 ? 8000 : 150 + (i * 677) % 3000;
+        tv_open((const uint8_t *)url, strlen(url)); timed("open", t);
+        TvState s = {}; double from = clock_ms(); MSG m; bool told_halves = false;
+        while (clock_ms() - from < stay) {
+            t = clock_ms(); while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageW(&m); } timed("messages", t);
+            t = clock_ms(); tv_state(&s); timed("state", t);
+            if (s.visible && !told_halves && !(i & 1)) { t = clock_ms(); tv_halves(1); told_halves = true; timed("halves", t); }
+            Sleep(16);
+        }
+        if (stay == 8000) full++;
+        if (s.shown > 0) pictures++;
+        printf("round %d, %.0f ms: shown %.0f, halves %d, waiting %d, at %.1f, failed %d\n", i, stay, s.shown, s.split, s.waiting, s.pos, s.failed); fflush(stdout);
+    }
+    double t = clock_ms(); tv_close(); timed("close", t);
+    printf("back and forth %d times, %d with a picture, slowest call: %s %.0f ms\n", rounds, pictures, slow_at, slowest); fflush(stdout);
+}
 int wmain(int n, wchar_t **a) {
     if (n < 2) { printf("smooth-test.exe <file or address> [seconds]\n"); return 1; }
     char url[4096]; WideCharToMultiByte(CP_UTF8, 0, a[1], -1, url, sizeof url, nullptr, nullptr);
@@ -54,6 +77,7 @@ int wmain(int n, wchar_t **a) {
     CreateWindowExW(0, L"p", L"Smooth test", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 60, 60, 1300, 800, nullptr, nullptr, c.hInstance, nullptr);
     spin(.5); tv_attach(); if (broken) { printf("no player\n"); return 1; }
     tv_inset(20, 20, 20, 20, 12, 0);
+    if (n > 3) { char two[4096]; WideCharToMultiByte(CP_UTF8, 0, a[3], -1, two, sizeof two, nullptr, nullptr); back_and_forth(url, two, (int)secs); return 0; }
     self_test();
     DEVMODEW d = {}; d.dmSize = sizeof d; EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &d);
     printf("screen %lux%lu at %lu Hz\n", d.dmPelsWidth, d.dmPelsHeight, d.dmDisplayFrequency);
