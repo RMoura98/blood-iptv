@@ -8,7 +8,7 @@ CH=[dict(num=1,name="PT: RTP 1 FHD",stream_type="live",stream_id=101,stream_icon
     dict(num=2,name="PT: RTP1 HD",stream_type="live",stream_id="102",stream_icon="",epg_channel_id=None,category_id=1,tv_archive=0,tv_archive_duration=0),
     dict(num=3,name="PT: SIC HD",stream_type="live",stream_id=103,stream_icon=None,epg_channel_id="sic.pt",category_id="1",tv_archive=0,tv_archive_duration=0)]
 if "smooth" in sys.argv:
-    CH=[dict(num=k,name="PT: "+n,stream_type="live",stream_id=i,stream_icon="",epg_channel_id="",category_id="1",tv_archive=0,tv_archive_duration=0) for k,(i,n) in enumerate((("104","Fifty"),("105","Interlaced"),("106","Long")))]
+    CH=[dict(num=k,name="PT: "+n,stream_type="live",stream_id=i,stream_icon="",epg_channel_id="",category_id="1",tv_archive=0,tv_archive_duration=0) for k,(i,n) in enumerate((("104","Fifty"),("105","Interlaced"),("106","Long"),("107","Bursts")))]
 # Another provider that uses the same guide id for a different channel.
 if "other" in sys.argv:
     CH=[dict(num=k,name="PT: "+n,stream_type="live",stream_id=i,stream_icon="",epg_channel_id=e,category_id="1",tv_archive=0,tv_archive_duration=0) for k,(i,n,e) in enumerate((("201","TVI HD","rtp1.pt"),("202","SIC HD","sic.pt")))]
@@ -139,7 +139,9 @@ class H(BaseHTTPRequestHandler):
                 while i not in dead:
                     if s.left():break
                     if i in frozen:time.sleep(.1);continue
-                    want=(time.time()-t+1)*rate
+                    want=time.time()-t+1
+                    if i=="107" and want>8:want=want//5*5 # comes in lumps, as over a poor connection
+                    want*=rate
                     if sent<want:
                         d=f.read(18800)
                         if not d:break

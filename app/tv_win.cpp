@@ -258,8 +258,9 @@ static void shown_one(Show *me, double at, double apart, double &before) {
         double gap = at - before;
         gaps[(gap_count & 8191)] = (float)gap;
         InterlockedIncrement(&gap_count);
-        // Half a picture off, but never less than a screen at 60 Hz can help.
-        double slack = fmax(12, apart / 2);
+        // Half a picture off, but never less than a screen at 60 Hz can help: it shows 50 a second
+        // by keeping every fifth one for two beats.
+        double slack = fmax(15, apart / 2);
         if (gap < apart - slack) InterlockedIncrement(&me->early);
         if (gap > apart + slack) InterlockedIncrement(&me->late);
     }
@@ -445,6 +446,32 @@ static void render(ID3D11DeviceContext *c, Splitter &s, ID3D11RenderTargetView *
     draw(c, s, s.fit, to, x, y, half >= 0 ? s.half.r : s.now.r, nullptr);
 }
 
+// Whether this computer keeps up with splitting. One bad moment says nothing: another program can
+// take the processor for a second. So only a row of bad stretches counts, and it's tried again later.
+static double tired_for = 60000; // ms, twice as long each time
+struct Pace {
+    double from = 0, seen = 0, until = 0, rest = tired_for;
+    LONG lost = 0;
+    int bad = 0;
+    bool upset = false;
+    bool resting(double t) const { return t < until; }
+    // Called with every picture while splitting. False when it's time to stop.
+    bool fine(double t, LONG lost_now) {
+        if (seen && t - seen > 250) upset = true; // a wait, a pause or a jump
+        seen = t;
+        if (!from) { from = t; lost = lost_now; upset = true; return true; } // the first seconds don't count
+        if (t - from < 3000) return true;
+        LONG gone = lost_now - lost;
+        if (upset) {} else if (gone > 60) bad += 2; else if (gone > 15) bad++; else bad = 0;
+        from = t; lost = lost_now; upset = false;
+        if (bad < 4) return true;
+        until = t + rest;
+        rest = fmin(rest * 2, 960000);
+        from = seen = 0; bad = 0;
+        return false;
+    }
+};
+
 static DWORD WINAPI show_pictures(void *p) {
     Show *me = (Show *)p;
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
@@ -465,9 +492,9 @@ static DWORD WINAPI show_pictures(void *p) {
     LONG wide = 0, high = 0;
     Splitter split = {};
     bool can_split = start_split(split), own = false;
-    double torn_at = -1e9, judged = 0, stamped = 1e18, gone[9];
+    double torn_at = -1e9, stamped = 1e18, gone[9];
     unsigned gones = 0;
-    LONG lost_then = 0;
+    Pace pace;
     while (!me->stop) {
         double t = clock_ms();
         if (t - looked > 1000) {
@@ -536,18 +563,15 @@ static DWORD WINAPI show_pictures(void *p) {
             // Only these sizes are ever sent in halves, and never faster than 30 a second.
             DWORD nx = 0, ny = 0;
             double step = (me->step ? me->step : me->apart) / 1000.0;
-            own = can_split && step > 32 && SUCCEEDED(me->of->GetNativeVideoSize(&nx, &ny)) && nx > 16 && (ny == 1080 || ny == 1088 || ny == 576 || ny == 480 || ny == 486) && take(me->of, c, split, nx, ny);
+            if (can_split && !own) split.fresh = true; // what it remembers is old
+            own = can_split && !pace.resting(v) && step > 32 && SUCCEEDED(me->of->GetNativeVideoSize(&nx, &ny)) && nx > 16 && (ny == 1080 || ny == 1088 || ny == 576 || ny == 480 || ny == 486) && take(me->of, c, split, nx, ny);
             if (own) {
                 split.lock->Enter();
                 double part = tears(c, split);
                 if (part * 1e6 > me->torn) InterlockedExchange(&me->torn, (LONG)(part * 1e6));
                 if (part > .0001) torn_at = v;
                 // A computer too slow for this shows whole pictures instead.
-                if (v - judged > 3000) {
-                    if (judged && !patient && me->halves && me->lost - lost_then > 15) { can_split = false; fprintf(stderr, "video: too slow to split pictures\n"); fflush(stderr); }
-                    judged = v;
-                    lost_then = me->lost;
-                }
+                if (!patient && me->halves && !pace.fine(v, me->lost)) { fprintf(stderr, "video: too slow to split pictures\n"); fflush(stderr); }
                 // A still scene has no torn edges, so remember for a while.
                 bool halves = fielded || v - torn_at < 10000;
                 InterlockedExchange(&me->halves, halves);
@@ -563,7 +587,7 @@ static DWORD WINAPI show_pictures(void *p) {
                 split.lock->Leave();
             } else {
                 InterlockedExchange(&me->halves, 0);
-                InterlockedExchange(&me->split, can_split ? 0 : -1);
+                InterlockedExchange(&me->split, can_split && !pace.resting(v) ? 0 : -1);
                 room();
                 if (SUCCEEDED(me->of->TransferVideoFrame(line[n].sheet, nullptr, &all, &none))) line[n++].due = due;
             }
@@ -667,6 +691,8 @@ static bool start_show(void) {
 }
 
 static bool settled;
+static ULONGLONG rest_at; // when a live channel ran dry and was stopped to gather some video, or 0
+static ULONGLONG rested; // when that last ended
 static ULONGLONG shown_at;
 
 // Fits the picture into the room the interface leaves, keeping its shape.
@@ -772,6 +798,7 @@ void tv_open(const uint8_t *url, size_t n) {
     if (!window || broken) return;
     stop();
     told = aiming = settled = false;
+    rest_at = 0;
     shown_at = 0;
     InterlockedExchange(&fielded, 0);
     SetRectEmpty(&placed);
@@ -804,7 +831,7 @@ void tv_open(const uint8_t *url, size_t n) {
 void tv_close(void) { if (window) stop(); }
 void tv_halves(int32_t on) { InterlockedExchange(&fielded, on != 0); }
 void tv_breathe(void) {} // Blood's own loop already delivers the window's messages.
-void tv_play(int32_t on) { if (engine) { if (on) engine->Play(); else engine->Pause(); } }
+void tv_play(int32_t on) { rest_at = 0; if (engine) { if (on) engine->Play(); else engine->Pause(); } }
 void tv_pointer(int32_t on) {
     if (on) { unseen = false; return; }
     if (!unseen && GetForegroundWindow() == window) { unseen = true; SetCursor(nullptr); }
@@ -890,8 +917,18 @@ void tv_state(TvState *out) {
     if (!ears->waiting || aiming || engine->IsSeeking() || by <= 0 || by > 1) since = GetTickCount64();
     else if (GetTickCount64() - since > 500) InterlockedExchange(&ears->waiting, 0);
     at = out->pos;
-    out->waiting = ears->waiting != 0;
     out->playing = !engine->IsPaused() && !engine->IsEnded();
+    // A live channel that runs dry would go on with the next bit of video and run dry again at once.
+    // One wait of a few seconds puts enough in hand to prevent the ones after it.
+    ULONGLONG now = GetTickCount64();
+    if (rest_at) {
+        if (aiming || (now - rest_at > 2500 && out->ahead >= 4) || now - rest_at > 6000) { rest_at = 0; rested = now; InterlockedExchange(&ears->waiting, 0); engine->Play(); }
+        out->playing = 1;
+    } else if (ears->waiting && out->playing && out->visible && !aiming && !engine->IsSeeking() && out->end - out->pos < 12 && out->end - out->start > 60 && out->ahead < 1 && now - rested > 5000) {
+        rest_at = now;
+        engine->Pause();
+    }
+    out->waiting = rest_at || ears->waiting;
     IMFMediaError *e = nullptr;
     if (SUCCEEDED(engine->GetError(&e)) && e) {
         out->failed = 1;
