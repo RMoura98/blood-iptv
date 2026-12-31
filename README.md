@@ -66,7 +66,7 @@ Btw, since you're here already, mind dropping a star? [![Star on GitHub](https:/
 ## What it's for
 
 - **Streams that die mid-match.** `PT: RTP 1 FHD`, `RTP1 HD` and `RTP 1 (Backup)` become one channel with three copies. If one is cut, or freezes for 5 seconds, the next takes over and your player stays connected.
-- **One entry per channel.** Not five. Pick the quality in the player, or leave it on Auto.
+- **One entry per channel.** Not five. Pick the quality in the player, or leave it on Auto: it measures each copy while you watch, and next time starts with the one that carries the most picture.
 - **The guide.** What's on now on every channel, what's next, and what was on before. Search finds programmes too.
 - **Going back.** Watch a programme from its start, or one from yesterday, on channels where your provider keeps an archive.
 - **Movies and series.** They pick up where you left off, and the next episode follows by itself. MKV and most AVI files work.

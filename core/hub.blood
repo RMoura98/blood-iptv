@@ -86,6 +86,10 @@ pub struct State {
     guesses: Vec<Guess>
     /// Picture formats this computer's player can't show, as MPEG-TS stream types.
     pub blind: Vec<u64> = []
+    /// What each copy watched lately carried. See `State.measure`.
+    pub measures: Vec<Measure> = []
+    /// They changed and have to be saved.
+    pub measures_due: bool = false
 }
 
 /// Wrong logins from one device since `since_ns`.

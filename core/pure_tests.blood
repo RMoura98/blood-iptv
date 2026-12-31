@@ -609,3 +609,60 @@ test "absurd numbers in a film without an index do no harm" {
     let m = open_reel({ at, len => .Some(bit_of(film, at, len)) }, { => film.len() })
     for k in 0..m.parts.len() { let _ = m.find({ at, len => .Some(bit_of(film, at, len)) }, k, k % 2 == 0) }
 }
+
+priv fn first_of(s: State) -> str { s.order(s.catalog.stations[0].sources, 100)[0].name.clone() }
+
+test "the copy with the most picture data goes first, whatever its name says" {
+    let c = Catalog.empty()
+    for n in ["PT: Sport 1 SD", "PT: Sport 1 4K", "PT: Sport 1 HD", "PT: Sport 1 FHD"] { c.add(offer(n), "PT") }
+    c.settle()
+    let s = State.new(Config { username: "a", password: "b", providers: [] }, move c)
+    let fhd = stable_id("1/PT: Sport 1 FHD")
+    let hd = stable_id("1/PT: Sport 1 HD")
+    // Nothing is known yet: names decide, and 4K waits until it is asked for.
+    let names: Vec<str> = []
+    for x in s.order(s.catalog.stations[0].sources, 100) { names.push(x.quality.clone()) }
+    assert names == ["Full HD", "HD", "4K", "SD"]
+    // A few seconds say too little.
+    s.measure(fhd, 0x1b, 250_000, 2000, 100)
+    assert first_of(s) == "PT: Sport 1 FHD"
+    // 1 Mbit/s is weak for Full HD, so the HD copy gets a try.
+    for _i in 0..20u64 { s.measure(fhd, 0x1b, 250_000, 2000, 100) }
+    assert first_of(s) == "PT: Sport 1 HD"
+    // It carries less still, so Full HD comes back. Later the HD copy improves, and passes it.
+    for _i in 0..20u64 { s.measure(hd, 0x1b, 200_000, 2000, 100) }
+    assert first_of(s) == "PT: Sport 1 FHD"
+    for _i in 0..60u64 { s.measure(hd, 0x1b, 1_000_000, 2000, 100) }
+    assert first_of(s) == "PT: Sport 1 HD"
+    // Asking for a quality still wins, and a month later everything is measured again.
+    s.cfg.quality = "SD"
+    assert first_of(s) == "PT: Sport 1 SD"
+    s.cfg.quality = ""
+    assert s.order(s.catalog.stations[0].sources, 131)[0].quality == "Full HD"
+}
+
+test "formats are weighed, and what can't be shown or seen doesn't count" {
+    let s = State.new(Config { username: "a", password: "b", providers: [] }, Catalog.empty())
+    s.measure(1, 0x1b, 1000, 1000, 5)
+    s.measure(2, 0x24, 1000, 1000, 5)
+    s.measure(3, 0x02, 1000, 1000, 5)
+    assert s.measures[0].bits == 8000 && s.measures[1].bits == 12800 && s.measures[2].bits == 4000
+    s.blind = [0x24]
+    s.measure(4, 0x24, 1000, 1000, 5)
+    s.measure(5, 0, 1000, 1000, 5)
+    s.measure(0, 0x1b, 1000, 1000, 5)
+    assert s.measures.len() == 3
+    // The newest video counts most, and the numbers don't grow for ever.
+    for _i in 0..5000u64 { s.measure(1, 0x1b, 500_000, 1000, 5) }
+    assert s.measures[0].ms <= 1_800_000 && s.measures[0].bits / s.measures[0].ms > 3990
+}
+
+test "a copy's mark survives a backup address and holds no login" {
+    let x = offer("RTP 1 FHD").source.clone()
+    let y = Source { url: "http://backup/live/me/pw/1.ts", base: "http://backup", ..x.clone() }
+    assert x.mark() == y.mark()
+    let a = Source { stream: "", url: "http://h/live/me/pw/7.ts?token=1", ..x.clone() }
+    let b = Source { stream: "", url: "http://h/live/you/other/7.ts?token=2", ..x.clone() }
+    let c = Source { stream: "", url: "http://h/live/me/pw/8.ts", ..x.clone() }
+    assert a.mark() == b.mark() && a.mark() != c.mark()
+}

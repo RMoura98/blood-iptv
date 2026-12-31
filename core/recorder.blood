@@ -19,6 +19,8 @@ priv struct Tape {
     refused: str
     /// What the last piece needed in front of it.
     head: Vec<u8>
+    /// The current copy's mark, or 0 when it isn't to be measured.
+    copy: u64
 }
 
 /// Turns down a copy whose picture this computer can't show, so that another gets its turn. A
@@ -53,6 +55,7 @@ priv fn keep(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, mut t: T
         let seg = Segment { seq: t.seq, at_ms: now_ms - p.duration_ms.to_i64(), duration_ms: p.duration_ms, bytes: size, jump: t.jump, turns: p.turns, pictures: p.pictures }
         let gone = Shared.with_mutex(hub, { mut s =>
             let i = s.running(id, run) ?? return []
+            s.measure(t.copy, t.cutter.picture, p.video, p.duration_ms, now_ms / 86_400_000)
             if head.len() > 0 {
                 let k = s.lives[i].heads.find_index({ x => x == head }) ?? { s.lives[i].heads.push(head.clone()); s.lives[i].heads.len() - 1 }
                 seg.head = k + 1
@@ -103,7 +106,7 @@ pub fn record(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64) needs {
         let i = s.running(id, run) ?? return none
         for x in s.replays { if x.id == id { return .Some((x.title.clone(), x.sources.clone(), s.lives[i].peer)) } }
         let at = s.catalog.by_id.get_cloned(id) ?? return none
-        .Some((s.catalog.stations[at].title.clone(), order_for(s.catalog.stations[at].sources, s.cfg.quality), s.lives[i].peer))
+        .Some((s.catalog.stations[at].title.clone(), s.order(s.catalog.stations[at].sources, today()), s.lives[i].peer))
     })
     if found is .Some(f) { record_from(cfg, hub, id, run, f.0, f.1, f.2) }
     let names = Shared.with_mutex(hub, { mut s =>
@@ -119,8 +122,9 @@ pub fn record(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64) needs {
 }
 
 priv fn record_from(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, title: str, offered: Vec<Source>, peer: u32) needs { Outside } {
-    let t = Tape { cutter: Cutter.new(2000), seq: 0, jump: false, saved: 0, disk_failed: false, refused: "", head: [] }
+    let t = Tape { cutter: Cutter.new(2000), seq: 0, jump: false, saved: 0, disk_failed: false, refused: "", head: [], copy: 0 }
     let sources = offered.clone()
+    let replay = Shared.with_mutex(hub, { mut s => if s.running(id, run) is .Some(i) { s.lives[i].replay } else { false } })
     let rests: Vec<u64> = Vec.filled(sources.len(), 0)
     let turned_down: Vec<bool> = Vec.filled(sources.len(), false)
     let began = std.sys.Clock.now()
@@ -133,7 +137,7 @@ priv fn record_from(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, t
             if !s.lives[i].again { return .None }
             s.lives[i].again = false
             let at = s.catalog.by_id.get_cloned(id) ?? return .None
-            .Some(order_for(s.catalog.stations[at].sources, s.cfg.quality))
+            .Some(s.order(s.catalog.stations[at].sources, today()))
         })
         if order is .Some(o) {
             sources = o.clone()
@@ -178,6 +182,8 @@ priv fn record_from(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, t
         last = .Some(at)
         t.cutter = t.cutter.next_source()
         t.saved = 0
+        // An archive says little about the live channel.
+        t.copy = if replay { 0 } else { src.mark() }
         t.refused = ""
         t.jump = t.seq > 0
         let opened = std.sys.Clock.now()

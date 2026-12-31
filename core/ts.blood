@@ -17,6 +17,8 @@ pub struct Piece {
     /// How many times the 33-bit clock had wrapped when the piece began.
     pub turns: u64
     pub pictures: u64 = 0
+    /// Bytes of picture, without sound and padding.
+    pub video: u64 = 0
 }
 
 pub struct Cutter {
@@ -47,8 +49,9 @@ pub struct Cutter {
     /// Bytes thrown away while looking for packet boundaries.
     pub skipped: u64
     pub packets: u64
-    /// Pictures in the current piece.
+    /// Pictures in the current piece, and their bytes.
     pictures: u64
+    video: u64
 }
 
 pub fn Cutter.new(min_ms: u64) -> Cutter {
@@ -73,6 +76,7 @@ pub fn Cutter.new(min_ms: u64) -> Cutter {
         skipped: 0,
         packets: 0,
         pictures: 0,
+        video: 0,
     }
 }
 
@@ -216,7 +220,7 @@ pub fn Cutter.finish(mut c: Cutter) -> Option<Piece> {
     c.ticks = 0
     if !c.started || took == 0 || body.len() == 0 { return .None }
     c.cut_count += 1
-    .Some(Piece { bytes: std.bytes.Bytes.into_vec(move body), duration_ms: took, turns: c.piece_turns, pictures: std.mem.replace(mut c.pictures, 0) })
+    .Some(Piece { bytes: std.bytes.Bytes.into_vec(move body), duration_ms: took, turns: c.piece_turns, pictures: std.mem.replace(mut c.pictures, 0), video: std.mem.replace(mut c.video, 0) })
 }
 
 priv fn take_packet(mut c: Cutter, p: [u8], mut out: Vec<Piece>) {
@@ -268,7 +272,10 @@ priv fn take_packet(mut c: Cutter, p: [u8], mut out: Vec<Piece>) {
     if c.started {
         let from = c.piece.len()
         c.piece.push_bytes(p)
-        if pid == c.video_pid && is_unit_start(p) { c.pictures += 1 }
+        if pid == c.video_pid {
+            if is_unit_start(p) { c.pictures += 1 }
+            c.video += PACKET - payload_at(p)
+        }
         if c.shift != 0 { retime(mut c.piece.slice_mut(from, from + PACKET), c.shift) }
     }
 }

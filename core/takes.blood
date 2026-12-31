@@ -141,6 +141,7 @@ priv struct Reading { id: u64, run: u64, next: u64, began: bool }
 priv fn make_takes(hub: Shared<Mutex<State>>, starts: std.sync.Channel<(u64, u64)>) needs { Outside } {
     let readings: Vec<Reading> = []
     let saved: u64 = 0
+    let measured: u64 = 0
     loop {
         std.sys.Clock.sleep(std.time.millis(500))
         let now_ns = std.sys.Clock.now()
@@ -152,6 +153,7 @@ priv fn make_takes(hub: Shared<Mutex<State>>, starts: std.sync.Channel<(u64, u64
             for t in s.takes { if t.running(now) { out.push(Take { parts: [], ..t.clone() }) } }
             out
         })
+        if now_ns - measured > 30 * SECOND_NS { measured = now_ns; save_measures(hub) }
         for t in due {
             let k = readings.find_index({ r => r.id == t.id }) ?? { readings.push(Reading { id: t.id, run: 0, next: 0, began: false }); readings.len() - 1 }
             copy_take(hub, starts, t, mut readings[k], now, now_ns)
