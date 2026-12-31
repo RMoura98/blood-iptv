@@ -57,32 +57,31 @@
   // Every picture of it is worked out from the feature and the seconds since it began.
   const { channels, films } = Pretend, one = channels[0];
   const app = $('.app'), side = $('#side'), ctx = $('#video').getContext('2d');
-  const sections = (on) => `<div class="sections">${['TV', 'Movies', 'Series'].map((s) => `<span class="${s === on ? 'on' : ''}">${s}</span>`).join('')}</div>`;
-  const top = (on, what) => sections(on) + `<div class="find">Search ${what}</div><div class="seg"><span class="on">All</span><span>Groups</span><span>Favourites</span></div>`;
-  const list = (on) => top('TV', 'channels and programmes') + channels.map((c, i) => `<div class="ch ${i === on ? 'on' : ''}">${c.logo}<div><b>${c.name}</b><small>${c.shows[0]}</small></div><em>☆</em></div>`).join('');
-  const guide = `<div class="head"><span class="chip">‹ Channels</span><b>${one.name}</b></div><div class="seg"><span class="on">Now and next</span><span>Earlier</span></div><div class="day">Today</div>` +
-    ['19:00', '20:50', '21:20', '22:05', '23:05'].map((t, i) => `<div class="pg ${i ? '' : 'on'}"><time>${t}</time><b>${one.shows[i]}</b>${i ? '' : '<em>from start</em>'}</div>`).join('') + '<div class="day">Tomorrow</div>' + ['00:10', '02:00', '02:30', '03:15'].map((t, i) => `<div class="pg"><time>${t}</time><b>${one.shows[(i * 2 + 5) % 6]}</b></div>`).join('');
-  const movies = top('Movies', 'movies') + films.map((f, i) => `<div class="pg ${i ? '' : 'on'}"><b>${f}</b><time>☆</time></div>`).join('');
+  const top = (what) => `<div class="find">Search ${what}</div><div class="seg"><span class="on">All</span><span>Groups</span><span>Favourites</span></div>`;
+  const foot = (n) => `</div><div class="count">${n}<span class="chip">♥ Support</span></div>`;
+  const list = (on) => top('channels and programmes') + '<div class="rows">' + channels.map((c, i) => `<div class="ch ${i === on ? 'on' : ''}">${c.logo}<div><b>${c.name}</b><small>${c.shows[0]}</small></div><em>☆</em></div>`).join('') + foot('12 channels');
+  const guide = `<div class="head"><span class="chip">‹ Channels</span><b>${one.name}</b></div><div class="seg"><span class="on">Now and next</span><span>Earlier</span></div><div class="rows"><div class="day">Today</div>` +
+    ['19:00', '20:50', '21:20', '22:05', '23:05'].map((t, i) => `<div class="pg ${i ? '' : 'on'}"><time>${t}</time><b>${one.shows[i]}</b>${i ? '' : '<em>from start</em>'}</div>`).join('') + '<div class="day">Tomorrow</div>' + ['00:10', '02:00', '02:30', '03:15'].map((t, i) => `<div class="pg"><time>${t}</time><b>${one.shows[(i * 2 + 5) % 6]}</b></div>`).join('') + '</div>';
+  const movies = top('movies') + '<div class="rows">' + films.map((f, i) => `<div class="pg ${i ? '' : 'on'}"><b>${f}</b><time>☆</time></div>`).join('') + foot(films.length + ' movies');
   const clock = (s) => { s = Math.max(0, Math.floor(s)); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, z = String(s % 60).padStart(2, '0'); return h ? `${h}:${String(m).padStart(2, '0')}:${z}` : `${m}:${z}`; };
-  const delay = (s) => 'Delay ' + (s < 60 ? `${Math.floor(s)} s` : clock(s));
+  const delay = (s) => `${Math.floor(s)} s delay`, behind = (s) => `${clock(s)} behind`;
   const at = (id, dx = 0.5) => () => { const e = typeof id === 'string' ? $(id) : id(); if (!e) return null; const a = app.getBoundingClientRect(), r = e.getBoundingClientRect(); return r.width ? [r.left - a.left + r.width * dx, r.top - a.top + r.height * 0.55] : null; };
-  const button = (n) => () => $$('.keys svg')[n];
   const features = [
     { id: 'heal', name: 'Heals itself', icon: 'pulse', secs: 8, text: 'If a stream is cut, or freezes for 5 seconds, the next copy of the same channel takes over. You keep watching.',
       copies: ['4K', 'Full HD', 'HD', 'HD backup'],
-      at: (t) => ({ side: list(0), delay: delay(7), pos: 0.97, quality: t < 3.3 ? 'Auto (4K)' : 'Auto (Full HD)', toast: t > 3.3 && t < 6.6 ? 'That stream died. Switched to another in Full HD.' : '', down: t > 2.4 ? [0] : [], up: t < 2.4 ? 0 : t > 3.3 ? 1 : -1 }) },
+      at: (t) => ({ side: list(0), delay: delay(2), pos: 1, toast: t > 3.3 && t < 6.6 ? 'That stream died. Switched to another in Full HD.' : '', down: t > 2.4 ? [0] : [], up: t < 2.4 ? 0 : t > 3.3 ? 1 : -1 }) },
     { id: 'pause', name: 'Pause and rewind', icon: 'pausebtn', secs: 10, text: 'Pause any live channel, jump back 10 seconds, and return to live when you like. It keeps up to an hour while you watch.',
-      at: (t) => { const paused = t > 1.6 && t < 4.6, held = Math.min(Math.max(t - 1.6, 0), 3), back = (t > 5.7) * 10 + (t > 6.4) * 10, live = t > 8.4; const behind = live ? 7 : 7 + held + back; return { side: list(0), paused, video: live ? t : t - held - back, delay: delay(behind), pos: live ? 0.97 : 0.97 - (held + back) * 0.012, live: behind < 9 }; },
-      moves: [[0.6, at(button(1))], [5, at(button(0))], [7.4, at('#live')]], clicks: [1.6, 4.6, 5.7, 6.4, 8.4] },
+      at: (t) => { const paused = t > 1.6 && t < 4.6, held = Math.min(Math.max(t - 1.6, 0), 3), back = (t > 5.7) * 10 + (t > 6.4) * 10, live = t > 8.4; const late = live ? 2 : 2 + held + back; return { side: list(0), paused, video: live ? t : t - held - back, delay: late < 3 ? delay(2) : behind(late), pos: live ? 1 : 1 - (held + back) * 0.012, live: late < 3 }; },
+      moves: [[0.6, at('#playicon')], [5, at('#back')], [7.4, at('#live')]], clicks: [1.6, 4.6, 5.7, 6.4, 8.4] },
     { id: 'rows', name: 'One row per channel', icon: 'rows', secs: 8, text: 'Your list says it five times. Blood IPTV says it once, and quality is a choice in the player.',
       copies: ['UK: Harbour Sports 1 4K', 'UK: Harbour Sports 1 FHD', 'HARBOUR SPORTS 1 HD', 'Harbour Sports 1 (Backup)'],
-      at: (t) => { const open = t > 2 && t < 5; return { side: list(0), delay: delay(7), pos: 0.97, quality: t < 5 ? 'Auto (4K)' : 'HD', options: open ? ['Auto', '4K', 'Full HD', 'HD'] : null, up: t < 5 ? 0 : 2, down: [] }; },
-      moves: [[0.8, at('#chips .q', 0.6)], [3.4, at('#chips .last', 0.6)]], clicks: [2, 5] },
+      at: (t) => { const open = t > 2 && t < 5; return { side: list(0), delay: delay(2), pos: 1, menu: open, up: t < 5 ? 0 : 2, down: [] }; },
+      moves: [[0.8, at('#gear')], [3.4, at('#hd', 0.4)]], clicks: [2, 5] },
     { id: 'guide', name: 'Guide', icon: 'guide', secs: 9, list: [1.5, 5.2], text: "See what's on now, next and earlier. Where your provider keeps an archive, start the programme from the beginning.",
-      at: (t) => { const back = t > 4.6; return { side: t > 1.5 ? guide : list(0), delay: back ? delay(5298 - t) : delay(7), pos: back ? 0.012 + (t - 4.6) * 0.0015 : 0.97, live: !back, chips: t > 1.5 ? 'Hide guide' : 'Guide', video: back ? t + 5 : t }; },
-      moves: [[0.4, at('#chips .g')], [2.8, at(() => $('#side .pg.on em'))]], clicks: [1.5, 4.6] },
+      at: (t) => { const back = t > 4.6; return { side: t > 1.5 ? guide : list(0), delay: back ? behind(5298 - t) : delay(2), pos: back ? 0.012 + (t - 4.6) * 0.0015 : 1, live: !back, part: t > 1.5 ? 'Guide' : 'Live TV', video: back ? t + 5 : t }; },
+      moves: [[0.4, at('#toguide')], [2.8, at(() => $('#side .pg.on em'))]], clicks: [1.5, 4.6] },
     { id: 'films', name: 'Movies and series', icon: 'film', secs: 8, list: [0, 2.6], text: 'Films and episodes pick up where you left off, and the next episode follows by itself.',
-      at: (t) => { const on = t > 2.4; return { side: on ? movies : movies.replace('pg on', 'pg'), scene: on ? 'hills' : 'match', title: on ? films[0] : one.name, show: on ? '' : one.shows[0], delay: on ? `${clock(2592 + t)} / 1:44:10` : delay(7), pos: on ? (2592 + t) / 6250 : 0.97, film: on, quality: on ? null : 'Auto (4K)' }; },
+      at: (t) => { const on = t > 2.4; return { side: on ? movies : movies.replace('pg on', 'pg'), scene: on ? 'hills' : 'match', title: on ? films[0] : one.name, show: on ? '' : one.shows[0], delay: on ? `${clock(2592 + t)} / 1:44:10` : delay(2), pos: on ? (2592 + t) / 6250 : 1, film: on, part: 'Movies' }; },
       moves: [[0.7, at(() => $$('#side .pg')[0], 0.35)]], clicks: [2.4] },
   ];
   const dock = $('#dock');
@@ -100,11 +99,11 @@
     const f = features[now], s = f.at(t);
     app.classList.toggle('list', !!f.list && t >= f.list[0] && t < f.list[1]);
     put(side, s.side); put($('#title'), s.title ?? one.name); put($('#show'), s.show ?? one.shows[0]);
-    const chip = (x, k = '') => `<span class="chip ${k}">${x}</span>`;
-    put($('#chips'), s.options ? s.options.map((o, i) => chip(o, i === 0 ? 'sel' : i === 3 ? 'last' : '')).join('') : s.film ? '' : chip('Watch from the start') + chip(s.chips || 'Guide', 'g') + chip('Quality: ' + (s.quality || 'Auto (4K)'), 'q last'));
-    $('#playicon use').setAttribute('href', s.paused ? '#i-play' : '#i-pause');
+    $$('.app [data-part]').forEach((e) => e.classList.toggle('on', e.dataset.part === (s.part || 'Live TV')));
+    $('#menu').classList.toggle('in', !!s.menu); $('#auto').className = 'sel';
+    $('#playicon use').setAttribute('href', s.paused ? '#a-play' : '#a-pause');
     $('#fill').style.width = $('#knob').style.left = s.pos * 100 + '%';
-    put($('#delay'), s.delay); $('#live').className = s.live === false || s.film ? 'off' : '';
+    put($('#delay'), s.delay); $('#live').classList.toggle('off', s.live === false); app.classList.toggle('film', !!s.film);
     if (s.toast) $('#toast').textContent = s.toast; $('#toast').classList.toggle('in', !!s.toast);
     $$('#copies li').forEach((li, i) => { li.className = s.down?.includes(i) ? 'down' : s.up === i ? 'up' : ''; });
     ctx.save(); Scenes[s.scene || one.scene](ctx, 1280, 720, (s.video ?? t) + 24); ctx.restore();
