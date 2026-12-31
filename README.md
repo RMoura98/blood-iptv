@@ -71,6 +71,7 @@ Btw, since you're here already, mind dropping a star? [![Star on GitHub](https:/
 - **Going back.** Watch a programme from its start, or one from yesterday, on channels where your provider keeps an archive.
 - **Movies and series.** They pick up where you left off, and the next episode follows by itself. MKV and most AVI files work.
 - **Pausing live TV.** On any channel, in any player. Rewind up to an hour, or as long as you choose.
+- **A small window.** Press P, and the picture stays on top of whatever else you're doing.
 - **Catch-up.** Channels with a provider archive keep it, including plain playlists with `catchup` tags.
 - **One-connection accounts.** Zapping closes the old channel first, so the provider doesn't lock you out.
 - **Several providers at once.** They merge into one clean list, with one guide.
