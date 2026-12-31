@@ -1,0 +1,43 @@
+RTP 1: playing PT: RTP 1 FHD
+RTP 1: picture after 2066 ms
+RTP 1: PT: RTP 1 FHD failed (the stream ended)
+RTP 1: playing PT: RTP1 HD
+RTP 1: Opened in 2.0 s · 1280×720, 25 sent · 0 skipped · waited 1× · 0 s behind
+RTP 1: Opened in 2.0 s · 1280×720, 25 sent · 0 skipped · waited 1× · 0 s behind
+RTP 1: Opened in 2.0 s · 1280×720, 25 sent · 0 skipped · waited 1× · 0 s behind
+SIC: playing PT: SIC HD
+SIC: picture after 3435 ms
+SIC: Opened in 3.4 s · 1280×720, 25 sent · 0 skipped · waited 1× · 0 s behind
+SIC: Opened in 3.4 s · 1280×720, 25 sent · 0 skipped · waited 1× · 0 s behind
+RTP 1: playing PT: RTP 1 FHD
+RTP 1: picture after 3451 ms
+RTP 1: Opened in 3.4 s · 1280×720, 25 sent · 0 skipped · waited 1× · 0 s behind
+RTP 1: Opened in 3.4 s · 1280×720, 25 sent · 0 skipped · waited 1× · 0 s behind
+RTP 1: playing PT: RTP1 HD
+RTP 1: Opened in 3.4 s · 1280×720, 25 sent · 0 skipped · waited 1× · 0 s behind
+RTP 1: Opened in 3.4 s · 1280×720, 25 sent · 0 skipped · waited 2× · 0 s behind
+Telejornal: playing Telejornal (archive)
+RTP 1: picture after 4111 ms
+RTP 1: Opened in 4.1 s · 1280×720, 25 sent · 0 skipped · waited 1× · 0 s behind
+The MKV: picture after 1746 ms
+The MKV: Opened in 1.7 s · 1280×720 · 0 skipped · 317 s behind
+A Series · S1 E2 · Second: picture after 1044 ms
+A Series · S1 E2 · Second: Opened in 1.0 s · 1280×720 · 0 skipped · 591 s behind
+Dolby: picture after 1112 ms
+The AVI: picture after 1089 ms
+The AVI: Opened in 1.0 s · 1280×720 · 0 skipped · waited 2× · 320 s behind
+player: NSURLErrorDomain -1008
+No Index: picture after 651 ms
+No Index: Opened in 0.6 s · 1280×720 · 0 skipped · 591 s behind
+No Index: Opened in 0.6 s · 1280×720 · 0 skipped · waited 1× · 315 s behind
+SIC: playing PT: SIC HD
+SIC: picture after 1368 ms
+SIC: Opened in 1.3 s · 1280×720, 25 sent · 0 skipped · waited 1× · 0 s behind
+SIC: Opened in 1.3 s · 1280×720, 25 sent · 0 skipped · waited 1× · 0 s behind
+Telejornal: picture after 230 ms
+Telejornal: Opened in 0.2 s · 1280×720 · 0 skipped · 4 s behind
+SIC: picture after 101 ms
+SIC: Opened in 0.1 s · 1280×720, 25 sent · 0 skipped · waited 1× · 0 s behind
+SIC: Opened in 0.1 s · 1280×720, 25 sent · 0 skipped · waited 1× · 0 s behind
+SIC: Opened in 0.1 s · 1280×720, 25 sent · 0 skipped · waited 1× · 0 s behind
+SIC: Opened in 0.1 s · 1280×720, 25 sent · 0 skipped · waited 1× · 0 s behind

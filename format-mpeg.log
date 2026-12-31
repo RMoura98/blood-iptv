@@ -1,0 +1,6 @@
+MPEG: playing PT: MPEG FHD
+MPEG: PT: MPEG FHD failed (it sends MPEG-2 video, which this computer's own player can't show)
+player: NSURLErrorDomain -1008
+player: NSURLErrorDomain -1008
+player: NSURLErrorDomain -1008
+player: NSURLErrorDomain -1008
