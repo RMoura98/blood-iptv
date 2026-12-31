@@ -85,7 +85,7 @@ pub fn read_episodes(v: std.json.Value) -> Vec<Episode> {
             if eid.len() == 0 || !is_plain(eid) || !is_plain(ext) { continue }
             out.push(Episode {
                 id: eid, ext, name: loose_text(e, "title"),
-                season: std.num.max(loose_number(e, "season"), 0).to_u64(), number: std.num.max(loose_number(e, "episode_num"), 0).to_u64()
+                season: std.num.clamp(loose_number(e, "season"), 0, 99_999).to_u64(), number: std.num.clamp(loose_number(e, "episode_num"), 0, 99_999).to_u64()
             })
         }
     }

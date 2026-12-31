@@ -31,6 +31,7 @@ pub fn serve_on(hub: Shared<Mutex<State>>, listener: std.os.Fd) needs { Outside,
         let back = fork { std.tasks.for_n_unordered(RECORDERS, RECORDERS) { _ => record_all(hub, starts) } }
         let films = fork { std.tasks.for_n_unordered(2, 2) { _ => fetch_films(hub) } }
         let lists = fork { refresh(hub) }
+        let takes = fork { make_takes(hub, starts) }
         loop {
             let fd = std.sys.Net.accept(listener) catch { _ => { std.sys.Clock.sleep(std.time.millis(50)); continue } }
             match move conns.try_send(move fd) {
@@ -43,6 +44,7 @@ pub fn serve_on(hub: Shared<Mutex<State>>, listener: std.os.Fd) needs { Outside,
         back.join_ok()
         films.join_ok()
         lists.join_ok()
+        takes.join_ok()
     }
 }
 

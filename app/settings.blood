@@ -1,0 +1,148 @@
+/// The settings page: providers, playback and updates.
+namespace blood_iptv.app
+
+/// Has to match the version in `package.blood`.
+pub const VERSION: str = "0.5.0"
+priv const LATEST: str = "https://api.github.com/repos/RMoura98/blood-iptv/releases/latest"
+
+/// A provider as the settings page lists it.
+pub struct Supplier { pub name: str, pub line: str, pub bad: bool }
+
+/// A set of providers to try, and which of them the viewer just typed in.
+pub struct Login { pub cfg: blood_iptv.Config, pub at: Option<u64> }
+
+/// The provider's own name, or its server.
+pub fn name_of(p: blood_iptv.Provider) -> str { if p.name.len() > 0 { p.name.clone() } else { blood_iptv.safe_name(p.url) } }
+
+/// What went wrong with a try, or nothing. A new login has to work by itself; at the start one good provider is enough.
+pub fn verdict(c: blood_iptv.Catalog, at: Option<u64>) -> str {
+    if at is .Some(i) && i < c.accounts.len() && !c.accounts[i].loaded {
+        let k: u64 = 0
+        for j in 0..i { if !c.accounts[j].loaded { k += 1 } }
+        return if k < c.problems.len() { c.problems[k].clone() } else { "it didn't answer" }
+    }
+    if c.stations.len() > 0 { "" } else if c.problems.len() > 0 { c.problems[0].clone() } else { "it has no live channels" }
+}
+
+/// How each provider is doing.
+pub fn suppliers(cfg: blood_iptv.Config, c: blood_iptv.Catalog) -> Vec<Supplier> {
+    let counts: Vec<u64> = Vec.filled(cfg.providers.len(), 0)
+    for i in 0..c.stations.len() {
+        let seen: Vec<u64> = []
+        for s in c.stations[i].sources { if s.provider < counts.len() && !seen.contains(s.provider) { seen.push(s.provider); counts[s.provider] += 1 } }
+    }
+    let out: Vec<Supplier> = []
+    for i in 0..cfg.providers.len() {
+        let p = cfg.providers[i].clone()
+        let bad = i >= c.accounts.len() || !c.accounts[i].loaded
+        let kind = if p.kind == "m3u" { "Playlist" } else { "Xtream" }
+        out.push(Supplier { name: name_of(p), bad, line: if bad { "$kind · didn't answer last time" } else { "$kind · ${counts[i]} channel${if counts[i] == 1 { "" } else { "s" }}" } })
+    }
+    out
+}
+
+/// Whether version `a` came after `b`. Anything that isn't a plain version never does.
+pub fn newer(a: str, b: str) -> bool {
+    let x = parts_of(a)
+    let y = parts_of(b)
+    if x.len() != 3 || y.len() != 3 { return false }
+    for i in 0..3 { if x[i] != y[i] { return x[i] > y[i] } }
+    false
+}
+
+priv fn parts_of(v: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let plain = if v.starts_with("v") { v[1..v.len()].clone() } else { v.clone() }
+    for p in plain.split(".") { out.push(std.num.parse_u64(p) catch { _ => return [] }) }
+    out
+}
+
+/// Asks GitHub for the newest version each time the window wants to know.
+priv fn watch_updates(post: Shared<Mutex<Desktop>>, checks: std.sync.Channel<u64>) needs { blood_iptv.Outside } {
+    loop {
+        let _ = checks.recv() catch { _ => return }
+        let tag = ""
+        let text = blood_iptv.pull_text(LATEST, blood_iptv.Via { agent: "Blood-IPTV" }, 4 * 1024 * 1024) ?? ""
+        if (try std.json.Value.parse(text)) is .Ok(v) { tag = blood_iptv.loose_text(v, "tag_name") }
+        Shared.with_mutex(post, { mut p => p.latest = tag.clone(); p.checked += 1 })
+    }
+}
+
+priv fn card(mut v: ui.View<Msg>, key: str, title: str, body: |mut ui.View<Msg>| -> ()) {
+    let c = paint()
+    let head = v.style(words(c.dim, 12.5, ui.FACE_SEMIBOLD))
+    let box_style = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x231f27, 1.0)), radius: 16.0 })
+    v.col(key, ui.Box { gap: 8.0 }) { mut v =>
+        v.row("h", ui.Box { pad: ui.Insets.xy(6.0, 0.0) }) { mut v => v.text("t", title, head) }
+        v.col("body", ui.Box { pad: ui.Insets.xy(16.0, 6.0), style: box_style }) { mut v => body(mut v) }
+    }
+}
+
+/// One setting: its name and small print on the left, and its control on the right.
+priv fn setting(mut v: ui.View<Msg>, key: str, name: str, note: str, bad: bool, control: |mut ui.View<Msg>| -> ()) {
+    let c = paint()
+    let big = v.style(words(c.ink, 14.0, ui.FACE_MEDIUM))
+    let small = v.style(words(if bad { c.blood } else { c.dim }, 12.0, ui.FACE_REGULAR))
+    v.row(key, ui.Box { h: .Fixed(54.0), align: .Center, gap: 8.0 }) { mut v =>
+        v.col("words", ui.Box { gap: 3.0 }) { mut v =>
+            line(mut v, "n", name, 280.0, big, ui.Font.sized(14.0, ui.FACE_MEDIUM))
+            line(mut v, "s", note, 280.0, small, ui.Font.sized(12.0, ui.FACE_REGULAR))
+        }
+        control(mut v)
+    }
+}
+
+pub fn settings_page(s: Desk, mut v: ui.View<Msg>) {
+    let c = paint()
+    let ground = v.style(ui.Style { bg: .Some(c.ground) })
+    let big = v.style(words(c.ink, 24.0, ui.FACE_SEMIBOLD))
+    let bad = v.style(words(c.blood, 13.0, ui.FACE_MEDIUM))
+    let side = std.num.max((v.vp().w - 580.0) / 2.0, 16.0)
+    v.scroll("page", ui.Box { h: .Fill, style: ground }) { mut v =>
+        v.col("in", ui.Box { gap: 22.0, pad: ui.Insets.xy(side, 44.0) }) { mut v =>
+            v.row("head", ui.Box { align: .Center }) { mut v =>
+                v.text("title", "Settings", big)
+                v.space()
+                if s.rows.len() > 0 { chip(mut v, "done", "Done", true, .Leave) }
+            }
+            if s.problem.len() > 0 { v.text_box("bad", s.problem, .Fill, .Hug, bad) }
+            card(mut v, "providers", "Providers") { mut v =>
+                for i in 0..s.suppliers.len() {
+                    let p = s.suppliers[i].clone()
+                    let sure = s.dropping is .Some(k) && k == i
+                    setting(mut v, "p$i", p.name, p.line, p.bad) { mut v =>
+                        quiet(mut v, "edit", "Edit", .EditProvider(i))
+                        if sure { chip(mut v, "sure", "Remove it", true, .DropProvider(i)) } else { quiet(mut v, "drop", "Remove", .DropProvider(i)) }
+                    }
+                }
+                setting(mut v, "more", if s.suppliers.len() == 0 { "No provider yet" } else { "Use another one too" }, "Channels both have become one row.", false) { mut v =>
+                    if s.suppliers.len() > 0 { quiet(mut v, "again", "Reload channels", .Reload) }
+                    quiet(mut v, "add", "Add provider", .AddProvider)
+                }
+            }
+            card(mut v, "playback", "Playback") { mut v =>
+                setting(mut v, "quality", "Quality", "Used when a channel has it.", false) { mut v =>
+                    chip(mut v, "auto", "Auto", s.quality.len() == 0, .Prefer(""))
+                    for q in ["4K", "Full HD", "HD", "SD"] { chip(mut v, q, q, s.quality == q, .Prefer(q.clone())) }
+                }
+                setting(mut v, "rewind", "Rewind live TV", "Disk space per channel, ${s.cfg.max_buffer_gb} GB at most", false) { mut v =>
+                    for m in [30u64, 60, 120] { chip(mut v, "m$m", "${if m < 60 { "$m min" } else { "${m / 60} h" }} · ${disk_for(m, s.memory.weight)}", s.cfg.buffer_minutes == m, .Rewind(m)) }
+                }
+            }
+            card(mut v, "updates", "Updates") { mut v =>
+                setting(mut v, "auto", "Check for updates", "Asks GitHub once a day. Nothing installs by itself.", false) { mut v =>
+                    chip(mut v, "on", "On", s.memory.updates, .CheckUpdates(true))
+                    chip(mut v, "off", "Off", !s.memory.updates, .CheckUpdates(false))
+                }
+                setting(mut v, "now", "Blood IPTV $VERSION", s.checked, false) { mut v =>
+                    if s.newest.len() > 0 { chip(mut v, "get", "Get ${s.newest}", true, .GetUpdate) }
+                    quiet(mut v, "check", "Check now", .CheckNow)
+                }
+            }
+            card(mut v, "support", "Support") { mut v =>
+                setting(mut v, "sponsor", "Support Blood IPTV", "It's free. Sponsors keep it going.", false) { mut v => chip(mut v, "go", "Sponsor on GitHub", true, .Support) }
+            }
+        }
+    }
+    v.key(ui.KeyIn.Escape, ui.Mods {}, .Leave)
+}

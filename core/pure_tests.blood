@@ -86,7 +86,60 @@ test "a variant playlist picks the best quality" {
 test "a live playlist lists its parts" {
     let l = parse_hls("#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:70\n#EXTINF:4,\na.ts\n#EXTINF:4,\nb.ts\n")
     assert l.first == 70 && l.target_s == 4 && l.parts.len() == 2 && !l.ended
-    assert parse_hls("#EXT-X-KEY:METHOD=AES-128,URI=x\na.ts").unsupported.len() > 0
+}
+
+/// Bytes from hex digits.
+priv fn unhex(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..s.len() / 2 { out.push(((std.enc.hex_nibble(s.byte(i * 2)) ?? 0) << 4) | (std.enc.hex_nibble(s.byte(i * 2 + 1)) ?? 0)) }
+    out
+}
+
+test "encrypted bytes open whatever way they arrive" {
+    // Made with OpenSSL: a hundred bytes counting up in sevens.
+    let sealed = unhex("7f807b311707f722e7e237b65a78a537b527ff950cafb2b093d2d2052cf27fd49d481d5ef9b116b36e7b5b1253e8c49cf6e2333bbe8160bdb1f55df6aa8b415a6cfefc86152e49740ab054b204dc276bda613bc737f333c2fe1a200855b92ce43a25e51104bc32fef0d27def3a01299f")
+    let plain: Vec<u8> = []
+    for i in 0..100u64 { plain.push((i * 7 % 256).to_u8()) }
+    let iv = unhex("000102030405060708090a0b0c0d0e0f")
+    for step in [1u64, 15, 16, 33, 112] {
+        let .Some(u) = Unlocker.new(unhex("2b7e151628aed2a6abf7158809cf4f3c"), iv) else { assert false; return }
+        let got: Vec<u8> = []
+        let at: u64 = 0
+        while at < sealed.len() {
+            let to = std.num.min(at + step, sealed.len())
+            for b in u.feed(sealed.slice(at, to)) { got.push(b) }
+            at = to
+        }
+        if u.finish() is .Some(rest) { for b in rest { got.push(b) } } else { assert false }
+        assert got == plain
+    }
+    // A wrong key, a part cut short, and keys of the wrong size.
+    let .Some(bad) = Unlocker.new(iv, iv) else { assert false; return }
+    let _ = bad.feed(sealed)
+    assert bad.finish() is .None
+    let .Some(cut) = Unlocker.new(unhex("2b7e151628aed2a6abf7158809cf4f3c"), iv) else { assert false; return }
+    let _ = cut.feed(sealed.slice(0, 90))
+    assert cut.finish() is .None
+    assert Unlocker.new([], iv) is .None
+}
+
+test "key lines hold until the next one" {
+    let l = parse_hls("#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:258\na.ts\n#EXT-X-KEY:METHOD=AES-128,URI=\"k,1?IV=2\",IV=0x0102\nb.ts\nc.ts\n#EXT-X-KEY:METHOD=AES-128,URI=\"k2\",KEYFORMAT=\"identity\"\nd.ts\n#EXT-X-KEY:METHOD=NONE\ne.ts\n")
+    assert l.unsupported == "" && l.parts.len() == 5 && l.keys.len() == 5
+    assert l.keys[0] is .None && l.keys[4] is .None && l.keys[1] == l.keys[2]
+    if l.keys[1] is .Some(k) { assert k.url == "k,1?IV=2" && k.iv == unhex("00000000000000000000000000000102") } else { assert false }
+    if l.keys[3] is .Some(k) { assert k.url == "k2" && k.iv.len() == 0 } else { assert false }
+    assert part_block(258) == unhex("00000000000000000000000000000102")
+}
+
+test "other encryption is refused in plain words" {
+    assert parse_hls("#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"k\"\na.ts").unsupported.contains("isn't supported")
+    assert parse_hls("#EXT-X-KEY:METHOD=AES-128,URI=\"k\",KEYFORMAT=\"com.apple.streamingkeydelivery\"\na.ts").unsupported.contains("isn't supported")
+    assert parse_hls("#EXT-X-KEY:METHOD=AES-128\na.ts").unsupported.len() > 0
+    assert parse_hls("#EXT-X-KEY:METHOD=AES-128,URI=\"k\",IV=0xzz\na.ts").unsupported.len() > 0
+    // One way in is enough, whatever order they are listed in.
+    let both = parse_hls("#EXT-X-KEY:METHOD=AES-128,URI=\"k\"\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"d\",KEYFORMAT=\"com.widevine\"\na.ts")
+    assert both.unsupported == "" && both.keys[0] is .Some(_)
 }
 
 test "rewinding finds the right piece" {
@@ -233,4 +286,304 @@ test "a playlist says where its guide is" {
     assert guide_links("#EXTM3U url-tvg=\"http://a/g.xml.gz, http://b/g.xml\"\n#EXTINF:-1,A\nhttp://h/a") == ["http://a/g.xml.gz", "http://b/g.xml"]
     assert guide_links("#EXTM3U x-tvg-url=\"https://a/g\"") == ["https://a/g"] && guide_links("#EXTM3U\n").len() == 0
     assert guide_beside("http://h/get.php?username=a&password=b&type=m3u_plus") == "http://h/xmltv.php?username=a&password=b&type=m3u_plus"
+}
+
+priv fn some_take(id: u64, start: i64, stop: i64) -> Take { Take { id, station: 5, channel: "A", title: "T", start, stop, file: "t.ts" } }
+
+test "recordings make safe file names" {
+    assert file_name("Alien: Covenant / Part?") == "Alien Covenant Part" && file_name("Não é") == "Não é" && file_name("..") == "Recording"
+}
+
+test "a recording's playlist grows, then ends" {
+    let t = some_take(1, 0, 10)
+    t.parts = [TakePart { at: 0, len: 9, ms: 2000, jump: false }, TakePart { at: 9, len: 9, ms: 1500, jump: true }]
+    let a = take_playlist(t, "/x/")
+    assert a.contains("EVENT") && !a.contains("ENDLIST") && a.contains("#EXT-X-DISCONTINUITY\n#EXTINF:1.500,\n/x/1.ts")
+    t.over = true
+    assert take_playlist(t, "/x/").contains("ENDLIST") && t.size() == 18 && t.ms() == 3500
+}
+
+test "a recording takes the only connection, and keeps it" {
+    let c = Catalog.empty()
+    c.accounts.push(Account { limit: 1, offset_s: 0, loaded: true, root: "" })
+    let s = State.new(Config { username: "a", password: "b", providers: [Provider { url: "http://h" }] }, move c)
+    s.wall_s = 100
+    let _ = s.join(9, 1, 0)
+    s.lives[0].provider = .Some(0)
+    s.lives[0].clients = 1
+    assert s.claim(0, 1, 9, 0) == .Granted
+    // Someone else can't have it, but a recording can.
+    assert s.claim(0, 2, 5, 0) == .Refused
+    s.takes = [some_take(1, 50, 200)]
+    assert s.claim(0, 2, 5, 0) == .Wait && s.lives[0].stop
+    let _ = try s.lives.remove(0)
+    let _ = s.join(5, 1, 0)
+    s.lives[0].provider = .Some(0)
+    assert s.claim(0, 1, 9, 60_000_000_000) == .Refused && !s.lives[0].stop
+    s.end_take(1, 100)
+    assert s.takes.len() == 0 && s.claim(0, 1, 9, 60_000_000_000) == .Wait
+}
+
+test "raised letters are read as plain ones" {
+    let plain = label("PT: Sport TV 1 FHD", "", "PT")
+    for n in ["Sport TV 1 ᴸᴼᵂ", "Sport TV 1ᴸᴼᵂ", "Sport TV 1 ᴴᴰ", "SPORT TV 1 ᶠᴴᴰ", "Sport TV 1 ⁴ᴷ ᴴᴱⱽᶜ", "Sport TV 1 ʟᴏᴡ", "Sport TV 1 ʰᵈ"] { assert label(n, "", "PT").key == plain.key }
+    assert label("Sport TV 1 ᴸᴼᵂ", "", "PT").quality == "SD" && label("Sport TV 1 ᴸᴼᵂ", "", "PT").title == "Sport TV 1"
+    assert label("Sport TV 2 ᴸᴼᵂ", "", "PT").key != plain.key && label("Não ᴴᴰ", "", "PT").title == "Não"
+    assert label("⚡ Sport Tv 👶🏽", "", "PT").title == "Sport Tv" && label("Кино 日本", "", "").title == "Кино 日本"
+}
+
+/// One MKV element with an eight-byte size.
+priv fn mkv(id: [u8], body: [u8]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(id); b.push_u64_be(1u64 << 56 | body.len()); b.push_bytes(body)
+    b.view_of().to_vec()
+}
+
+/// `len` bytes at `at`, fewer at the end.
+priv fn bit_of(film: [u8], at: u64, len: u64) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    let from = std.num.min(at, film.len())
+    b.push_bytes(film[from..std.num.min(from + len, film.len())])
+    b
+}
+
+/// One picture: `off` from its cluster's time, alone or in a group.
+priv fn mkv_picture(off: u64, key: bool, group: bool, n: u64) -> Vec<u8> {
+    let b: Vec<u8> = [0x81, (off >> 8 & 255).to_u8(), (off & 255).to_u8(), if key && !group { 0x80 } else { 0 }]
+    for i in 0..200 + n % 7 * 300 { b.push((n + i).to_u8()) }
+    if !group { return mkv([0xa3], b) }
+    let g = mkv([0xa1], b)
+    if !key { for x in mkv([0xfb], [1]) { g.push(x) } }
+    mkv([0xa0], g)
+}
+
+test "a film without an index is cut the same way from any side" {
+    // Three minutes, four pictures a second. Clusters last five seconds and keyframes come every
+    // seven, so most lie inside a cluster.
+    for shape in 0..3u64 {
+        let film = mkv([0x1a, 0x45, 0xdf, 0xa3], [0x42, 0x82, 0x81, 0x61])
+        let track = mkv([0xae], [0xd7, 0x81, 1, 0x86, 0x8f, 0x56, 0x5f, 0x4d, 0x50, 0x45, 0x47, 0x34, 0x2f, 0x49, 0x53, 0x4f, 0x2f, 0x41, 0x56, 0x43])
+        for x in [0x18u8, 0x53u8, 0x80u8, 0x67u8, 0x01u8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8] { film.push(x) }
+        for x in mkv([0x16, 0x54, 0xae, 0x6b], track) { film.push(x) }
+        for c in 0..36u64 {
+            let ms = c * 5000
+            let body: Vec<u8> = if shape == 1 { [0xbf, 0x84, 1, 2, 3, 4] } else { [] }
+            for x in mkv([0xe7], [(ms >> 16 & 255).to_u8(), (ms >> 8 & 255).to_u8(), (ms & 255).to_u8()]) { body.push(x) }
+            for i in 0..20u64 { let n = c * 20 + i; for x in mkv_picture(i * 250, n % 28 == 0, shape == 1, n) { body.push(x) } }
+            for x in mkv([0x1f, 0x43, 0xb6, 0x75], body) { film.push(x) }
+            // Rubbish between two clusters.
+            if shape == 2 && c == 20 { for _i in 0..500u64 { film.push(0) } }
+        }
+        let m = open_reel({ at, len => .Some(bit_of(film, at, len)) }, { => film.len() })
+        assert m.trouble == "" && m.parts.len() == 15
+        let total: u64 = 0
+        for k in 0..15u64 {
+            let a = m.find({ at, len => .Some(bit_of(film, at, len)) }, k, false) ?? Mark { at: 0, cluster: 0, known: false }
+            let z = m.find({ at, len => .Some(bit_of(film, at, len)) }, k + 1, true) ?? Mark { at: 0, cluster: 0, known: false }
+            assert a.known && z.at > a.at
+            let f = frames(film[a.at..z.at], 1, 1_000_000, a.cluster)
+            // The last keyframe up to the cut.
+            assert f.len() > 0 && f[0].ns == k * 12 / 7 * 7 * SECOND_NS
+            total += f.len()
+        }
+        assert total == 720
+    }
+}
+
+test "a film without pictures or an index says so" {
+    let film = mkv([0x1a, 0x45, 0xdf, 0xa3], [0x42, 0x82, 0x81, 0x61])
+    for x in mkv([0x18, 0x53, 0x80, 0x67], mkv([0xec], [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])) { film.push(x) }
+    let m = open_reel({ at, len => .Some(bit_of(film, at, len)) }, { => film.len() })
+    assert m.trouble.len() > 0
+}
+
+test "Windows is told of a long past, and the real pieces keep their numbers" {
+    let s = State.new(Config { username: "u", password: "p", providers: [] }, Catalog.empty())
+    let _ = s.join(5, 1, 1)
+    let l = s.lives[0].clone()
+    l.segments = [Segment { seq: 3, at_ms: 1000, duration_ms: 1500, bytes: 1, jump: false }, Segment { seq: 4, at_ms: 2500, duration_ms: 3000, bytes: 1, jump: false }]
+    let a = playlist(l, "/x", true, true)
+    assert a.contains("/past/${PAST - 1}\n#EXT-X-PROGRAM-DATE-TIME")
+    assert a.contains("#EXT-X-START:TIME-OFFSET=-4.500,")
+    assert !playlist(l, "/x", false, false).contains("/past/")
+}
+
+test "curl's settings can't be broken out of" {
+    assert curl_config("https://h/a b", Via {}) == "url = \"https://h/a b\"\nuser-agent = \"$AGENT\"\n"
+    let odd = curl_config("https://h/\"\nproxy = \"x\\", Via { agent: "A\tB", referer: "r\r\"" })
+    assert odd == "url = \"https://h/\\\"\\nproxy = \\\"x\\\\\"\nuser-agent = \"A\\tB\"\nreferer = \"r\\r\\\"\"\n"
+}
+
+priv fn guided(name: str, provider: u64, epg_id: str) -> Offer {
+    let o = offer(name)
+    o.epg_id = epg_id.clone()
+    o.source.provider = provider
+    o
+}
+
+priv fn show(id: str, title: str) -> str { "<programme start=\"20261230200000\" channel=\"$id\" stop=\"20261230210000\"><title>$title</title></programme>" }
+
+test "every provider's guide goes into one, and shared ids stay apart" {
+    let c = Catalog.empty()
+    c.add(guided("PT: RTP 1", 0, "1"), "")
+    c.add(guided("PT: SIC", 0, "Sic.pt"), "")
+    c.add(guided("PT: SIC HD", 1, "sic"), "")
+    c.add(guided("PT: TVI", 1, "1"), "")
+    c.add(guided("PT: RTP 2", 1, "wrong"), "")
+    c.add(guided("PT: Porto", 2, "porto.pt"), "")
+    c.add(guided("PT: Bola", 2, "2"), "")
+    c.settle()
+    let cfg = Config { username: "a", password: "b", providers: [Provider { url: "http://h" }, Provider { url: "http://i" }, Provider { kind: "m3u", url: "http://j" }] }
+    for i in 0..3u64 { c.accounts.push(Account { limit: 1, offset_s: 0, loaded: true, root: "" }) }
+    let ids = c.guide_ids()
+    assert ids[0] == "1" && ids[1] == "Sic.pt" && ids[2] == "1.${c.stations[2].id}"
+    let one = "<tv><channel id=\"1\"/>${show("1", "One")}${show("SIC.PT", "Two")}${show("2", "No")}${show("porto.pt", "Borrowed")}</tv>"
+    let two = "<tv><channel id=\"r2\"><display-name>RTP 2 HD</display-name></channel>${show("sic", "Again")}${show("1", "Three")}${show("r2", "By name")}<programme channel=\"1\"><title>cut"
+    // Every possible cut, including through the middle of a tag.
+    let m = GuideMerger.new(c)
+    let out = m.head(c)
+    let files: Vec<(u64, str)> = [(0, one), (1, two)]
+    for f in files {
+        m.next_file(cfg, c, f.0)
+        let b = std.bytes.of_str(f.1)
+        for i in 0..b.len() { out.push(m.feed(b[i..i + 1])); if i % 7 == 0 { out.push(m.drain()) } }
+        out.push(m.drain())
+    }
+    let want: Vec<str> = []
+    for x in [(ids[0].clone(), "One"), (ids[1].clone(), "Two"), (ids[4].clone(), "Borrowed"), (ids[2].clone(), "Three"), (ids[3].clone(), "By name")] { want.push("${show(x.0, x.1)}\n") }
+    assert out == "${m.head(c)}${std.text.join(want, "")}"
+}
+
+test "a sloppy guide can't spoil the others" {
+    assert (sound_xml("<p a='x>y'>A & B &amp; &nbsp; &#233;&#0;<i/><![CDATA[<&]]></p>") ?? "") == "<p a='x>y'>A &amp; B &amp; &amp;nbsp; &#233;&amp;#0;<i/><![CDATA[<&]]></p>"
+    for bad in ["<p><t>x</p>", "<p>a < b</p>", "<p>x</p></p>", "<p>", "<p>1</p><p>2</p>"] { assert sound_xml(bad) is .None }
+    assert guide_text([0x4e, 0xe3, 0x6f]) == "Não" && guide_text(std.bytes.of_str("Não")) == "Não"
+    assert xml_text("A & \"B\" <c>") == "A &amp; &quot;B&quot; &lt;c&gt;"
+}
+
+test "a fragmented-MP4 playlist says what each part needs" {
+    let l = parse_hls("#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MAP:URI=\"a,1.mp4\"\na.m4s\n#EXT-X-MAP:URI=\"b.mp4\"\nb.m4s\n")
+    assert l.maps == ["a,1.mp4", "b.mp4"] && l.parts.len() == 2 && l.unsupported == ""
+    assert parse_hls("#EXTINF:4,\na.ts\n").maps == [""]
+    assert parse_hls("#EXT-X-MAP:URI=\"a.mp4\",BYTERANGE=\"9@0\"\n#EXT-X-BYTERANGE:9@9\na.mp4\n").unsupported.len() > 0
+}
+
+test "sound that comes apart is found" {
+    let media = "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"lo\",URI=\"lo.m3u8\"\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"hi\",URI=\"en.m3u8\"\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"hi\",DEFAULT=YES,URI=\"pt.m3u8\"\n"
+    let l = parse_hls("#EXTM3U\n$media#EXT-X-STREAM-INF:BANDWIDTH=1,AUDIO=\"lo\"\na.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=9,AUDIO=\"hi\"\nb.m3u8\n")
+    assert l.variant == "b.m3u8" && l.sound == "pt.m3u8"
+    assert parse_hls("#EXTM3U\n$media#EXT-X-STREAM-INF:BANDWIDTH=1\na.m3u8\n").sound == ""
+}
+
+test "broken MP4 is refused, not trusted" {
+    let r = Rewrap.new(false)
+    let out = std.bytes.Bytes.new()
+    assert r.setup(0, [], mut out).len() > 0
+    // A box that claims to be far longer than the file.
+    assert r.setup(0, [0xff, 0xff, 0xff, 0xff, 'm', 'o', 'o', 'v', 0, 0], mut out).len() > 0
+    r.feed(0, [0, 0, 0, 9, 'm', 'o', 'o', 'f', 1], mut out)
+    assert out.len() == 0
+}
+
+test "MPEG-TS tables carry the right checksum" {
+    // The usual table for one programme, as every broadcaster sends it.
+    assert checksum([0x00, 0xb0, 0x0d, 0x00, 0x01, 0xc1, 0x00, 0x00, 0x00, 0x01, 0xf0, 0x00]) == 0x2ab1_04b2
+}
+
+test "odd requests and dates are refused, not fatal" {
+    let head = plain_ascii([0x47, 0x45, 0x54, 0x20, 0x2f, 0xc3, 0xa9, 0x20, 0x48, 0x0d, 0x0a, 0x61, 0x62, 0x63, 0x64, 0xc3, 0xa9, 0x3a, 0x31, 0xff])
+    assert head == "GET /?? H\r\nabcd??:1?"
+    assert (if parse_ask(head) is .Some(a) { a.path } else { "" }) == "/"
+    assert parse_range("bytes=0-18446744073709551615", 100) == (0, 100) && parse_range("bytes=10-19", 100) == (10, 20)
+    assert clock_text_seconds("2026-12-3é 20:00:00") is .None && clock_text_seconds("2026-12-30 20:00:00") is .Some(_)
+    assert xmltv_seconds("202612302000 +é1é") is .None && xmltv_seconds("202612302000 +0100") is .Some(_)
+}
+
+test "a device that keeps guessing has to wait" {
+    let s = State.new(Config { username: "a", password: "b", providers: [] }, Catalog.empty())
+    let minute = 60 * SECOND_NS
+    let far: u32 = 0xc0a8_0105
+    for _i in 0..GUESSES - 1 { assert s.knock(far, false, minute) is .None }
+    assert s.knock(far, true, minute) is .None
+    assert s.knock(far, false, minute) == Option<bool>.Some(true)
+    // Now the right password doesn't help either, but other devices carry on.
+    assert s.knock(far, true, minute) == Option<bool>.Some(false) && s.knock(far + 1, true, minute) is .None
+    assert s.knock(far, true, minute * 2) is .None
+    for _i in 0..GUESSES * 2 { assert s.knock(0x7f00_0001, false, minute) is .None }
+}
+
+test "a guide that never closes a programme doesn't fill the memory" {
+    let r = GuideReader.new(["a"], 0, LATEST)
+    r.feed(std.bytes.of_str("<programme channel=\"a\">"))
+    let junk: Vec<u8> = Vec.filled(1024 * 1024, 32)
+    for _i in 0..12u64 { r.feed(junk) }
+    r.drain()
+    assert r.rest.len() <= 5 * 1024 * 1024
+}
+
+test "only HEVC pieces go to the app as MP4" {
+    let s = State.new(Config { username: "u", password: "p", providers: [] }, Catalog.empty())
+    let _ = s.join(1, 0, 0)
+    for i in 0..6u64 { let _ = s.append(0, Segment { seq: i, at_ms: 0, duration_ms: 2000, bytes: 1, jump: i == 2 || i == 4, head: if i == 2 || i == 3 { 1 } else { 0 } }, 60_000, 1000) }
+    let a = playlist(s.lives[0], "/x", false, true)
+    assert a.contains("VERSION:7") && a.contains("/0.ts\n") && a.contains("/3.m4s\n") && a.contains("/4.ts\n") && !a.contains("/2.ts\n")
+    assert a.split("#EXT-X-MAP:URI=\"/x/1/1.mp4\"\n").len() == 2
+    let b = playlist(s.lives[0], "/x", false, false)
+    assert b.contains("VERSION:3") && !b.contains("MAP") && !b.contains("m4s")
+}
+
+test "pieces that aren't HEVC are left alone" {
+    assert wrap_head([]).len() == 0
+    let junk: Vec<u8> = Vec.filled(1880, 0x47)
+    assert wrap_head(junk).len() == 0
+    let _ = wrap_piece(junk, junk, 0, 0)
+}
+
+test "sound frames give their length" {
+    let mp2 = beat_head([0xff, 0xfd, 0xa4, 0x00, 0, 0, 0, 0], "A_MPEG/L3") ?? (0, 0, 0, 0)
+    assert mp2.0 == 576 && mp2.1 == 1152 && mp2.2 == 48_000
+    let ac3 = beat_head([0x0b, 0x77, 0, 0, 0x1c, 0x40, 0, 0], "A_AC3") ?? (0, 0, 0, 0)
+    assert ac3.0 == 1536 && ac3.1 == 1536
+    assert beat_head([0, 0, 0, 0, 0, 0, 0, 0], "A_AAC") is .None
+}
+
+test "times carry on when the stream's clock wraps" {
+    let top: u64 = 8_589_934_592
+    assert straight(100, 50, 0) == 100 && straight(50, 100, 0) == 50
+    assert straight(10, top - 10, 0) == top + 10 && straight(top - 10, 10, 1) == top - 10
+}
+
+test "a copy with 50 pictures a second goes first" {
+    let full = label("PT: SPORT TV 1 FHD", "", "PT")
+    let swift = label("PT: SPORT TV 1 HD 50FPS", "", "PT")
+    let joined = label("PT: SPORT TV 1 720P50", "", "PT")
+    assert swift.key == full.key && joined.key == full.key
+    assert swift.quality == "HD" && swift.rank > full.rank && joined.rank > full.rank
+    assert label("PT: SPORT TV 1 SD 50FPS", "", "PT").rank < full.rank
+}
+
+test "a clock that steps back a little moves nothing" {
+    let c = Cutter.new(2000)
+    for now in [900_000u64, 903_600, 902_000, 907_200] { tick(mut c, now) }
+    assert c.shift == 0 && c.ticks == 7200
+    // Going back far is another matter: carry on after what was shown.
+    tick(mut c, 90_000)
+    assert c.shift != 0
+}
+
+test "absurd numbers in a film without an index do no harm" {
+    let film = mkv([0x1a, 0x45, 0xdf, 0xa3], [0x42, 0x82, 0x81, 0x61])
+    for x in [0x18u8, 0x53u8, 0x80u8, 0x67u8, 0x01u8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8] { film.push(x) }
+    let info = mkv([0x2a, 0xd7, 0xb1], [255, 255, 255, 255, 255, 255, 255, 255])
+    for x in mkv([0x44, 0x89], [0x7f, 0xef, 255, 255, 255, 255, 255, 255]) { info.push(x) }
+    for x in mkv([0x15, 0x49, 0xa9, 0x66], info) { film.push(x) }
+    for x in mkv([0x16, 0x54, 0xae, 0x6b], mkv([0xae], [0xd7, 0x81, 1, 0x86, 0x8f, 0x56, 0x5f, 0x4d, 0x50, 0x45, 0x47, 0x34, 0x2f, 0x49, 0x53, 0x4f, 0x2f, 0x41, 0x56, 0x43])) { film.push(x) }
+    for t in [[0u8, 0, 0, 0, 0, 0, 0, 0], [255, 255, 255, 255, 255, 255, 255, 255], [0x7f, 0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0, 20]] {
+        let body = mkv([0xe7], t)
+        for x in mkv_picture(0xffff, true, false, 1) { body.push(x) }
+        for x in mkv_picture(0x7fff, true, true, 2) { body.push(x) }
+        for x in mkv([0x1f, 0x43, 0xb6, 0x75], body) { film.push(x) }
+    }
+    let m = open_reel({ at, len => .Some(bit_of(film, at, len)) }, { => film.len() })
+    for k in 0..m.parts.len() { let _ = m.find({ at, len => .Some(bit_of(film, at, len)) }, k, k % 2 == 0) }
 }

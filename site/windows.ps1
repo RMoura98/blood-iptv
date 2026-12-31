@@ -27,7 +27,12 @@
         $link = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path ([Environment]::GetFolderPath('Programs')) 'Blood IPTV.lnk'))
         $link.TargetPath = $exe
         $link.WorkingDirectory = $folder
+        # Windows remembers icons by file name, so the icon has a file of its own, named after how it looks.
+        $icon = Join-Path $folder 'play-drop.ico'
+        $link.IconLocation = if (Test-Path $icon) { $icon } else { "$exe,0" }
         $link.Save()
+        # Windows keeps old icons after an update until it is told to look again.
+        try { Start-Process ie4uinit.exe -ArgumentList '-show' -WindowStyle Hidden } catch {}
         Write-Host "Installed $exe"
         if (-not $env:BLOOD_IPTV_NO_OPEN) { Start-Process $exe }
     } finally {

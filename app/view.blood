@@ -1,8 +1,14 @@
 /// What the window looks like.
 namespace blood_iptv.app
 
-pub const SIDE: f32 = 320.0
-pub const BAR: f32 = 104.0
+/// The narrow rail on the far left, which is always there, and the list beside it.
+pub const RAIL: f32 = 64.0
+pub const SIDE: f32 = 292.0
+/// The picture is a rounded panel this far from the window's edges.
+pub const GAP: f32 = 10.0
+pub const ROUND: f32 = 18.0
+/// The colour around it.
+pub const FRAME: i32 = 0x1a171d
 
 @derive(Copy)
 priv struct Paint {
@@ -19,10 +25,10 @@ priv fn paint() -> Paint {
     Paint {
         ink: ui.Color.from_rgb(0xf4f1f3, 1.0)
         dim: ui.Color.from_rgb(0xa39ba4, 1.0)
-        faint: ui.Color.from_rgb(0x6d6670, 1.0)
-        ground: ui.Color.from_rgb(0x0f0d11, 1.0)
-        raised: ui.Color.from_rgb(0x1b181e, 1.0)
-        line: ui.Color.from_rgb(0x2b2730, 1.0)
+        faint: ui.Color.from_rgb(0x857d89, 1.0)
+        ground: ui.Color.from_rgb(0x1a171d, 1.0)
+        raised: ui.Color.from_rgb(0x2a262e, 1.0)
+        line: ui.Color.from_rgb(0x3a353f, 1.0)
         blood: ui.Color.from_rgb(0xe0263c, 1.0)
     }
 }
@@ -33,7 +39,14 @@ pub fn draw(s: Desk, mut v: ui.View<Msg>) {
     match s.phase {
         .Setup => setup(s, mut v)
         .Loading => loading(mut v)
-        .Ready => ready(s, mut v)
+        .Ready => if s.layered {
+            v.stack("all", ui.Box { h: .Fill }) { mut v =>
+                under(s, mut v)
+                ready(s, mut v)
+                v.on_input_masked(ui.InputMask.of(.Move), { move _e => .Send(.Moved) })
+            }
+        } else { ready(s, mut v) }
+        .Settings => settings_page(s, mut v)
     }
 }
 
@@ -61,7 +74,7 @@ priv fn entry(mut v: ui.View<Msg>, key: str, label: str, value: str, hint: str, 
     let name = v.style(words(c.dim, 12.0, ui.FACE_MEDIUM))
     let small = v.style(words(c.faint, 12.0, ui.FACE_REGULAR))
     let box_style = v.style(ui.Style {
-        bg: .Some(c.raised), border: .Some(c.line), border_w: 1.0, radius: 8.0
+        bg: .Some(c.raised), border: .Some(c.line), border_w: 1.0, radius: 12.0
         pad: ui.Insets.xy(10.0, 7.0), color: .Some(if value.len() > 0 { c.ink } else { c.faint })
     })
     v.col(key, ui.Box { gap: 6.0 }) { mut v =>
@@ -79,7 +92,8 @@ priv fn setup(s: Desk, mut v: ui.View<Msg>) {
         let bad = v.style(words(c.blood, 13.0, ui.FACE_MEDIUM))
         v.col("form", ui.Box { w: .Fixed(400.0), gap: 18.0 }) { mut v =>
             v.col("head", ui.Box { gap: 6.0 }) { mut v =>
-                v.text("title", "Connect your provider", big)
+                if s.cfg.providers.len() == 0 && !(s.editing is .Some(_)) { logo(mut v, "logo", c.ground); v.spacer("under", .Fixed(1.0), .Fixed(8.0)) }
+                v.text("title", if s.editing is .Some(_) { "Change provider" } else if s.cfg.providers.len() > 0 { "Add a provider" } else { "Connect your provider" }, big)
                 v.text("sub", if s.by_link { "Paste the playlist link they gave you." } else { "Use the Xtream login they gave you." }, small)
             }
             if s.by_link {
@@ -91,11 +105,12 @@ priv fn setup(s: Desk, mut v: ui.View<Msg>) {
                 entry(mut v, "user", "Username", s.username, "", "", .Username)
                 entry(mut v, "pass", "Password", s.password, "", "", .Password)
             }
-            if s.problem.len() > 0 { v.text("bad", s.problem, bad) }
+            if s.cfg.providers.len() > 0 { entry(mut v, "name", "Name (optional)", s.name, "My provider", "", .Name) }
+            if s.problem.len() > 0 { v.text_box("bad", s.problem, .Fill, .Hug, bad) }
             primary(mut v, "go", "Connect", .Connect)
             v.row("other", ui.Box { justify: .Center, gap: 16.0 }) { mut v =>
                 quiet(mut v, "swap", if s.by_link { "Use an Xtream login instead" } else { "Use a playlist link instead" }, .SwapKind)
-                if s.rows.len() > 0 { quiet(mut v, "back", "Cancel", .BackToTv) }
+                if s.cfg.providers.len() > 0 { quiet(mut v, "back", "Cancel", .Leave) }
             }
         }
     }
@@ -104,18 +119,38 @@ priv fn setup(s: Desk, mut v: ui.View<Msg>) {
 priv fn primary(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
     let c = paint()
     let st = v.style(ui.Style {
-        bg: .Some(c.blood), color: .Some(c.ink), radius: 8.0
+        bg: .Some(c.blood), color: .Some(c.ink), radius: 19.0
         hover_bg: .Some(ui.Color.over_srgb(c.blood, c.ink, 0.12)), pressed_bg: .Some(ui.Color.over_srgb(c.blood, c.ground, 0.2))
         font: ui.Font.aligned(14.0, ui.FACE_SEMIBOLD, .Center)
     })
     v.button_box(key, label, .Fill, .Fixed(38.0), st, move msg)
 }
 
+/// One line of text that ends in `…` when it doesn't fit in `room`.
+priv fn line(mut v: ui.View<Msg>, key: str, text: str, room: f32, style: ui.StyleId, font: ui.Font) {
+    let shown = text.replace("\n", " ")
+    if v.measure_text(shown, font) > room {
+        let lo: u64 = 0
+        let hi = shown.len()
+        // The longest beginning that fits, cut between characters.
+        while lo + 1 < hi {
+            let mid = (lo + hi) / 2
+            let cut = mid
+            while cut > lo && shown.byte(cut) >= 0x80 && shown.byte(cut) < 0xc0 { cut -= 1 }
+            if cut == lo { lo = mid; continue }
+            if v.measure_text("${shown[0..cut]}…", font) <= room { lo = cut } else { hi = cut }
+        }
+        while lo > 0 && lo < shown.len() && shown.byte(lo) >= 0x80 && shown.byte(lo) < 0xc0 { lo -= 1 }
+        shown = "${shown[0..lo].trim()}…"
+    }
+    v.text_box(key, shown, .Fill, .Hug, style)
+}
+
 priv fn quiet(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
     let c = paint()
     let st = v.style(ui.Style {
-        color: .Some(c.dim), hover_color: .Some(c.ink), radius: 6.0, pad: ui.Insets.xy(8.0, 5.0)
-        font: ui.Font.sized(12.5, ui.FACE_MEDIUM), hover_bg: .Some(c.raised)
+        color: .Some(c.dim), hover_color: .Some(c.ink), radius: 13.0, pad: ui.Insets.xy(10.0, 5.0), bg: .Some(c.raised)
+        font: ui.Font.sized(12.5, ui.FACE_MEDIUM), hover_bg: .Some(c.line)
     })
     v.button_styled(key, label, st, move msg)
 }
@@ -123,7 +158,7 @@ priv fn quiet(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
 priv fn tab(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg) {
     let c = paint()
     let st = v.style(ui.Style {
-        color: .Some(if on { c.ink } else { c.dim }), hover_color: .Some(c.ink), radius: 6.0
+        color: .Some(if on { c.ink } else { c.dim }), hover_color: .Some(c.ink), radius: 14.0
         bg: .Some(if on { c.raised } else { c.ground }), hover_bg: .Some(c.raised)
         font: ui.Font.aligned(12.5, ui.FACE_MEDIUM, .Center)
     })
@@ -132,7 +167,8 @@ priv fn tab(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg) 
 
 priv fn ready(s: Desk, mut v: ui.View<Msg>) {
     v.row("root", ui.Box { h: .Fill }) { mut v =>
-        if !s.wide { sidebar(s, mut v) }
+        if !s.wide { rail(s, mut v) }
+        if s.has_list() { sidebar(s, mut v) }
         stage(s, mut v)
     }
     v.key(ui.KeyIn.Space, ui.Mods {}, .Toggle)
@@ -141,10 +177,13 @@ priv fn ready(s: Desk, mut v: ui.View<Msg>) {
     v.key(ui.KeyIn.Left, ui.Mods { shift: true }, .Skip(-60))
     v.key(ui.KeyIn.Right, ui.Mods { shift: true }, .Skip(60))
     v.key(ui.KeyIn.Char { ch: 'g' }, ui.Mods {}, .Guide)
+    v.key(ui.KeyIn.Char { ch: 'r' }, ui.Mods {}, .Tape(0))
+    v.key(ui.KeyIn.Char { ch: 'b' }, ui.Mods {}, .Fold)
     v.key(ui.KeyIn.Up, ui.Mods {}, .Zap(-1))
     v.key(ui.KeyIn.Down, ui.Mods {}, .Zap(1))
     v.key(ui.KeyIn.Escape, ui.Mods {}, .Narrow)
     v.key(ui.KeyIn.Char { ch: 'f' }, ui.Mods {}, .Wide)
+    v.key(ui.KeyIn.Char { ch: 'i' }, ui.Mods {}, .Details)
     v.key(ui.KeyIn.Char { ch: 'm' }, ui.Mods {}, .Mute)
     v.key(ui.KeyIn.Char { ch: 'l' }, ui.Mods {}, .GoLive)
 }
@@ -152,21 +191,15 @@ priv fn ready(s: Desk, mut v: ui.View<Msg>) {
 priv fn sidebar(s: Desk, mut v: ui.View<Msg>) {
     let c = paint()
     let side = v.style(ui.Style { bg: .Some(c.ground) })
-    let find = v.style(ui.Style { bg: .Some(c.raised), border: .Some(c.line), border_w: 1.0, radius: 8.0, pad: ui.Insets.xy(10.0, 7.0), color: .Some(if s.query.len() > 0 { c.ink } else { c.faint }) })
+    let find = v.style(ui.Style { bg: .Some(c.raised), border: .Some(c.line), border_w: 1.0, radius: 16.0, pad: ui.Insets.xy(14.0, 7.0), color: .Some(if s.query.len() > 0 { c.ink } else { c.faint }) })
     let note = v.style(words(c.faint, 12.0, ui.FACE_REGULAR))
     let group = v.style(words(c.ink, 13.0, ui.FACE_SEMIBOLD))
     v.col("side", ui.Box { w: .Fixed(SIDE), h: .Fill, style: side }) { mut v =>
-        // Room for the Mac window's own buttons. Windows keeps them in a bar of their own.
-        v.spacer("bar", .Fill, .Fixed(if on_windows() { 12.0 } else { 40.0 }))
+        v.spacer("bar", .Fill, .Fixed(top_room()))
         if s.guide && s.channel() is .Some(r) { guide(s, r, mut v); return () }
         v.col("top", ui.Box { gap: 10.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
-            v.row("sections", ui.Box { gap: 4.0 }) { mut v =>
-                section(mut v, "tv", "TV", s.section is .Tv, .Go(.Tv))
-                section(mut v, "movies", "Movies", s.section is .Movies, .Go(.Movies))
-                section(mut v, "series", "Series", s.section is .Series, .Go(.Series))
-            }
-            v.field("find", match s.section { .Tv => "Search channels and programmes", .Movies => "Search movies", .Series => if s.series.len() > 0 { "Search episodes" } else { "Search series" } }, s.query, ui.FieldSpec { font: .Some(ui.Font.sized(13.5, ui.FACE_REGULAR)), style: find }) { move t => Msg.Search(move t) }
-            if s.series.len() == 0 {
+            v.field("find", match s.section { .Tv => "Search channels and programmes", .Movies => "Search movies", .Series => if s.series.len() > 0 { "Search episodes" } else { "Search series" }, .Tapes => "Search recordings" }, s.query, ui.FieldSpec { font: .Some(ui.Font.sized(13.5, ui.FACE_REGULAR)), style: find }) { move t => Msg.Search(move t) }
+            if s.series.len() == 0 && !(s.section is .Tapes) {
                 v.row("tabs", ui.Box { gap: 4.0 }) { mut v =>
                     tab(mut v, "all", "All", s.tab is .All, .Show(.All))
                     tab(mut v, "groups", "Groups", s.tab is .Groups, .Show(.Groups))
@@ -196,21 +229,79 @@ priv fn sidebar(s: Desk, mut v: ui.View<Msg>) {
                 if s.tab is .Groups && s.group is .None && s.query.len() == 0 && s.series.len() == 0 { groups(s, mut v) } else { channels(s, mut v) }
             }
         }
-        v.row("foot", ui.Box { align: .Center, pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
-            v.text("count", "${s.rows.len()} ${match s.section { .Tv => "channels", .Movies => "movies", .Series => if s.series.len() > 0 { "episodes" } else { "series" } }}", note)
+        v.row("foot", ui.Box { align: .Center, pad: ui.Insets.xy(14.0, 10.0) }) { mut v =>
+            v.text("count", "${s.rows.len()} ${match s.section { .Tv => "channels", .Movies => "movies", .Series => if s.series.len() > 0 { "episodes" } else { "series" }, .Tapes => if s.rows.len() == 1 { "recording" } else { "recordings" } }}", note)
             v.space()
-            quiet(mut v, "change", "Change provider", .ChangeProvider)
+            quiet(mut v, "support", "♥ Support", .Support)
         }
     }
 }
 
-priv fn section(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg) {
+/// The rail: every part of the app as an icon with its name. With the list folded away, the
+/// channels follow below as logos.
+priv fn rail(s: Desk, mut v: ui.View<Msg>) {
     let c = paint()
-    let st = v.style(ui.Style {
-        color: .Some(if on { c.ink } else { c.faint }), hover_color: .Some(c.ink), radius: 6.0, pad: ui.Insets.xy(6.0, 3.0)
-        font: ui.Font.sized(17.0, ui.FACE_SEMIBOLD)
-    })
-    v.button_styled(key, label, st, move msg)
+    let ground = v.style(ui.Style { bg: .Some(c.ground) })
+    let rule = v.style(ui.Style { bg: .Some(c.line) })
+    let plain = v.style(row_style(false))
+    let lit = v.style(row_style(true))
+    let small = v.style(ui.Style { color: .Some(c.dim), font: ui.Font.aligned(9.5, ui.FACE_REGULAR, .Center) })
+    let small_on = v.style(ui.Style { color: .Some(c.ink), font: ui.Font.aligned(9.5, ui.FACE_MEDIUM, .Center) })
+    let shade = v.style(ui.Style { gradient: .Some(ui.Gradient { from: ui.Color.from_rgb(0x1a171d, 0.0), to: c.ground, vertical: true }) })
+    let listed = s.has_list()
+    v.col("rail", ui.Box { w: .Fixed(RAIL), h: .Fill, align: .Center, style: ground }) { mut v =>
+        v.spacer("bar", .Fill, .Fixed(top_room()))
+        let _ = tool(mut v, "menu", if listed { "Hide the list" } else { "Show the list" }, .Menu, .Fold)
+        v.spacer("gap", .Fill, .Fixed(6.0))
+        let parts: [(str, str, Sign, Section); 4] = [("tv", "Live TV", .Tv, .Tv), ("movies", "Movies", .Film, .Movies), ("series", "Series", .Stack, .Series), ("tapes", "Recorded", .Tape, .Tapes)]
+        for p in parts { place_button(mut v, p.0, p.1, p.2, s.section == p.3 && !(s.guide && s.channel() is .Some(_)), .Go(p.3)) }
+        place_button(mut v, "guide", "Guide", .Guide, s.guide && s.channel() is .Some(_), .Guide)
+        // One lone logo helps nobody, so a filter that leaves less than two is passed over.
+        let few = s.shown.len() < 2
+        if !listed && s.section is .Tv && s.rows.len() > 0 {
+            v.spacer("g1", .Fixed(1.0), .Fixed(6.0))
+            v.row("rule", ui.Box { w: .Fixed(36.0), h: .Fixed(1.0), style: rule }) { mut _v => () }
+            v.spacer("g2", .Fixed(1.0), .Fixed(6.0))
+            v.stack("channels", ui.Box { h: .Fill }) { mut v =>
+            v.scroll("logos", ui.Box { h: .Fill, pad: ui.Insets.xy(5.0, 0.0) }) { mut v =>
+                for n in 0..std.num.min(if few { s.rows.len() } else { s.shown.len() }, LIST_MAX) {
+                    let r = s.rows[if few { n } else { s.shown[n] }].clone()
+                    let on = s.current is .Some(id) && id == r.id
+                    v.col_ix(r.id, ui.Box { h: .Fixed(42.0), align: .Center, justify: .Center, gap: 3.0, style: if on { lit } else { plain } }) { mut v =>
+                        v.on_click(.Play(r.id))
+                        v.describe_label(r.title)
+                        badge(s, r, 0.62, mut v)
+                        line(mut v, "name", r.title, RAIL - 14.0, if on { small_on } else { small }, ui.Font.sized(9.5, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }))
+                    }
+                }
+                v.spacer("last", .Fixed(1.0), .Fixed(16.0))
+            }
+            // What goes on below fades out instead of being cut off.
+            v.col("fade", ui.Box { h: .Fill, justify: .End }) { mut v =>
+                v.row("shade", ui.Box { h: .Fixed(22.0), style: shade }) { mut _v => () }
+            }
+            }
+        } else { v.spacer("rest", .Fixed(1.0), .Fill) }
+        v.spacer("g3", .Fixed(1.0), .Fixed(4.0))
+        place_button(mut v, "settings", if s.newest.len() > 0 { "Update" } else { "Settings" }, if s.newest.len() > 0 { .New } else { .Gear }, s.newest.len() > 0, .Settings)
+        v.spacer("end", .Fixed(1.0), .Fixed(8.0))
+    }
+}
+
+/// Room for the Mac window's own buttons. Windows keeps them in a bar of their own.
+pub fn top_room() -> f32 { if on_windows() || on_linux() { 10.0 } else { 38.0 } }
+
+/// A part of the app: an icon with its name below.
+priv fn place_button(mut v: ui.View<Msg>, key: str, label: str, sign: Sign, on: bool, move msg: Msg) {
+    let c = paint()
+    let st = v.style(row_style(on))
+    let name = v.style(words(if on { c.ink } else { c.dim }, 10.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }))
+    v.col(key, ui.Box { w: .Fixed(RAIL - 10.0), h: .Fixed(44.0), align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.describe_click_label(label)
+        v.canvas_static("sign", ui.Size { w: 25.5, h: 24.0 }) { mut b => paint_sign(mut b, sign, if on { c.ink } else { c.dim }, 0.75) }
+        v.text("name", label, name)
+    }
 }
 
 /// The channel's programmes, in place of the channel list.
@@ -224,7 +315,7 @@ priv fn guide(s: Desk, r: Row, mut v: ui.View<Msg>) {
     let dull = v.style(words(c.faint, 13.5, ui.FACE_REGULAR))
     let note = v.style(words(c.faint, 12.5, ui.FACE_REGULAR))
     let play = v.style(words(c.blood, 11.0, ui.FACE_REGULAR))
-    let still = v.style(ui.Style { radius: 7.0 })
+    let still = v.style(ui.Style { radius: 12.0 })
     let lively = v.style(row_style(false))
     let lit = v.style(row_style(true))
     v.col("ghead", ui.Box { gap: 10.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
@@ -256,11 +347,14 @@ priv fn guide(s: Desk, r: Row, mut v: ui.View<Msg>) {
             n += 1
             let airing = x.start <= now && now < x.stop
             let can = r.archive && x.start <= now
-            v.row_ix(i, ui.Box { h: .Fixed(38.0), align: .Center, gap: 10.0, pad: ui.Insets.xy(10.0, 0.0), style: if airing { lit } else if can { lively } else { still } }) { mut v =>
-                if can { v.on_click(.Watch(x.start)) }
+            v.row_ix(i, ui.Box { h: .Fixed(38.0), align: .Center, gap: 10.0, pad: ui.Insets.xy(10.0, 0.0), style: if airing { lit } else if can || x.start > now { lively } else { still } }) { mut v =>
+                let later = x.start > now
+                let set = s.tape_of(r.id, x.start) is .Some(_)
+                if can { v.on_click(.Watch(x.start)) } else if later { v.on_click(.Tape(x.start)) }
                 v.text("time", x.clock, time)
-                v.text_box("name", x.title, .Fill, .Hug, if airing { strong } else if over && !can { dull } else { plain })
+                line(mut v, "name", x.title, SIDE - 86.0 - (if can { 56.0 } else if later { if set { 76.0 } else { 52.0 } } else { 0.0 }), if airing { strong } else if over && !can { dull } else { plain }, ui.Font.sized(13.5, if airing { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }))
                 if can { v.text("go", if airing { "from start" } else { "▶" }, play) }
+                else if later { v.text("rec", if set { "● will record" } else { "record" }, if set { play } else { time }) }
             }
         }
         let text = if s.shows.len() == 0 { "Your provider has no guide for this channel." }
@@ -273,7 +367,7 @@ priv fn guide(s: Desk, r: Row, mut v: ui.View<Msg>) {
 priv fn row_style(on: bool) -> ui.Style {
     let c = paint()
     ui.Style {
-        radius: 7.0, bg: if on { .Some(c.raised) } else { .None }
+        radius: 12.0, bg: if on { .Some(ui.Color.over_srgb(c.ground, c.ink, 0.11)) } else { .None }
         hover_bg: .Some(ui.Color.over_srgb(c.ground, c.ink, 0.06)), pressed_bg: .Some(c.raised)
     }
 }
@@ -286,9 +380,22 @@ priv fn groups(s: Desk, mut v: ui.View<Msg>) {
     for i in 0..s.groups.len() {
         v.row_ix(i, ui.Box { h: .Fixed(36.0), align: .Center, gap: 8.0, pad: ui.Insets.xy(10.0, 0.0), style: st }) { mut v =>
             v.on_click(.Enter(i))
-            v.text_box("name", s.groups[i], .Fill, .Hug, name)
+            line(mut v, "name", s.groups[i], SIDE - 90.0, name, ui.Font.sized(13.5, ui.FACE_REGULAR))
             v.text("n", "${s.sizes[i]}", count)
         }
+    }
+}
+
+/// A channel's logo, or its initials.
+/// A channel's logo, or its first letters. `z` is its size: 1 is that of the list.
+priv fn badge(s: Desk, r: Row, z: f32, mut v: ui.View<Msg>) {
+    let c = paint()
+    let tile = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x35303a, 1.0)), radius: 9.0 * z })
+    let blank = v.style(ui.Style {})
+    let letters = v.style(words(c.dim, if z < 1.0 { 9.0 } else { 12.0 }, ui.FACE_SEMIBOLD))
+    let art = s.logos.get_cloned(r.logo) ?? ui.ImageId.none()
+    v.row("logo", ui.Box { w: .Fixed(LOGO_W * z), h: .Fixed(LOGO_H * z), align: .Center, justify: .Center, style: if art.is_none() { tile } else { blank } }) { mut v =>
+        if art.is_none() { v.text("letters", initials(r.title), letters) } else { v.image("art", ui.Size { w: LOGO_W * z, h: LOGO_H * z }, art) }
     }
 }
 
@@ -299,36 +406,32 @@ priv fn channels(s: Desk, mut v: ui.View<Msg>) {
     let name = v.style(words(c.ink, 13.5, ui.FACE_REGULAR))
     let name_on = v.style(words(c.ink, 13.5, ui.FACE_SEMIBOLD))
     let note = v.style(words(c.faint, 11.5, ui.FACE_REGULAR))
-    let star_off = v.style(ui.Style { color: .Some(c.faint), hover_color: .Some(c.ink), font: ui.Font.aligned(14.0, ui.FACE_REGULAR, .Center) })
-    let star_on = v.style(ui.Style { color: .Some(c.blood), font: ui.Font.aligned(14.0, ui.FACE_REGULAR, .Center) })
-    let mark = v.style(ui.Style { bg: .Some(c.blood), radius: 1.5 })
-    let tile = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x35303a, 1.0)), radius: 6.0 })
-    let letters = v.style(words(c.dim, 12.0, ui.FACE_SEMIBOLD))
-    let blank = v.style(ui.Style {})
+    let star_off = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(c.faint), hover_color: .Some(c.ink), font: ui.Font.aligned(14.0, ui.FACE_REGULAR, .Center) })
+    let star_on = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(c.blood), font: ui.Font.aligned(14.0, ui.FACE_REGULAR, .Center) })
     for n in 0..std.num.min(s.shown.len(), LIST_MAX) {
         let r = s.rows[s.shown[n]].clone()
         let on = s.current is .Some(id) && id == r.id
-        let line = s.second_line(r)
-        v.row_ix(r.id, ui.Box { h: .Fixed(if line.len() > 0 { 48.0 } else { 40.0 }), align: .Center, gap: 8.0, pad: ui.Insets.xy(6.0, 0.0), style: if on { lit } else { plain } }) { mut v =>
+        let small = s.second_line(r)
+        v.row_ix(r.id, ui.Box { h: .Fixed(if small.len() > 0 { 48.0 } else { 40.0 }), align: .Center, gap: 10.0, pad: ui.Insets.xy(8.0, 0.0), style: if on { lit } else { plain } }) { mut v =>
             v.on_click(.Play(r.id))
-            v.rect("mark", ui.Box { w: .Fixed(3.0), h: .Fixed(18.0), style: if on { mark } else { blank } })
-            if s.section is .Tv {
-                let art = s.logos.get_cloned(r.logo) ?? ui.ImageId.none()
-                v.row("logo", ui.Box { w: .Fixed(LOGO_W + 6.0), h: .Fixed(LOGO_H + 4.0), align: .Center, justify: .Center, style: tile }) { mut v =>
-                    if art.is_none() { v.text("letters", initials(r.title), letters) } else { v.image("art", ui.Size { w: LOGO_W, h: LOGO_H }, art) }
-                }
-            }
+            if s.section is .Tv { badge(s, r, 1.0, mut v) }
             v.col("words", ui.Box { gap: 2.0 }) { mut v =>
-                v.text_box("name", r.title, .Fill, .Hug, if on { name_on } else { name })
-                if line.len() > 0 { v.text_box("line", line, .Fill, .Hug, note) }
+                let room = SIDE - 80.0 - (if s.section is .Tv { LOGO_W + 10.0 } else if s.deleting == r.id { 26.0 } else { 0.0 })
+                line(mut v, "name", r.title, room, if on { name_on } else { name }, ui.Font.sized(13.5, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }))
+                if small.len() > 0 { line(mut v, "line", small, room, note, ui.Font.sized(11.5, ui.FACE_REGULAR)) }
+            }
+            if s.section is .Tapes {
+                let sure = s.deleting == r.id
+                v.button_box("drop", if sure { "Delete" } else { "✕" }, .Fixed(if sure { 52.0 } else { 26.0 }), .Fixed(26.0), if sure { star_on } else { star_off }, .Delete(r.id))
+                return ()
             }
             let kept = s.favourites.contains(r.id)
-            v.button_box("star", if kept { "★" } else { "☆" }, .Fixed(26.0), .Fixed(26.0), if kept { star_on } else { star_off }, .Star(r.id))
+            let _ = tool(mut v, "star", if kept { "Remove from favourites" } else { "Add to favourites" }, if kept { .Starred } else { .Star }, .Star(r.id))
         }
     }
     if s.shown.len() == 0 {
         v.col("none", ui.Box { pad: ui.Insets.all(14.0) }) { mut v =>
-            v.text_box("t", if s.tab is .Favourites && s.query.len() == 0 { "Click a star to keep something here." } else if s.shelf_problem.len() > 0 { s.shelf_problem } else if s.rows.len() == 0 { "Your provider has none of these." } else { "Nothing matches that." }, .Fill, .Hug, note)
+            v.text_box("t", if s.tab is .Favourites && s.query.len() == 0 { "Click a star to keep something here." } else if s.shelf_problem.len() > 0 { s.shelf_problem } else if s.rows.len() == 0 && s.section is .Tapes { "Nothing recorded yet. Press Record while watching a channel, or click a coming programme in its guide." } else if s.rows.len() == 0 { "Your provider has none of these." } else { "Nothing matches that." }, .Fill, .Hug, note)
         }
     }
     if s.shown.len() > LIST_MAX {
@@ -340,33 +443,44 @@ priv fn channels(s: Desk, mut v: ui.View<Msg>) {
 
 priv fn stage(s: Desk, mut v: ui.View<Msg>) {
     let c = paint()
-    let dark = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, 1.0)) })
+    let dark = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, 1.0)), radius: if s.wide { 0.0 } else { ROUND } })
     let hole = v.style(ui.Style {})
     let big = v.style(words(c.ink, 20.0, ui.FACE_SEMIBOLD))
     let small = v.style(words(c.dim, 13.0, ui.FACE_REGULAR))
-    let toast = v.style(ui.Style { bg: .Some(c.raised), border: .Some(c.line), border_w: 1.0, radius: 9.0, pad: ui.Insets.xy(14.0, 9.0) })
+    let toast = v.style(ui.Style { bg: .Some(c.raised), border: .Some(c.line), border_w: 1.0, radius: 18.0, pad: ui.Insets.xy(16.0, 9.0) })
     let toast_words = v.style(words(c.ink, 13.0, ui.FACE_MEDIUM))
     let showing = s.current is .Some(_)
-    v.col("stage", ui.Box { h: .Fill }) { mut v =>
+    let edge: f32 = if s.wide { 0.0 } else { GAP }
+    // Messages sit high, out of the way of the picture and the controls.
+    let clear = showing && s.picture && !s.lost
+    v.col("stage", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: edge, right: edge, bottom: edge } }) { mut v =>
         // While something plays this stays unpainted, and the video below shows through.
-        v.col("picture", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 8.0, style: if showing && s.picture && !s.lost { hole } else { dark } }) { mut v =>
-            v.on_click(if showing { .Toggle } else { .Nothing })
-            if !showing {
-                v.text("pick", "Pick something to watch", big)
-                v.text("tip", "Space pauses, ← → skip, ↑ ↓ change channel, G opens the guide, F fills the screen.", small)
-            } else if s.lost {
-                drop(mut v, "drop", true)
-                v.text("pick", if s.kind is .Live { "This channel isn't working right now" } else { "This can't be played right now" }, big)
-                v.text("tip", if s.trouble.len() > 0 { s.trouble } else { if s.kind is .Live { "Every copy was tried. It will keep trying." } else { "Your provider didn't send it. Try again in a moment." } }, small)
-            } else if !s.picture {
-                drop(mut v, "drop", false)
-                v.text("pick", "Opening ${s.title}", big)
+        v.stack("picture", ui.Box { h: .Fill, style: if clear { hole } else { dark } }) { mut v =>
+            v.on_click(if showing { .Tap } else { .Nothing })
+            v.col("middle", ui.Box { h: .Fill, align: .Center, justify: if clear { .Start } else { .Center }, gap: 8.0, pad: ui.Insets.xy(0.0, if clear { 76.0 } else { 0.0 }) }) { mut v =>
+                if !showing {
+                    v.text("pick", "Pick something to watch", big)
+                    v.text("tip", "Space pauses, ← → skip, ↑ ↓ change channel, G opens the guide, R records, F fills the screen.", small)
+                } else if s.lost {
+                    drop(mut v, "drop", true)
+                    v.text("pick", if s.kind is .Live { "This channel isn't working right now" } else { "This can't be played right now" }, big)
+                    v.text("tip", if s.trouble.len() > 0 { s.trouble } else { if s.kind is .Live { "Every copy was tried. It will keep trying." } else { "Your provider didn't send it. Try again in a moment." } }, small)
+                } else if !s.picture {
+                    let art = if s.channel() is .Some(r) { s.logos.get_cloned(r.logo) ?? ui.ImageId.none() } else { ui.ImageId.none() }
+                    if !art.is_none() {
+                        v.image("art", ui.Size { w: LOGO_W * 2.0, h: LOGO_H * 2.0 }, art)
+                        v.spacer("under", .Fixed(1.0), .Fixed(10.0))
+                    }
+                    drop(mut v, "drop", false)
+                    v.text("pick", "Opening ${s.title}", big)
+                }
+                if s.details && s.pace.len() > 0 { v.row("pace", ui.Box { w: .Hug, style: toast }) { mut v => v.text("p", s.pace, toast_words) } }
+                if s.toast.len() > 0 {
+                    v.row("toast", ui.Box { w: .Hug, style: toast }) { mut v => v.text("t", s.toast, toast_words) }
+                }
             }
-            if s.toast.len() > 0 {
-                v.row("toast", ui.Box { w: .Hug, style: toast }) { mut v => v.text("t", s.toast, toast_words) }
-            }
+            if showing && s.controls() { controls(s, mut v) }
         }
-        if showing && (!s.wide || s.tv.idle < 3.0 || s.tv.playing == 0) { bar(s, mut v) }
     }
 }
 
@@ -375,7 +489,7 @@ priv fn dash(s: str) -> str { if s.len() > 0 { " ($s)" } else { "" } }
 priv fn chip(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg) {
     let c = paint()
     let st = v.style(ui.Style {
-        color: .Some(if on { c.ink } else { c.dim }), hover_color: .Some(c.ink), radius: 6.0, pad: ui.Insets.xy(10.0, 5.0)
+        color: .Some(if on { c.ink } else { c.dim }), hover_color: .Some(c.ink), radius: 13.0, pad: ui.Insets.xy(11.0, 5.0)
         bg: .Some(if on { c.blood } else { c.raised }), hover_bg: .Some(if on { c.blood } else { c.line })
         font: ui.Font.sized(12.5, ui.FACE_MEDIUM)
     })
@@ -388,48 +502,152 @@ pub fn clock(secs: f64) -> str {
     if n >= 3600 { let min = "${100 + n / 60 % 60}"; "${n / 3600}:${min[1..3]}:${sec[1..3]}" } else { "${n / 60}:${sec[1..3]}" }
 }
 
-priv fn bar(s: Desk, mut v: ui.View<Msg>) {
+/// How wide the picture's part of the window is.
+priv fn room_for(s: Desk, all: f32) -> f32 { all - s.side() - (if s.wide { 0.0 } else { GAP }) }
+
+/// What lies over the picture while the mouse moves: the names at the top, the controls at the bottom.
+priv fn controls(s: Desk, mut v: ui.View<Msg>) {
     let c = paint()
-    let panel = v.style(ui.Style { bg: .Some(c.ground) })
-    let title = v.style(words(c.ink, 15.0, ui.FACE_SEMIBOLD))
-    let small = v.style(words(c.dim, 12.5, ui.FACE_REGULAR))
-    let live = s.kind is .Live && s.is_live()
-    let live_style = v.style(ui.Style {
-        color: .Some(if live { c.ink } else { c.dim }), bg: .Some(if live { c.blood } else { c.raised }), radius: 5.0
-        hover_bg: .Some(if live { c.blood } else { c.line }), font: ui.Font.aligned(11.5, ui.FACE_BOLD, .Center)
-    })
-    let time = v.style(ui.Style { color: .Some(c.dim), font: ui.Font.aligned(12.0, ui.FACE_TABULAR_MONO, .Right) })
-    let room = v.vp().w - (if s.wide { 0.0 } else { SIDE })
-    v.col("controls", ui.Box { h: .Fixed(BAR), pad: ui.Insets.xy(18.0, 12.0), gap: 10.0, style: panel }) { mut v =>
-        v.row("about", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
-            v.text("title", s.title, title)
-            let on_now = s.show_at(s.clock)
-            v.text_box("now", if s.choosing { "" } else { s.now_on }, .Fill, .Hug, small)
-            if s.kind is .Live && !s.choosing && on_now is .Some(x) && s.channel() is .Some(r) && r.archive { quiet(mut v, "over", "Watch from the start", .Watch(x.start)) }
-            if !(s.kind is .Film) && !s.choosing { quiet(mut v, "guide", if s.guide { "Hide guide" } else { "Guide" }, .Guide) }
-            if s.choosing {
-                chip(mut v, "auto", "Auto", s.quality.len() == 0, .Prefer(""))
-                for q in s.qualities { chip(mut v, q, q, s.quality == q, .Prefer(q.clone())) }
-            } else if s.kind is .Live && s.qualities.len() > 1 {
-                quiet(mut v, "quality", if s.quality.len() == 0 { "Quality: Auto${dash(s.showing)}" } else { "Quality: ${if s.showing.len() > 0 { s.showing } else { s.quality }}" }, .Choose)
-            } else if s.kind is .Live && s.showing.len() > 0 { v.text("only", s.showing, small) }
-        }
-        v.row("keys", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-            if on_windows() { quiet(mut v, "back", "−10", .Skip(-10)) } else { ui.kit.icon_button(mut v, "back", "Back 10 seconds", "gobackward.10", .Lg, .Ghost, .Dark, .Skip(-10)) }
-            ui.kit.icon_button(mut v, "play", if s.tv.playing != 0 { "Pause" } else { "Play" }, if s.tv.playing != 0 { "pause.fill" } else { "play.fill" }, .Lg, .Ghost, .Dark, .Toggle)
-            if on_windows() { quiet(mut v, "on", "+10", .Skip(10)) } else { ui.kit.icon_button(mut v, "on", "Forward 10 seconds", "goforward.10", .Lg, .Ghost, .Dark, .Skip(10)) }
-            // A past programme can be ahead of what the player has counted so far.
-            let span = std.num.max(s.tv.end, s.tv.pos) - s.tv.start
-            let at: f64 = if span > 1.0 { (s.tv.pos - s.tv.start) / span } else { 1.0 }
-            ui.kit.slider(mut v, "line", "Position", at.to_f32(), ui.kit.SliderSpec { width: std.num.max(room - 424.0, 120.0) }, .Dark) { x => Msg.Seek(x) }
-            let total = "${clock(s.tv.pos - s.tv.start)} / ${clock(span)}"
-            if s.kind is .Film { v.text_box("time", total, .Fixed(160.0), .Hug, time) } else {
-                v.text_box("time", if s.kind is .Past { total } else if s.delay is .Some(x) { if x < 60.0 { "Delay ${std.num.max(x, 0.0).to_u64()} s" } else { "Delay ${clock(x)}" } } else { "" }, .Fixed(108.0), .Hug, time)
-                v.button_box("live", "LIVE", .Fixed(46.0), .Fixed(22.0), live_style, .GoLive)
+    let round = if s.wide { 0.0 } else { ROUND }
+    let black = ui.Color.from_rgb(0x000000, 0.9)
+    let none = ui.Color.from_rgb(0x000000, 0.0)
+    let above = v.style(ui.Style { gradient: .Some(ui.Gradient { from: black, to: none, vertical: true }), radii: .Some(ui.CornerRadii.new(round, round, 0.0, 0.0)) })
+    let below = v.style(ui.Style { gradient: .Some(ui.Gradient { from: none, to: black, vertical: true }), radii: .Some(ui.CornerRadii.new(0.0, 0.0, round, round)) })
+    let title = v.style(words(c.ink, 18.0, ui.FACE_SEMIBOLD))
+    let light = ui.Color.from_rgb(0xffffff, 0.8)
+    let small = v.style(words(light, 13.0, ui.FACE_REGULAR))
+    let time = v.style(words(light, 13.0, ui.FACE_MEDIUM))
+    let room = room_for(s, v.vp().w)
+    let inner = room - 40.0
+    let hint = ""
+    // Where the hint goes: this far from the left, or from the right when negative.
+    let spot: f32 = 0.0
+    v.col("over", ui.Box { h: .Fill }) { mut v =>
+        // Each fade is two on top of each other: dark behind the words, and soft where it ends.
+        v.col("top", ui.Box { h: .Fixed(150.0), style: above }) { mut v => v.col("names", ui.Box { h: .Fill, gap: 4.0, pad: ui.Insets.xy(20.0, 16.0), style: above }) { mut v =>
+            line(mut v, "title", s.title, inner, title, ui.Font.sized(18.0, ui.FACE_SEMIBOLD))
+            if s.now_on.len() > 0 && s.now_on != s.title { line(mut v, "now", s.now_on, inner, small, ui.Font.sized(13.0, ui.FACE_REGULAR)) }
+        } }
+        v.spacer("clear", .Fill, .Fill)
+        v.col("foot", ui.Box { h: .Fixed(180.0), style: below }) { mut v => v.col("low", ui.Box { h: .Fill, justify: .End, gap: 6.0, pad: ui.Insets { left: 20.0, top: 0.0, right: 20.0, bottom: 10.0 }, style: below }) { mut v =>
+            seek_line(s, inner, mut v)
+            v.row("keys", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
+                v.on_click(.Nothing)
+                let x: f32 = 20.0
+                let left: Vec<(str, str, Sign, Msg)> = [
+                    ("play", if s.tv.playing != 0 { "Pause (space)" } else { "Play (space)" }, if s.tv.playing != 0 { .Pause } else { .Play }, .Toggle)
+                    ("back", "Back 10 seconds (←)", .Back, .Skip(-10)), ("on", "Forward 10 seconds (→)", .On, .Skip(10))
+                ]
+                if s.kind is .Live { left.push(("before", "Channel before (↑)", .Before, .Zap(-1))); left.push(("after", "Next channel (↓)", .After, .Zap(1))) }
+                left.push(("mute", if s.muted { "Sound on (M)" } else { "Mute (M)" }, if s.muted { .Quiet } else { .Sound }, .Mute))
+                for b in left { if tool(mut v, b.0, b.1, b.2, b.3.clone()) { hint = b.1.clone(); spot = x }; x += 38.0 }
+                v.spacer("s1", .Fixed(4.0), .Fixed(1.0))
+                let span = std.num.max(s.tv.end, s.tv.pos) - s.tv.start
+                if s.kind is .Live {
+                    live_mark(s, mut v)
+                    if !s.is_live() || (s.delay ?? 0.0) >= 1.0 { v.text("time", if s.is_live() { "${(s.delay ?? 0.0).to_u64()} s delay" } else { "${clock(s.delay ?? (s.tv.end - s.tv.pos))} behind" }, time) }
+                } else { v.text("time", "${clock(s.tv.pos - s.tv.start)} / ${clock(span)}", time) }
+                v.space()
+                let right: Vec<(str, str, Sign, Msg)> = []
+                if s.kind is .Live && s.channel() is .Some(r) {
+                    if r.archive && s.show_at(s.clock) is .Some(x) { right.push(("over", "Watch from the start", .Again, .Watch(x.start))) }
+                    let on = s.tape_of(r.id, 0) is .Some(_)
+                    right.push(("tape", if on { "Stop recording (R)" } else { "Record (R)" }, if on { .Taping } else { .Record }, .Tape(0)))
+                }
+                if !(s.kind is .Film) { right.push(("guide", if s.guide { "Hide the guide (G)" } else { "Guide (G)" }, .Guide, .Guide)) }
+                right.push(("gear", "Quality and details", .Gear, .Choose))
+                right.push(("wide", if s.wide { "Leave full screen (F)" } else { "Full screen (F)" }, if s.wide { .Narrow } else { .Wide }, .Wide))
+                let what = s.make()
+                if what.len() > 0 && inner > 640.0 { v.text("what", what, time); v.spacer("s2", .Fixed(8.0), .Fixed(1.0)) }
+                let from = right.len().to_f32() * 38.0 + 16.0
+                for b in right { if tool(mut v, b.0, b.1, b.2, b.3.clone()) { hint = b.1.clone(); spot = 0.0 - from }; from -= 38.0 }
             }
-            v.space()
-            ui.kit.icon_button(mut v, "mute", if s.muted { "Unmute" } else { "Mute" }, if s.muted { "speaker.slash" } else { "speaker.wave.2" }, .Md, .Ghost, .Dark, .Mute)
-            ui.kit.icon_button(mut v, "wide", "Full screen", "arrow.up.left.and.arrow.down.right", .Md, .Ghost, .Dark, .Wide)
+        } }
+    }
+    // Just above the red line, with its right edge over the gear's.
+    if s.choosing {
+        v.col("menu", ui.Box { h: .Fill, justify: .End, align: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 58.0, bottom: 74.0 } }) { mut v => gear_menu(s, mut v) }
+    }
+    // The name of the button under the mouse.
+    if hint.len() > 0 && !s.choosing {
+        let tag = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x100e12, 0.94)), radius: 8.0, pad: ui.Insets.xy(10.0, 6.0) })
+        let ink = v.style(words(c.ink, 12.0, ui.FACE_MEDIUM))
+        let wide = v.measure_text(hint, ui.Font.sized(12.0, ui.FACE_MEDIUM)) + 22.0
+        let middle = if spot < 0.0 { room + spot + 17.0 } else { spot + 17.0 }
+        let at = std.num.max(std.num.min(middle - wide / 2.0, room - wide - 12.0), 12.0)
+        v.col("hints", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: at, top: 0.0, right: 0.0, bottom: 76.0 } }) { mut v =>
+            v.decorative()
+            v.row("tag", ui.Box { w: .Hug, style: tag }) { mut v => v.text("t", hint, ink) }
         }
+    }
+}
+
+/// The red line along the bottom. Click or drag anywhere on it.
+priv fn seek_line(s: Desk, wide: f32, mut v: ui.View<Msg>) {
+    let c = paint()
+    // A past programme can be ahead of what the player has counted so far.
+    let span = std.num.max(s.tv.end, s.tv.pos) - s.tv.start
+    let live = s.kind is .Live && s.is_live()
+    let at: f32 = if live || span <= 1.0 { 1.0 } else { std.num.max(std.num.min((s.tv.pos - s.tv.start) / span, 1.0), 0.0).to_f32() }
+    v.row("line", ui.Box { w: .Fixed(wide), h: .Fixed(18.0) }) { mut v =>
+        v.on_drag { e => match e.kind { .Cancel => .None, _ => .Some(Msg.Seek(std.num.max(std.num.min(e.ratio_x(), 1.0), 0.0))) } }
+        v.describe_label("Position")
+        v.describe_range(at, 0.0, 1.0, true, true)
+        let thick = v.hover_within(v.scope_id())
+        v.canvas_static("bar", ui.Size { w: wide, h: 18.0 }) { mut b =>
+            let w: f32 = if thick { 5.0 } else { 3.0 }
+            b.line(ui.canvas.Pt { x: 2.0, y: 9.0 }, ui.canvas.Pt { x: wide - 2.0, y: 9.0 }, ui.canvas.StrokeStyle { width: w, ink: ui.Color.from_rgb(0xffffff, 0.28), caps: ui.CAP_ROUND })
+            let x = 2.0 + (wide - 4.0) * at
+            if at > 0.0 { b.line(ui.canvas.Pt { x: 2.0, y: 9.0 }, ui.canvas.Pt { x, y: 9.0 }, ui.canvas.StrokeStyle { width: w, ink: c.blood, caps: ui.CAP_ROUND }) }
+            let r: f32 = if thick { 14.0 } else { 10.0 }
+            let k = std.num.max(std.num.min(x, wide - r / 2.0), r / 2.0)
+            b.line(ui.canvas.Pt { x: k - 0.05, y: 9.0 }, ui.canvas.Pt { x: k + 0.05, y: 9.0 }, ui.canvas.StrokeStyle { width: r, ink: c.blood, caps: ui.CAP_ROUND })
+        }
+    }
+}
+
+/// A red dot while live, and the way back to live otherwise.
+priv fn live_mark(s: Desk, mut v: ui.View<Msg>) {
+    let c = paint()
+    let on = s.is_live()
+    let st = v.style(ui.Style { radius: 8.0, hover_bg: .Some(ui.Color.from_rgb(0xffffff, 0.12)) })
+    let dot = v.style(ui.Style { bg: .Some(if on { c.blood } else { c.faint }), radius: 4.0 })
+    let word = v.style(words(if on { c.ink } else { c.dim }, 13.0, ui.FACE_SEMIBOLD))
+    v.row("live", ui.Box { w: .Hug, h: .Fixed(30.0), align: .Center, gap: 7.0, pad: ui.Insets.xy(9.0, 0.0), style: st }) { mut v =>
+        v.on_click(.GoLive)
+        v.describe_click_label(if on { "Live" } else { "Go to live (L)" })
+        v.row("dot", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: dot }) { mut _v => () }
+        v.text("word", "Live", word)
+    }
+}
+
+/// What the gear opens: the qualities, and the picture's details.
+priv fn gear_menu(s: Desk, mut v: ui.View<Msg>) {
+    let c = paint()
+    let sheet = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x1a171d, 0.97)), border: .Some(c.line), border_w: 1.0, radius: 14.0 })
+    let head = v.style(words(c.dim, 11.5, ui.FACE_SEMIBOLD))
+    v.col("sheet", ui.Box { w: .Fixed(230.0), gap: 2.0, pad: ui.Insets.all(8.0), style: sheet }) { mut v =>
+        v.on_click(.Nothing)
+        if s.kind is .Live && s.qualities.len() > 0 {
+            v.row("h", ui.Box { pad: ui.Insets.xy(10.0, 5.0) }) { mut v => v.text("t", "Quality", head) }
+            choice(mut v, "auto", if s.quality.len() == 0 { "Auto${dash(s.showing)}" } else { "Auto" }, s.quality.len() == 0, .Prefer(""))
+            for q in s.qualities { choice(mut v, q, q, s.quality == q, .Prefer(q.clone())) }
+            v.row("h2", ui.Box { pad: ui.Insets.xy(10.0, 5.0) }) { mut v => v.text("t", "Picture", head) }
+        }
+        choice(mut v, "details", "Details (I)", s.details, .Details)
+    }
+}
+
+priv fn choice(mut v: ui.View<Msg>, key: str, label: str, on: bool, move msg: Msg) {
+    let c = paint()
+    let st = v.style(ui.Style { radius: 8.0, hover_bg: .Some(c.raised) })
+    let word = v.style(words(c.ink, 13.5, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }))
+    v.row(key, ui.Box { h: .Fixed(32.0), align: .Center, gap: 6.0, pad: ui.Insets.xy(6.0, 0.0), style: st }) { mut v =>
+        v.on_click(move msg)
+        v.canvas_static("tick", ui.Size { w: 24.0, h: 24.0 }) { mut b => if on {
+            let pen = ui.canvas.StrokeStyle { width: 1.9, ink: c.blood, caps: ui.CAP_ROUND }
+            b.line(ui.canvas.Pt { x: 7.0, y: 12.5 }, ui.canvas.Pt { x: 10.5, y: 16.0 }, pen); b.line(ui.canvas.Pt { x: 10.5, y: 16.0 }, ui.canvas.Pt { x: 17.0, y: 8.5 }, pen)
+        } }
+        v.text("t", label, word)
     }
 }

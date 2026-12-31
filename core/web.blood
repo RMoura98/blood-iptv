@@ -59,10 +59,14 @@ priv fn same(a: str, b: str) -> bool {
     diff == 0
 }
 
-priv fn allowed(cfg: Config, user: str, pass: str) -> bool {
+/// Checks a login. A device that keeps getting it wrong is turned away for a while.
+priv fn allowed(cfg: Config, hub: Shared<Mutex<State>>, peer: u32, user: str, pass: str) -> bool needs { Outside } {
     let a = same(user, cfg.username)
     let b = same(pass, cfg.password)
-    a && b
+    let now = std.sys.Clock.now()
+    let shut = Shared.with_mutex(hub, { mut s => s.knock(peer, a && b, now) })
+    if shut is .Some(true) { std.sys.Stdio.eprintln("Too many wrong logins from one device. It has to wait a minute.") }
+    a && b && shut is .None
 }
 
 priv fn send_head(fd: std.os.Fd, status: str, kind: str, length: Option<u64>) -> bool needs { Outside } {
@@ -89,16 +93,24 @@ priv fn readable_within(fd: std.os.Fd, ms: u64) -> bool needs { Outside } {
     } catch { std.sys.IoError { .. } => false }
 }
 
+/// The whole request has to arrive within ten seconds.
 priv fn read_ask(fd: std.os.Fd) -> Option<Ask> needs { Outside } {
     let rx = std.bytes.Bytes.new()
-    for _i in 0..64u64 {
-        if !readable_within(fd, 10_000) { return .None }
+    let began = std.sys.Clock.now()
+    loop {
+        let spent = (std.sys.Clock.now() - began) / 1_000_000
+        if spent >= 10_000 || !readable_within(fd, 10_000 - spent) { return .None }
         let n = std.sys.Net.recv_upto(fd, mut rx, 16_384) catch { _ => return .None }
         if n == 0 || rx.len() > 16_384 { return .None }
-        let text = std.text.from_utf8_lossy(rx.view_of())
-        if text.contains("\r\n\r\n") { return parse_ask(text) }
+        if std.bytes.find(rx.view_of(), 0, rx.len(), std.bytes.of_str("\r\n\r\n")) < rx.len() { return parse_ask(plain_ascii(rx.view_of())) }
     }
-    .None
+}
+
+/// Request heads are ASCII. Anything else becomes `?`, so that cutting the text is always safe.
+pub fn plain_ascii(b: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..b.len() { out.push_byte(if b[i] < 128 { b[i] } else { '?' }) }
+    out.to_str() ?? ""
 }
 
 pub fn serve_client(cfg: Config, hub: Shared<Mutex<State>>, starts: std.sync.Channel<(u64, u64)>, fd: std.os.Fd, peer: u32) needs { Outside } {
@@ -115,7 +127,7 @@ pub fn serve_client(cfg: Config, hub: Shared<Mutex<State>>, starts: std.sync.Cha
     }
     let at_root = p.len() == 1
     if at_root && (p[0] == "player_api.php" || p[0] == "get.php" || p[0] == "xmltv.php" || p[0] == "status") {
-        if !allowed(cfg, param(a, "username"), param(a, "password")) {
+        if !allowed(cfg, hub, peer, param(a, "username"), param(a, "password")) {
             if p[0] == "player_api.php" { reply(fd, "200 OK", "application/json", "{\"user_info\":{\"auth\":0}}") }
             else { reply(fd, "403 Forbidden", "text/plain", "Wrong username or password\n") }
             return
@@ -131,41 +143,48 @@ pub fn serve_client(cfg: Config, hub: Shared<Mutex<State>>, starts: std.sync.Cha
 
     // /timeshift/USER/PASS/MINUTES/START/ID.ts
     if p.len() == 6 && p[0] == "timeshift" {
-        if !allowed(cfg, p[1], p[2]) { reply(fd, "403 Forbidden", "text/plain", ""); return }
+        if !allowed(cfg, hub, peer, p[1], p[2]) { reply(fd, "403 Forbidden", "text/plain", ""); return }
         let id = digits(stem(p[5])) ?? { not_found(fd); return }
         let minutes = digits(p[3]) ?? { not_found(fd); return }
+        if minutes > 10_000 { not_found(fd); return }
         catch_up(cfg, hub, fd, peer, id, minutes, p[4])
         return
     }
     if p.len() == 4 && (p[0] == "movie" || p[0] == "series") {
-        if !allowed(cfg, p[1], p[2]) { reply(fd, "403 Forbidden", "text/plain", ""); return }
+        if !allowed(cfg, hub, peer, p[1], p[2]) { reply(fd, "403 Forbidden", "text/plain", ""); return }
         open_title(cfg, hub, fd, peer, a, p[0], p[3])
         return
     }
     // /film/USER/PASS/ID/NAME
     if p.len() == 5 && p[0] == "film" {
-        if !allowed(cfg, p[1], p[2]) { reply(fd, "403 Forbidden", "text/plain", ""); return }
+        if !allowed(cfg, hub, peer, p[1], p[2]) { reply(fd, "403 Forbidden", "text/plain", ""); return }
         let id = digits(p[3]) ?? { not_found(fd); return }
         serve_film(cfg, hub, fd, a, id, p[4])
         return
     }
+    if p.len() == 5 && p[0] == "tape" {
+        if !allowed(cfg, hub, peer, p[1], p[2]) { reply(fd, "403 Forbidden", "text/plain", ""); return }
+        let id = digits(p[3]) ?? { not_found(fd); return }
+        if p[4] == "all.ts" { stream_take(cfg, hub, fd, id, digits(param(a, "from")) ?? 0) } else { serve_take(cfg, hub, fd, id, p[4]) }
+        return
+    }
     // /live/USER/PASS/RUN/SEQ.ts under a channel: /live/USER/PASS/ID/RUN/SEQ.ts
     if p.len() == 6 && p[0] == "live" {
-        if !allowed(cfg, p[1], p[2]) { reply(fd, "403 Forbidden", "text/plain", ""); return }
+        if !allowed(cfg, hub, peer, p[1], p[2]) { reply(fd, "403 Forbidden", "text/plain", ""); return }
         let id = digits(p[3]) ?? { not_found(fd); return }
         let run = digits(p[4]) ?? { not_found(fd); return }
         let seq = digits(stem(p[5])) ?? { not_found(fd); return }
-        piece(cfg, hub, fd, peer, id, run, seq)
+        piece(cfg, hub, fd, peer, id, run, seq, p[5])
         return
     }
     // /live/USER/PASS/ID.ts, or the same without /live
     let skip: u64 = if p.len() == 4 && p[0] == "live" { 1 } else { 0 }
     if p.len() == 3 + skip {
-        if !allowed(cfg, p[skip], p[skip + 1]) { reply(fd, "403 Forbidden", "text/plain", ""); return }
+        if !allowed(cfg, hub, peer, p[skip], p[skip + 1]) { reply(fd, "403 Forbidden", "text/plain", ""); return }
         let file = p[skip + 2].clone()
         let id = digits(stem(file)) ?? { not_found(fd); return }
-        if file.ends_with(".m3u8") { hls(cfg, hub, starts, fd, peer, id) }
-        else { stream(cfg, hub, starts, fd, peer, id, digits(param(a, "ago")) ?? 0) }
+        if file.ends_with(".m3u8") { hls(cfg, hub, starts, fd, peer, id, param(a, "as") == "windows", param(a, "as").len() > 0) }
+        else { stream(cfg, hub, starts, fd, peer, id, std.num.min(digits(param(a, "ago")) ?? 0, 1_000_000), digits(param(a, "from"))) }
         return
     }
     not_found(fd)
@@ -182,7 +201,10 @@ priv fn open_channel(hub: Shared<Mutex<State>>, starts: std.sync.Channel<(u64, u
         let got: Option<(u64, bool, bool)> = Shared.with_mutex(hub, { mut s =>
             if !s.knows(id) { return .None }
             let j = s.join(id, peer, now)
-            let ready = if s.running(id, j.0) is .Some(i) { s.lives[i].segments.len() > 0 } else { false }
+            let ready = if s.running(id, j.0) is .Some(i) {
+                if s.lives[i].refused && s.lives[i].segments.len() == 0 { return .None }
+                s.lives[i].segments.len() > 0
+            } else { false }
             .Some((j.0, j.1, ready))
         })
         let .Some(g) = got else { return .None }
@@ -197,48 +219,78 @@ priv fn unavailable(fd: std.os.Fd) needs { Outside } {
     reply(fd, "503 Service Unavailable", "text/plain", "No copy of this channel is working right now\n")
 }
 
-priv fn hls(cfg: Config, hub: Shared<Mutex<State>>, starts: std.sync.Channel<(u64, u64)>, fd: std.os.Fd, peer: u32, id: u64) needs { Outside } {
+priv fn hls(cfg: Config, hub: Shared<Mutex<State>>, starts: std.sync.Channel<(u64, u64)>, fd: std.os.Fd, peer: u32, id: u64, windows: bool, wrap: bool) needs { Outside } {
     let run = open_channel(hub, starts, id, peer) ?? { unavailable(fd); return }
     let prefix = "/live/${cfg.username}/${cfg.password}/$id"
     let text = Shared.with_mutex(hub, { mut s =>
         let i = s.running(id, run) ?? return ""
         let n = s.lives[i].segments.len()
         if n > 0 { s.lives[i].told_ms = s.lives[i].segments[n - 1].at_ms + s.lives[i].segments[n - 1].duration_ms.to_i64() }
-        playlist(s.lives[i], prefix)
+        s.lives[i].told_long = 0
+        for k in 0..n { s.lives[i].told_long += s.lives[i].segments[k].duration_ms }
+        playlist(s.lives[i], prefix, windows, wrap)
     })
     if text.len() == 0 { unavailable(fd); return }
     reply(fd, "200 OK", "application/vnd.apple.mpegurl", text)
 }
 
-priv fn piece(cfg: Config, hub: Shared<Mutex<State>>, fd: std.os.Fd, peer: u32, id: u64, run: u64, seq: u64) needs { Outside } {
+priv fn piece(cfg: Config, hub: Shared<Mutex<State>>, fd: std.os.Fd, peer: u32, id: u64, run: u64, seq: u64, name: str) needs { Outside } {
     let now = std.sys.Clock.now()
     Shared.with_mutex(hub, { mut s =>
         if s.running(id, run) is .Some(i) { s.lives[i].seen_ns = now; s.lives[i].peer = peer }
     })
+    // `K.mp4`: what a player needs before HEVC pieces.
+    if name.ends_with(".mp4") {
+        let head: Vec<u8> = Shared.with_mutex(hub, { mut s =>
+            let i = s.running(id, run) ?? return []
+            if seq == 0 { return [] }
+            s.lives[i].heads.get_cloned(seq - 1) ?? []
+        })
+        if head.len() == 0 { not_found(fd); return }
+        if send_head(fd, "200 OK", "video/mp4", .Some(head.len())) { std.sys.Net.send(fd, head) ?? () }
+        return
+    }
     let bytes = std.sys.Fs.read(std.path.join(buffer_path(cfg), piece_name(id, run, seq))) catch { _ => { not_found(fd); return } }
+    if name.ends_with(".m4s") {
+        // Whether it follows on from the piece before, and how often the clock had wrapped.
+        let how: (bool, u64) = Shared.with_mutex(hub, { mut s =>
+            let i = s.running(id, run) ?? return (false, 0)
+            let k = s.lives[i].segments.find_index({ x => x.seq == seq }) ?? return (false, 0)
+            (seq > 0 && !s.lives[i].segments[k].jump, s.lives[i].segments[k].turns)
+        })
+        let before = if how.0 { std.sys.Fs.read(std.path.join(buffer_path(cfg), piece_name(id, run, seq - 1))) ?? [] } else { [] }
+        let out = wrap_piece(bytes, before, seq, how.1)
+        if send_head(fd, "200 OK", "video/mp4", .Some(out.len())) { std.sys.Net.send(fd, out) ?? () }
+        return
+    }
+    // `K.head`: the tables that begin piece K, for a player that comes from MP4 pieces.
+    if name.ends_with(".head") { bytes = bytes[0..std.num.min(2 * PACKET, bytes.len())].to_vec() }
     if send_head(fd, "200 OK", "video/mp2t", .Some(bytes.len())) { std.sys.Net.send(fd, bytes) ?? () }
 }
 
 /// One endless stream, read from the buffer. A player that pauses simply stops reading; the
 /// recording carries on, and playback picks up where it left off.
-priv fn stream(cfg: Config, hub: Shared<Mutex<State>>, starts: std.sync.Channel<(u64, u64)>, fd: std.os.Fd, peer: u32, id: u64, ago_s: u64) needs { Outside } {
+priv fn stream(cfg: Config, hub: Shared<Mutex<State>>, starts: std.sync.Channel<(u64, u64)>, fd: std.os.Fd, peer: u32, id: u64, ago_s: u64, from: Option<u64>) needs { Outside } {
     let run = open_channel(hub, starts, id, peer) ?? { unavailable(fd); return }
     let next = Shared.with_mutex(hub, { mut s =>
         let i = s.running(id, run) ?? return 0
         s.lives[i].clients += 1
+        // A piece that isn't there belongs to an earlier recording of this channel.
+        if from is .Some(seq) && seq < s.lives[i].next_seq { return seq }
         seek_back(s.lives[i].segments, ago_s)
     })
     if send_head(fd, "200 OK", "video/mp2t", .None) {
         loop {
-            let first: Option<(u64, u64)> = Shared.with_mutex(hub, { mut s =>
+            let first: Option<(u64, u64, bool)> = Shared.with_mutex(hub, { mut s =>
                 let i = s.running(id, run) ?? return .None
-                let from = if s.lives[i].segments.len() > 0 { s.lives[i].segments[0].seq } else { 0 }
-                .Some((from, s.lives[i].next_seq))
+                let oldest = if s.lives[i].segments.len() > 0 { s.lives[i].segments[0].seq } else { 0 }
+                .Some((oldest, s.lives[i].next_seq, s.lives[i].ended))
             })
             let .Some(have) = first else { break }
             // Paused for longer than the buffer: carry on from the oldest piece left.
             next = std.num.max(next, have.0)
             if next >= have.1 {
+                if have.2 { break }
                 // A player that has hung up shows as readable with nothing to read.
                 if readable_within(fd, 100) {
                     let junk = std.bytes.Bytes.new()
@@ -330,22 +382,29 @@ priv fn catch_up(cfg: Config, hub: Shared<Mutex<State>>, fd: std.os.Fd, peer: u3
     if !begun { reply(fd, "502 Bad Gateway", "text/plain", "The provider could not play that\n") }
 }
 
-/// The programme guide, passed through from the first provider that has one.
+/// The programme guide: every provider's in one. A provider whose guide fails is left out.
 priv fn guide(cfg: Config, hub: Shared<Mutex<State>>, fd: std.os.Fd) needs { Outside } {
+    let c = Shared.with_mutex(hub, { mut s => s.catalog.clone() })
+    let m = GuideMerger.new(c)
+    if !send_head(fd, "200 OK", "application/xml; charset=utf-8", .None) { return }
+    let here = (try std.sys.Net.send(fd, std.bytes.of_str(m.head(c)))) is .Ok(_)
     for at in 0..cfg.providers.len() {
-        let begun = false
-        let links = Shared.with_mutex(hub, { mut s => guide_addresses(cfg, s.catalog, at) })
-        if links.len() == 0 { continue }
-        let _ = pull_unpacked(links[0]) { bytes =>
-            if !begun {
-                begun = true
-                if !send_head(fd, "200 OK", "application/xml; charset=utf-8", .None) { return false }
+        // Nothing to look for at a provider that is down, unless its guide is somewhere else.
+        if at < c.accounts.len() && !c.accounts[at].loaded && cfg.providers[at].guide_url.trim().len() == 0 { continue }
+        for url in guide_addresses(cfg, c, at) {
+            if !here { return }
+            m.next_file(cfg, c, at)
+            let ending = pull_unpacked(url) { bytes =>
+                let ready = m.feed(bytes)
+                if ready.len() > 0 { here = (try std.sys.Net.send(fd, std.bytes.of_str(ready))) is .Ok(_) }
+                here
             }
-            (try std.sys.Net.send(fd, bytes)) is .Ok(_)
+            let last = m.drain()
+            if here && last.len() > 0 { here = (try std.sys.Net.send(fd, std.bytes.of_str(last))) is .Ok(_) }
+            if ending is .Failed(why) { std.sys.Stdio.eprintln("The TV guide at ${safe_name(url)} didn't load: $why") }
         }
-        if begun { return }
     }
-    reply(fd, "200 OK", "application/xml; charset=utf-8", "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<tv></tv>\n")
+    if here { std.sys.Net.send(fd, std.bytes.of_str("</tv>\n")) ?? () }
 }
 
 priv fn json(s: str) -> str {
@@ -372,9 +431,10 @@ priv fn api(cfg: Config, hub: Shared<Mutex<State>>, fd: std.os.Fd, a: Ask) needs
             let only = digits(param(a, "category_id"))
             Shared.with_mutex(hub, { mut s =>
                 let out: Vec<str> = []
+                let ids = s.catalog.guide_ids()
                 for i in 0..s.catalog.stations.len() {
                     if only is .Some(g) && s.catalog.stations[i].group + 1 != g { continue }
-                    out.push(station_json(s.catalog.stations[i], i + 1))
+                    out.push(station_json(s.catalog.stations[i], i + 1, ids[i]))
                 }
                 "[${std.text.join(out, ",")}]"
             })
@@ -413,11 +473,10 @@ priv fn stem_host(h: str) -> (str, u64) {
     (h[0..i].clone(), digits(h[i + 1..h.len()]) ?? 80)
 }
 
-priv fn station_json(s: Station, num: u64) -> str {
+priv fn station_json(s: Station, num: u64, epg_id: str) -> str {
     let days: u64 = if s.archive() is .Some(x) { x.archive_days } else { 0 }
     let flag: u64 = if days > 0 { 1 } else { 0 }
-    let epg = if s.epg_id.len() > 0 { json(s.epg_id) } else { "null" }
-    "{\"num\":$num,\"name\":${json(s.title)},\"stream_type\":\"live\",\"stream_id\":${s.id},\"stream_icon\":${json(s.logo)},\"epg_channel_id\":$epg,\"added\":\"0\",\"is_adult\":\"0\",\"category_id\":\"${s.group + 1}\",\"custom_sid\":\"\",\"tv_archive\":$flag,\"direct_source\":\"\",\"tv_archive_duration\":$days}"
+    "{\"num\":$num,\"name\":${json(s.title)},\"stream_type\":\"live\",\"stream_id\":${s.id},\"stream_icon\":${json(s.logo)},\"epg_channel_id\":${json(epg_id)},\"added\":\"0\",\"is_adult\":\"0\",\"category_id\":\"${s.group + 1}\",\"custom_sid\":\"\",\"tv_archive\":$flag,\"direct_source\":\"\",\"tv_archive_duration\":$days}"
 }
 
 /// Asks the provider for one channel's programmes. The copy with catch-up comes first, because
@@ -452,7 +511,7 @@ priv fn programmes(hub: Shared<Mutex<State>>, id: u64, action: str) -> Vec<Progr
         let title = plain_title(raw)
         let start = loose_number(p, "start_timestamp")
         let stop = loose_number(p, "stop_timestamp")
-        if title.len() > 0 && stop > start { out.push(Programme { title, start, stop }) }
+        if title.len() > 0 && start > 0 && stop > start && stop < LATEST { out.push(Programme { title, start, stop }) }
     }
     out
 }
@@ -470,10 +529,11 @@ priv fn m3u(cfg: Config, hub: Shared<Mutex<State>>, a: Ask) -> str {
     let login = "username=${cfg.username}&password=${cfg.password}"
     Shared.with_mutex(hub, { mut s =>
         let out = "#EXTM3U x-tvg-url=\"http://${a.host}/xmltv.php?$login\"\n"
+        let ids = s.catalog.guide_ids()
         for i in 0..s.catalog.stations.len() {
             let x = s.catalog.stations[i].clone()
             let archive = if x.archive() is .Some(r) { " catchup=\"xc\" catchup-days=\"${r.archive_days}\"" } else { "" }
-            out.push("#EXTINF:-1 tvg-id=\"${m3u_text(x.epg_id)}\" tvg-name=\"${m3u_text(x.title)}\" tvg-logo=\"${m3u_text(x.logo)}\" group-title=\"${m3u_text(s.catalog.groups[x.group])}\"$archive,${m3u_text(x.title)}\nhttp://${a.host}/live/${cfg.username}/${cfg.password}/${x.id}.$kind\n")
+            out.push("#EXTINF:-1 tvg-id=\"${ids[i]}\" tvg-name=\"${m3u_text(x.title)}\" tvg-logo=\"${m3u_text(x.logo)}\" group-title=\"${m3u_text(s.catalog.groups[x.group])}\"$archive,${m3u_text(x.title)}\nhttp://${a.host}/live/${cfg.username}/${cfg.password}/${x.id}.$kind\n")
         }
         out
     })

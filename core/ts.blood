@@ -4,6 +4,8 @@ namespace blood_iptv
 
 pub const PACKET: u64 = 188
 priv const NO_PID: u64 = 0x1fff
+/// Bytes in one piece at most. Ten seconds at 50 Mbit/s.
+priv const LONGEST_PIECE: u64 = 64_000_000
 priv const CLOCK_HZ: u64 = 90_000
 /// PCR and PTS values are 33 bits and wrap about every 26.5 hours.
 priv const CLOCK_WRAP: u64 = 8_589_934_592
@@ -12,6 +14,9 @@ priv const CLOCK_WRAP: u64 = 8_589_934_592
 pub struct Piece {
     pub bytes: Vec<u8>
     pub duration_ms: u64
+    /// How many times the 33-bit clock had wrapped when the piece began.
+    pub turns: u64
+    pub pictures: u64 = 0
 }
 
 pub struct Cutter {
@@ -34,9 +39,16 @@ pub struct Cutter {
     /// Pieces are at least this long; early ones are shorter so playback starts quickly.
     min_ms: u64
     cut_count: u64
+    /// Times `out_clock` has wrapped, now and when the current piece began.
+    turns: u64
+    piece_turns: u64
+    /// The picture's stream type, such as 0x24 for HEVC; 0 until known, and for radio.
+    pub picture: u64
     /// Bytes thrown away while looking for packet boundaries.
     pub skipped: u64
     pub packets: u64
+    /// Pictures in the current piece.
+    pictures: u64
 }
 
 pub fn Cutter.new(min_ms: u64) -> Cutter {
@@ -55,8 +67,12 @@ pub fn Cutter.new(min_ms: u64) -> Cutter {
         shift: 0,
         min_ms,
         cut_count: 0,
+        turns: 0,
+        piece_turns: 0,
+        picture: 0,
         skipped: 0,
         packets: 0,
+        pictures: 0,
     }
 }
 
@@ -108,19 +124,20 @@ priv fn is_video_type(t: u64) -> bool {
     t == 0x01 || t == 0x02 || t == 0x10 || t == 0x1b || t == 0x24 || t == 0x33 || t == 0x42 || t == 0xea
 }
 
-/// `(clock pid, video pid)`; radio channels have no video pid.
-priv fn read_pmt(p: [u8]) -> Option<(u64, u64)> {
+/// `(clock pid, video pid, video type)`; radio channels have no video pid.
+priv fn read_pmt(p: [u8]) -> Option<(u64, u64, u64)> {
     let s = section_at(p)
     if s + 12 > PACKET || p[s] != 2 { return .None }
     let end = std.num.min(s + 3 + (be16(p, s + 1) & 0xfff), PACKET)
     let clock = be16(p, s + 8) & 0x1fff
     let at = s + 12 + (be16(p, s + 10) & 0xfff)
     let video: u64 = NO_PID
+    let kind: u64 = 0
     while at + 9 <= end {
-        if video == NO_PID && is_video_type(p[at].to_u64()) { video = be16(p, at + 1) & 0x1fff }
+        if video == NO_PID && is_video_type(p[at].to_u64()) { video = be16(p, at + 1) & 0x1fff; kind = p[at].to_u64() }
         at += 5 + (be16(p, at + 3) & 0xfff)
     }
-    .Some((clock, video))
+    .Some((clock, video, kind))
 }
 
 /// Ticks between two clock readings, or 0 when the clock jumped (a splice, not real time).
@@ -135,19 +152,25 @@ priv fn tick(mut c: Cutter, now: u64) {
     let step: u64 = 0
     if c.last_clock is .Some(before) { step = clock_step(before, now) }
     let same_instant = c.last_clock is .Some(before) && before == now
+    // Some streams' clocks step back a little now and then. Taking that for a new source would move
+    // every later picture, so wait for the clock to catch up.
+    if c.last_clock is .Some(before) && !same_instant && (before + CLOCK_WRAP - now) % CLOCK_WRAP < CLOCK_HZ / 2 { return }
     if step == 0 && !same_instant {
         // A new source, or a jump inside one: continue just after the last thing viewers saw.
         if c.out_clock is .Some(o) { c.shift = (o + CLOCK_HZ / 10 + CLOCK_WRAP - now) % CLOCK_WRAP }
     }
     c.ticks += step
     c.last_clock = .Some(now)
-    c.out_clock = .Some((now + c.shift) % CLOCK_WRAP)
+    let shown = (now + c.shift) % CLOCK_WRAP
+    if c.out_clock is .Some(o) && o > shown && o - shown > CLOCK_WRAP / 2 { c.turns += 1 }
+    c.out_clock = .Some(shown)
 }
 
 /// Starts over on another copy of the channel, carrying on the viewers' clock.
 pub fn Cutter.next_source(c: Cutter) -> Cutter {
     let n = Cutter.new(c.min_ms)
     n.out_clock = c.out_clock
+    n.turns = c.turns
     n
 }
 
@@ -193,7 +216,7 @@ pub fn Cutter.finish(mut c: Cutter) -> Option<Piece> {
     c.ticks = 0
     if !c.started || took == 0 || body.len() == 0 { return .None }
     c.cut_count += 1
-    .Some(Piece { bytes: std.bytes.Bytes.into_vec(move body), duration_ms: took })
+    .Some(Piece { bytes: std.bytes.Bytes.into_vec(move body), duration_ms: took, turns: c.piece_turns, pictures: std.mem.replace(mut c.pictures, 0) })
 }
 
 priv fn take_packet(mut c: Cutter, p: [u8], mut out: Vec<Piece>) {
@@ -210,6 +233,7 @@ priv fn take_packet(mut c: Cutter, p: [u8], mut out: Vec<Piece>) {
         if read_pmt(p) is .Some(found) {
             c.pcr_pid = found.0
             c.video_pid = found.1
+            c.picture = found.2
             c.pmt.clear()
             c.pmt.push_bytes(p)
         }
@@ -229,14 +253,22 @@ priv fn take_packet(mut c: Cutter, p: [u8], mut out: Vec<Piece>) {
         if c.last_clock is .Some(_) && (!c.started || c.elapsed_ms() >= wanted_ms(c)) {
             if c.finish() is .Some(done) { out.push(done) }
             c.started = true
+            c.piece_turns = c.turns
             c.piece.push_bytes(c.pat.view_of())
             c.piece.push_bytes(c.pmt.view_of())
         }
     }
     if clock is .Some(now) { tick(mut c, now) }
+    // A stream without keyframes would otherwise grow in memory for ever.
+    if c.piece.len() > LONGEST_PIECE {
+        if c.finish() is .Some(done) { out.push(done) }
+        c.piece.push_bytes(c.pat.view_of())
+        c.piece.push_bytes(c.pmt.view_of())
+    }
     if c.started {
         let from = c.piece.len()
         c.piece.push_bytes(p)
+        if pid == c.video_pid && is_unit_start(p) { c.pictures += 1 }
         if c.shift != 0 { retime(mut c.piece.slice_mut(from, from + PACKET), c.shift) }
     }
 }

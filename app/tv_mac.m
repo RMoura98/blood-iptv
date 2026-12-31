@@ -12,7 +12,13 @@ typedef struct TvState {
     double pos, start, end; // seconds, on the stream's own clock
     double idle;            // seconds since the mouse last moved
     double date;            // the clock reading the engine stamped on this picture, Unix seconds
-    int32_t playing, waiting, failed, ready, visible;
+    int32_t playing, waiting, failed, ready, visible, wide, high;
+    double shown, missed;   // frames; macOS only tells the missed ones
+    double rate, ahead;     // the stream's frames a second, and seconds of video in hand
+    int32_t laced;          // sent as half pictures
+    double early, late;     // only Windows tells these, and the next two
+    int32_t split;
+    double torn;
 } TvState;
 
 @interface TvView : NSView
@@ -24,16 +30,23 @@ typedef struct TvState {
 static TvView *view;
 static AVPlayer *player;
 static AVPlayerLayer *layer;
-static double in_l, in_t, in_r, in_b;
+static CALayer *panel; // the rounded black panel that holds the picture
+static double in_l, in_t, in_r, in_b, round_by;
 static BOOL wanted, started, told; // playing is asked for; the current item has begun
 
 static void place(void) {
     NSView *root = view.superview;
     if (!root) return;
     NSRect b = root.bounds;
-    NSRect f = NSMakeRect(in_l, in_b, MAX(0, b.size.width - in_l - in_r), MAX(0, b.size.height - in_t - in_b));
-    if (root.isFlipped) f.origin.y = in_t;
-    if (!NSEqualRects(view.frame, f)) view.frame = f;
+    if (!NSEqualRects(view.frame, b)) view.frame = b;
+    CGRect f = CGRectMake(in_l, in_b, MAX(0, b.size.width - in_l - in_r), MAX(0, b.size.height - in_t - in_b));
+    if (CGRectEqualToRect(panel.frame, f) && panel.cornerRadius == round_by) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    panel.frame = f;
+    panel.cornerRadius = round_by;
+    layer.frame = panel.bounds;
+    [CATransaction commit];
 }
 
 int32_t tv_attach(void) {
@@ -43,15 +56,17 @@ int32_t tv_attach(void) {
             if (![NSStringFromClass(v.class) isEqualToString:@"UiMetalView"]) continue;
             view = [[TvView alloc] initWithFrame:NSZeroRect];
             view.wantsLayer = YES;
-            view.layer.backgroundColor = NSColor.blackColor.CGColor;
             view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
             player = [AVPlayer new];
             layer = [AVPlayerLayer playerLayerWithPlayer:player];
             layer.videoGravity = AVLayerVideoGravityResizeAspect;
-            layer.frame = view.layer.bounds;
-            layer.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
-            [view.layer addSublayer:layer];
-            view.hidden = YES;
+            panel = [CALayer layer];
+            panel.backgroundColor = NSColor.blackColor.CGColor;
+            panel.masksToBounds = YES;
+            panel.cornerCurve = kCACornerCurveContinuous;
+            panel.hidden = YES;
+            [panel addSublayer:layer];
+            [view.layer addSublayer:panel];
             [w.contentView addSubview:view positioned:NSWindowBelow relativeTo:v];
             w.minSize = NSMakeSize(860, 520);
             return 1;
@@ -60,9 +75,15 @@ int32_t tv_attach(void) {
     return 0;
 }
 
-void tv_inset(double l, double t, double r, double b) {
-    in_l = l; in_t = t; in_r = r; in_b = b;
-    if (view) place();
+void tv_inset(double l, double t, double r, double b, double radius, int32_t rgb) {
+    in_l = l; in_t = t; in_r = r; in_b = b; round_by = radius;
+    if (!view) return;
+    static int32_t painted = -1;
+    if (painted != rgb) {
+        painted = rgb;
+        view.layer.backgroundColor = [NSColor colorWithSRGBRed:(rgb >> 16 & 255) / 255.0 green:(rgb >> 8 & 255) / 255.0 blue:(rgb & 255) / 255.0 alpha:1].CGColor;
+    }
+    place();
 }
 
 void tv_open(const uint8_t *url, size_t n) {
@@ -70,7 +91,7 @@ void tv_open(const uint8_t *url, size_t n) {
     NSString *s = [[NSString alloc] initWithBytes:url length:n encoding:NSUTF8StringEncoding];
     NSURL *u = s ? [NSURL URLWithString:s] : nil;
     if (!u) return;
-    view.hidden = NO;
+    panel.hidden = NO;
     [player replaceCurrentItemWithPlayerItem:[AVPlayerItem playerItemWithURL:u]];
     wanted = YES;
     started = told = NO;
@@ -80,7 +101,7 @@ void tv_open(const uint8_t *url, size_t n) {
 void tv_close(void) {
     [player pause];
     [player replaceCurrentItemWithPlayerItem:nil];
-    view.hidden = YES;
+    panel.hidden = YES;
 }
 
 // Lets macOS deliver what is waiting for the main thread, such as the player becoming ready.
@@ -91,6 +112,13 @@ void tv_breathe(void) {
 
 void tv_play(int32_t on) { wanted = on != 0; if (on) [player play]; else [player pause]; }
 void tv_mute(int32_t on) { player.muted = on != 0; }
+
+// Keeps the computer from falling asleep, and this app from being slowed down, while recordings are planned.
+void tv_awake(int32_t on) {
+    static id<NSObject> busy;
+    if (on && !busy) busy = [NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiated reason:@"Recording"];
+    if (!on && busy) { [NSProcessInfo.processInfo endActivity:busy]; busy = nil; }
+}
 
 void tv_seek(double at) {
     [player seekToTime:CMTimeMakeWithSeconds(at, 600)
@@ -116,6 +144,9 @@ void tv_state(TvState *out) {
     }
     out->ready = item.status == AVPlayerItemStatusReadyToPlay;
     out->visible = layer.readyForDisplay;
+    out->wide = (int32_t)item.presentationSize.width;
+    out->high = (int32_t)item.presentationSize.height;
+    out->missed = MAX(0, item.accessLog.events.lastObject.numberOfDroppedVideoFrames);
     out->failed = item.status == AVPlayerItemStatusFailed || player.status == AVPlayerStatusFailed;
     if (out->failed && !told) {
         told = YES;
@@ -133,4 +164,15 @@ void tv_state(TvState *out) {
 }
 
 // This Mac's time zone at a moment, in seconds ahead of UTC.
+void tv_browse(const uint8_t *url, size_t n) {
+    NSString *s = [[NSString alloc] initWithBytes:url length:n encoding:NSUTF8StringEncoding];
+    NSURL *to = s ? [NSURL URLWithString:s] : nil;
+    if (to) [NSWorkspace.sharedWorkspace openURL:to];
+}
+// macOS decodes HEVC by itself, but its player takes no MPEG-2 streams.
+// macOS shows it again by itself as soon as the mouse moves.
+void tv_pointer(int32_t on) { [NSCursor setHiddenUntilMouseMoves:!on]; }
+int32_t tv_plays(int32_t kind) { return kind != 0x01 && kind != 0x02; }
+uint64_t tv_picture(uint64_t window, int32_t w, int32_t h) { return 0; } // only Linux needs it
 int32_t tv_zone(double at) { return (int32_t)[NSTimeZone.localTimeZone secondsFromGMTForDate:[NSDate dateWithTimeIntervalSince1970:at]]; }
+void tv_halves(int32_t on) { (void)on; } // macOS sees to it itself

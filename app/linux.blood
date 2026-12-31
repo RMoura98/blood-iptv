@@ -1,0 +1,117 @@
+/// What only Linux needs. The player there can't jump about in a live playlist, so channels, past
+/// programmes and recordings come as one endless stream of pieces, and a jump opens that stream
+/// again from another piece. The picture is drawn by the interface itself, under everything else.
+namespace blood_iptv.app
+
+pub fn on_linux() -> bool { std.os.target() is .Linux }
+
+/// A piece of what is playing: its number, when it begins and how long it lasts, in seconds.
+@derive(Copy)
+pub struct Span { pub seq: u64, pub start: f64, pub length: f64 }
+
+/// A piece the picture is in, and how much had played when it began.
+@derive(Copy)
+pub struct Mark { pub seq: u64 = 0, pub at: f64 = 0.0 }
+
+/// Whether what is on comes in pieces, rather than as a film's file.
+pub fn Desk.in_pieces(d: Desk) -> bool { on_linux() && (!(d.kind is .Film) || (d.current is .Some(id) && id >= TAPES)) }
+
+/// The pieces there are of what is on.
+priv fn spans(d: Desk, hub: Shared<Mutex<blood_iptv.State>>) -> Vec<Span> {
+    Shared.with_mutex(hub, { mut s =>
+        let out: Vec<Span> = []
+        if d.kind is .Film {
+            let i = s.take((d.current ?? return out) - TAPES) ?? return out
+            let at = 0.0
+            for k in 0..s.takes[i].parts.len() {
+                let length = s.takes[i].parts[k].ms.to_f64() / 1000.0
+                out.push(Span { seq: k, start: at, length })
+                at += length
+            }
+            return out
+        }
+        let i = s.live(d.playing) ?? return out
+        if s.lives[i].stop { return out }
+        for x in s.lives[i].segments { out.push(Span { seq: x.seq, start: x.at_ms.to_f64() / 1000.0, length: x.duration_ms.to_f64() / 1000.0 }) }
+        out
+    })
+}
+
+/// The piece to open for the moment `to`. While more is still coming, that is never the newest:
+/// the player would run out at once.
+pub fn piece_at(all: Vec<Span>, to: f64, growing: bool) -> Option<Span> {
+    if all.len() == 0 { return .None }
+    let last = all.len() - 1
+    if growing && last > 0 { last -= 1 }
+    let k: u64 = 0
+    while k < last && all[k + 1].start <= to + 0.5 { k += 1 }
+    .Some(all[k])
+}
+
+/// Where the picture is once `played` seconds have come out of a stream. Moves the mark
+/// along, since old pieces go.
+pub fn follow(all: Vec<Span>, mut from: Mark, played: f64) -> f64 {
+    if all.len() == 0 { return 0.0 }
+    // The piece is gone: after a long pause the stream carries on with the oldest left.
+    if from.seq < all[0].seq || from.seq > all[all.len() - 1].seq { from.seq = all[0].seq; from.at = played }
+    let k = from.seq - all[0].seq
+    while k + 1 < all.len() && played >= from.at + all[k].length {
+        from.at += all[k].length
+        k += 1
+        from.seq = all[k].seq
+    }
+    all[k].start + std.num.min(std.num.max(played - from.at, 0.0), all[k].length)
+}
+
+/// Puts the player's clock in terms of the pieces.
+priv fn place(mut d: Desk, hub: Shared<Mutex<blood_iptv.State>>, now: u64) {
+    d.tv.idle = (now - std.num.min(d.moved_at, now)).to_f64() / 1e9
+    if !d.in_pieces() { return }
+    let all = spans(d, hub)
+    if all.len() == 0 { d.tv.pos = 0.0; d.tv.end = 0.0; return }
+    let last = all[all.len() - 1]
+    d.tv.start = all[0].start
+    d.tv.end = last.start + last.length
+    d.tv.pos = if d.aim is .Some(to) { std.num.max(d.tv.start, std.num.min(to, d.tv.end)) } else { follow(all, mut d.from, d.tv.pos) }
+    if d.kind is .Live { d.tv.date = d.tv.pos }
+}
+
+/// Opens the stream at the moment asked for, once the play bar has stopped moving.
+priv fn cue(mut d: Desk, hub: Shared<Mutex<blood_iptv.State>>, now: u64) needs { Tv } {
+    let .Some(to) = d.aim else { return }
+    if now < d.aim_due || d.url.len() == 0 { return }
+    d.aim = .None
+    let growing = !(d.kind is .Past) && !(d.kind is .Film && d.tapes.find_index({ t => TAPES + t.id == (d.current ?? 0) && t.running }) is .None)
+    let first = piece_at(spans(d, hub), to, growing)
+    d.from = Mark { seq: if first is .Some(p) { p.seq } else { 0 } }
+    Tv.open(std.bytes.of_str("${d.url}?from=${d.from.seq}"))
+    if d.held { Tv.play(0) }
+}
+
+/// Gives the window the newest frame. True when there is one.
+priv fn show_frame(mut d: Desk, window: u64, size: ui.WindowInfo) -> bool needs { Tv } {
+    let r = d.hole(ui.Size { w: size.w, h: size.h })
+    let got = Tv.picture(window, (r.w * size.scale).to_i32(), (r.h * size.scale).to_i32())
+    d.video = ui.ImageId { raw: (got & 0xffff_ffff).to_u32() }
+    got >> 32 != 0
+}
+
+/// The space the interface leaves for the picture.
+pub fn Desk.hole(d: Desk, all: ui.Size) -> ui.Rect {
+    if d.wide || !(d.phase is .Ready) { return ui.Rect.new(0.0, 0.0, all.w, all.h) }
+    let left = d.side()
+    ui.Rect.new(left, GAP, std.num.max(all.w - left - GAP, 1.0), std.num.max(all.h - 2.0 * GAP, 1.0))
+}
+
+/// The picture, with the rest of the window on top.
+priv fn under(s: Desk, mut v: ui.View<Msg>) {
+    let c = paint()
+    let r = s.hole(v.vp())
+    let ground = v.style(ui.Style { bg: .Some(c.ground), pad: ui.Insets { left: r.x, top: r.y, right: 0.0, bottom: 0.0 } })
+    let panel = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, 1.0)), radius: if s.wide { 0.0 } else { ROUND }, clip_children: true })
+    v.col("under", ui.Box { h: .Fill, style: ground }) { mut v =>
+        if s.current is .Some(_) && s.picture && !s.video.is_none() {
+            v.stack("panel", ui.Box { w: .Fixed(r.w), h: .Fixed(r.h), style: panel }) { mut v => v.image("video", ui.Size { w: r.w, h: r.h }, s.video) }
+        }
+    }
+}

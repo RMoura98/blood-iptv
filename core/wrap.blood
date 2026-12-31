@@ -1,0 +1,447 @@
+/// Rewraps HEVC pieces of the buffer as fragmented MP4. The system players on macOS and Windows
+/// don't take HEVC inside MPEG-TS over HLS. Picture and sound are copied as they are. The buffer
+/// itself stays MPEG-TS, so other players and recordings aren't affected.
+namespace blood_iptv
+
+/// The sound of a piece, as one run of bytes with the times the stream gave.
+priv struct Sound {
+    /// `A_AAC`, `A_MPEG/L3`, `A_AC3` or `A_EAC3`; empty when there is none that MP4 can carry.
+    codec: str
+    bytes: std.bytes.Bytes
+    /// `(where, time)`: the first frame starting at or after `where` plays at `time`.
+    marks: Vec<(u64, u64)>
+}
+
+@derive(Copy)
+priv struct Beat { at: u64, len: u64, samples: u64, time: u64 }
+
+/// One picture: where its bytes are, and when it is decoded and shown.
+@derive(Copy)
+priv struct Still { at: u64, len: u64, decode: u64, show: u64, key: bool }
+
+priv struct Pids { video: u64, sound: u64, codec: str }
+
+priv fn pids_of(b: [u8]) -> Pids {
+    let out = Pids { video: NO_PID, sound: NO_PID, codec: "" }
+    let table = NO_PID
+    let at: u64 = 0
+    while at + PACKET <= b.len() {
+        let p = b[at..at + PACKET]
+        at += PACKET
+        if pid_of(p) == 0 && table == NO_PID { table = read_pat(p) ?? NO_PID; continue }
+        if table == NO_PID || pid_of(p) != table { continue }
+        let s = section_at(p)
+        if s + 12 > PACKET || p[s] != 2 { continue }
+        let end = std.num.min(s + 3 + (be16(p, s + 1) & 0xfff), PACKET)
+        let k = s + 12 + (be16(p, s + 10) & 0xfff)
+        while k + 9 <= end {
+            let more = be16(p, k + 3) & 0xfff
+            let pid = be16(p, k + 1) & 0x1fff
+            let codec = match p[k].to_u64() {
+                0x0f => "A_AAC"
+                0x03 | 0x04 => "A_MPEG/L3"
+                0x81 => "A_AC3"
+                0x87 => "A_EAC3"
+                0x06 => dolby_tag(p[k + 5..std.num.min(k + 5 + more, PACKET)])
+                _ => ""
+            }
+            if out.sound == NO_PID && codec.len() > 0 { out.sound = pid; out.codec = codec.clone() }
+            if out.video == NO_PID && p[k] == 0x24 { out.video = pid }
+            k += 5 + more
+        }
+        return out
+    }
+    out
+}
+
+/// European channels mark Dolby sound with a tag rather than a type of its own.
+priv fn dolby_tag(d: [u8]) -> str {
+    let at: u64 = 0
+    while at + 2 <= d.len() {
+        if d[at] == 0x6a { return "A_AC3" }
+        if d[at] == 0x7a { return "A_EAC3" }
+        at += 2 + d[at + 1].to_u64()
+    }
+    ""
+}
+
+/// Turns 33-bit stamps into times that don't wrap, by how far they are from the piece's clock.
+priv fn straight(stamp: u64, near: u64, turns: u64) -> u64 {
+    let ahead = (stamp + CLOCK_WRAP - near) % CLOCK_WRAP
+    let base = turns * CLOCK_WRAP + near
+    if ahead < CLOCK_WRAP / 2 { base + ahead } else { base - std.num.min(CLOCK_WRAP - ahead, base) }
+}
+
+priv fn stamp_at(p: [u8], at: u64) -> u64 {
+    ((p[at].to_u64() >> 1 & 7) << 30) | (p[at + 1].to_u64() << 22) | ((p[at + 2].to_u64() >> 1) << 15) | (p[at + 3].to_u64() << 7) | (p[at + 4].to_u64() >> 1)
+}
+
+/// The head of a PES unit: `(where its content starts, shown at, decoded at)`.
+priv fn unit_head(u: [u8]) -> Option<(u64, Option<(u64, u64)>)> {
+    if u.len() < 9 || u[0] != 0 || u[1] != 0 || u[2] != 1 { return .None }
+    let body = 9 + u[8].to_u64()
+    if body > u.len() { return .None }
+    let flags = u[7] >> 6
+    if flags & 2 == 0 || body < 14 { return .Some((body, .None)) }
+    let show = stamp_at(u, 9)
+    .Some((body, .Some((show, if flags == 3 && body >= 19 { stamp_at(u, 14) } else { show }))))
+}
+
+priv fn clock_in(b: [u8]) -> u64 {
+    let at: u64 = 0
+    while at + PACKET <= b.len() {
+        if pcr_of(b[at..at + PACKET]) is .Some(t) { return t }
+        at += PACKET
+    }
+    0
+}
+
+/// Every PES unit of one stream that begins in `b`. The last one may be cut short.
+priv fn units(b: [u8], pid: u64) -> Vec<std.bytes.Bytes> {
+    let out: Vec<std.bytes.Bytes> = []
+    let one = std.bytes.Bytes.new()
+    let open = false
+    let at: u64 = 0
+    while at + PACKET <= b.len() {
+        let p = b[at..at + PACKET]
+        at += PACKET
+        if pid_of(p) != pid { continue }
+        if is_unit_start(p) {
+            if open { out.push(std.mem.replace(mut one, std.bytes.Bytes.new())) }
+            open = true
+        }
+        if open { one.push_bytes(p[payload_at(p)..PACKET]) }
+    }
+    if open { out.push(move one) }
+    out
+}
+
+/// Adds the sound in `b` to `s`. Bytes before the first unit finish one that began earlier, so
+/// they only count when that beginning is already there.
+priv fn gather(mut s: Sound, b: [u8], pid: u64, near: u64, turns: u64) {
+    let head = std.bytes.Bytes.new()
+    let in_head = false
+    let at: u64 = 0
+    while at + PACKET <= b.len() {
+        let p = b[at..at + PACKET]
+        at += PACKET
+        if pid_of(p) != pid { continue }
+        let body = p[payload_at(p)..PACKET]
+        if is_unit_start(p) { in_head = true; head.clear() }
+        if in_head {
+            head.push_bytes(body)
+            if head.len() < 9 || head.len() < 9 + head.view_of()[8].to_u64() { continue }
+            in_head = false
+            if unit_head(head.view_of()) is .Some(h) {
+                if h.1 is .Some(t) { s.marks.push((s.bytes.len(), straight(t.0, near, turns))) }
+                if s.marks.len() > 0 { s.bytes.push_bytes(head.view_of()[h.0..head.len()]) }
+            }
+        } else if s.marks.len() > 0 { s.bytes.push_bytes(body) }
+    }
+}
+
+/// `(length, samples, rate, channels)` of the sound frame at the start of `f`.
+priv fn beat_head(f: [u8], codec: str) -> Option<(u64, u64, u64, u64)> {
+    if f.len() < 8 { return .None }
+    if codec == "A_AAC" {
+        if f[0] != 0xff || f[1] & 0xf6 != 0xf0 { return .None }
+        let rates = [96_000u64, 88_200u64, 64_000u64, 48_000u64, 44_100u64, 32_000u64, 24_000u64, 22_050u64, 16_000u64, 12_000u64, 11_025u64, 8_000u64, 7_350u64]
+        let r = f[2].to_u64() >> 2 & 15
+        let channels = (f[2].to_u64() & 1) << 2 | f[3].to_u64() >> 6
+        let len = (f[3].to_u64() & 3) << 11 | f[4].to_u64() << 3 | f[5].to_u64() >> 5
+        if r > 12 || channels == 0 || len < 9 { return .None }
+        return .Some((len, 1024, rates[r], if channels == 7 { 8 } else { channels }))
+    }
+    if codec == "A_MPEG/L3" {
+        let version = f[1].to_u64() >> 3 & 3
+        let layer = f[1].to_u64() >> 1 & 3
+        let r = f[2].to_u64() >> 2 & 3
+        let k = f[2].to_u64() >> 4
+        if f[0] != 0xff || f[1] < 0xe0 || version == 1 || (layer != 1 && layer != 2) || r == 3 || k == 0 || k == 15 { return .None }
+        let base = [44_100u64, 48_000u64, 32_000u64][r]
+        let rate = match version { 3 => base, 2 => base / 2, _ => base / 4 }
+        let kbps = if version != 3 { [0u64, 8u64, 16u64, 24u64, 32u64, 40u64, 48u64, 56u64, 64u64, 80u64, 96u64, 112u64, 128u64, 144u64, 160u64][k] }
+            else if layer == 2 { [0u64, 32u64, 48u64, 56u64, 64u64, 80u64, 96u64, 112u64, 128u64, 160u64, 192u64, 224u64, 256u64, 320u64, 384u64][k] }
+            else { [0u64, 32u64, 40u64, 48u64, 56u64, 64u64, 80u64, 96u64, 112u64, 128u64, 160u64, 192u64, 224u64, 256u64, 320u64][k] }
+        let samples: u64 = if layer == 1 && version != 3 { 576 } else { 1152 }
+        return .Some((samples / 8 * kbps * 1000 / rate + (f[2].to_u64() >> 1 & 1), samples, rate, if f[3] >> 6 == 3 { 1 } else { 2 }))
+    }
+    if f[0] != 0x0b || f[1] != 0x77 { return .None }
+    let code = f[4].to_u64() >> 6
+    if codec == "A_EAC3" {
+        let blocks: u64 = if code == 3 { 6 } else { [1u64, 2u64, 3u64, 6u64][f[4].to_u64() >> 4 & 3] }
+        return .Some((((f[2].to_u64() & 7) << 8 | f[3].to_u64()) * 2 + 2, blocks * 256, match code { 0 => 48_000, 1 => 44_100, _ => 32_000 }, 2))
+    }
+    let size = f[4].to_u64() & 63
+    if code == 3 || size > 37 { return .None }
+    let kbps = [32u64, 40u64, 48u64, 56u64, 64u64, 80u64, 96u64, 112u64, 128u64, 160u64, 192u64, 224u64, 256u64, 320u64, 384u64, 448u64, 512u64, 576u64, 640u64][size / 2]
+    .Some(match code { 0 => (kbps * 4, 1536, 48_000, 2), 1 => ((kbps * 320 / 147 + (size & 1)) * 2, 1536, 44_100, 2), _ => (kbps * 6, 1536, 32_000, 2) })
+}
+
+/// Splits the sound into frames. Only whole ones count: the rest belongs to the next piece.
+priv fn beats(s: Sound) -> Vec<Beat> {
+    let out: Vec<Beat> = []
+    let b = s.bytes.view_of()
+    let at: u64 = 0
+    let mark: u64 = 0
+    let time: u64 = 0
+    while at + 8 <= b.len() {
+        let h = beat_head(b[at..b.len()], s.codec) ?? { at += 1; continue }
+        if at + h.0 > b.len() { break }
+        // Those first bytes also turn up by chance, so the next frame has to be where it should.
+        if at + h.0 + 8 <= b.len() && beat_head(b[at + h.0..b.len()], s.codec) is .None { at += 1; continue }
+        while mark < s.marks.len() && s.marks[mark].0 <= at { time = s.marks[mark].1; mark += 1 }
+        // Extra channels of the frame before.
+        if s.codec == "A_EAC3" && b[at + 2] >> 6 == 1 && out.len() > 0 { let n = out.len() - 1; out[n] = Beat { len: at + h.0 - out[n].at, ..out[n] } }
+        else {
+            out.push(Beat { at, len: h.0, samples: h.1, time })
+            time += h.1 * CLOCK_HZ / h.2
+        }
+        at += h.0
+    }
+    out
+}
+
+/// Where each NAL unit lies in a picture.
+priv fn nals(b: [u8]) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let from: Option<u64> = .None
+    let at: u64 = 0
+    while at + 3 <= b.len() {
+        if b[at + 2] > 1 { at += 3; continue }
+        if b[at] != 0 || b[at + 1] != 0 || b[at + 2] != 1 { at += 1; continue }
+        if from is .Some(f) { push_nal(b, f, at, mut out) }
+        from = .Some(at + 3)
+        at += 3
+    }
+    if from is .Some(f) { push_nal(b, f, b.len(), mut out) }
+    out
+}
+
+priv fn push_nal(b: [u8], from: u64, to: u64, mut out: Vec<(u64, u64)>) {
+    let end = to
+    while end > from && b[end - 1] == 0 { end -= 1 }
+    if end >= from + 2 { out.push((from, end)) }
+}
+
+priv fn nal_kind(b: [u8], at: u64) -> u64 { b[at].to_u64() >> 1 & 63 }
+
+priv struct Bits { bytes: Vec<u8>, at: u64 }
+priv fn Bits.take(mut b: Bits, n: u64) -> u64 {
+    let v: u64 = 0
+    for _i in 0..n {
+        let k = b.at / 8
+        v = v << 1 | (if k < b.bytes.len() { b.bytes[k].to_u64() >> (7 - b.at % 8) & 1 } else { 0 })
+        b.at += 1
+    }
+    v
+}
+/// A number whose length is written as leading zeros.
+priv fn Bits.count(mut b: Bits) -> u64 {
+    let n: u64 = 0
+    while n < 32 && b.at < b.bytes.len() * 8 && b.take(1) == 0 { n += 1 }
+    (1u64 << n) - 1 + b.take(n)
+}
+
+/// The description MP4 wants for HEVC, with the picture's size.
+priv fn hevc_track(sets: Vec<Vec<u8>>) -> Option<Track> {
+    let at = sets.find_index({ x => nal_kind(x, 0) == 33 }) ?? return .None
+    if sets.find_index({ x => nal_kind(x, 0) == 32 }) is .None || sets.find_index({ x => nal_kind(x, 0) == 34 }) is .None { return .None }
+    // Without the bytes that keep start codes from showing up by accident.
+    let raw: Vec<u8> = []
+    let zeros: u64 = 0
+    for x in sets[at] {
+        if zeros >= 2 && x == 3 { zeros = 0; continue }
+        zeros = if x == 0 { zeros + 1 } else { 0 }
+        raw.push(x)
+    }
+    if raw.len() < 16 { return .None }
+    let b = Bits { bytes: raw.clone(), at: 20 }
+    let layers = b.take(3)
+    let nested = b.take(1)
+    b.at += 96
+    let flags: Vec<(u64, u64)> = []
+    for _i in 0..layers { let p = b.take(1); flags.push((p, b.take(1))) }
+    if layers > 0 { b.at += 2 * (8 - layers) }
+    for f in flags { b.at += f.0 * 88 + f.1 * 8 }
+    let _ = b.count()
+    let chroma = b.count()
+    if chroma == 3 { let _ = b.take(1) }
+    let width = b.count()
+    let height = b.count()
+    if b.take(1) == 1 {
+        let x: u64 = if chroma == 1 || chroma == 2 { 2 } else { 1 }
+        let y: u64 = if chroma == 1 { 2 } else { 1 }
+        let l = b.count()
+        let r = b.count()
+        let t = b.count()
+        let u = b.count()
+        if (l + r) * x >= width || (t + u) * y >= height { return .None }
+        width -= (l + r) * x
+        height -= (t + u) * y
+    }
+    let luma = b.count()
+    let color = b.count()
+    if width == 0 || height == 0 || width > 16_384 || height > 16_384 || chroma > 3 || luma > 7 || color > 7 { return .None }
+    let c = std.bytes.Bytes.new()
+    c.push_byte(1)
+    c.push_bytes(raw[3..15])
+    c.push_u16_be(0xf000)
+    c.push_byte(0xfc)
+    c.push_byte((0xfc | chroma).to_u8())
+    c.push_byte((0xf8 | luma).to_u8())
+    c.push_byte((0xf8 | color).to_u8())
+    c.push_u16_be(0)
+    c.push_byte(((layers + 1) << 3 | nested << 2 | 3).to_u8())
+    c.push_byte(3)
+    for kind in [32u64, 33u64, 34u64] {
+        let n: u64 = 0
+        for x in sets { if nal_kind(x, 0) == kind { n += 1 } }
+        c.push_byte((0x80 | kind).to_u8())
+        c.push_u16_be(n.to_u16())
+        for x in sets { if nal_kind(x, 0) == kind { c.push_u16_be(x.len().to_u16()); c.push_bytes(x) } }
+    }
+    .Some(Track { codec: "V_MPEGH/ISO/HEVC", setup: std.bytes.Bytes.into_vec(move c), width, height, ..blank_track() })
+}
+
+priv fn sound_track(s: Sound, first: Beat) -> Option<Track> {
+    let f = s.bytes.view_of()[first.at..first.at + first.len]
+    let h = beat_head(f, s.codec) ?? return .None
+    let setup: Vec<u8> = match s.codec {
+        "A_AAC" => {
+            let x = ((f[2].to_u64() >> 6) + 1) << 11 | (f[2].to_u64() >> 2 & 15) << 7 | ((f[2].to_u64() & 1) << 2 | f[3].to_u64() >> 6) << 3
+            [(x >> 8).to_u8(), (x & 255).to_u8()]
+        }
+        "A_AC3" | "A_EAC3" => dolby_setup(f, s.codec == "A_EAC3")
+        _ => []
+    }
+    if setup.len() == 0 && s.codec != "A_MPEG/L3" { return .None }
+    .Some(Track { codec: s.codec.clone(), setup, rate: h.2, channels: h.3, ..blank_track() })
+}
+
+/// What a player needs before HEVC piece `ts`; empty when the piece can't be rewrapped. Pieces
+/// with the same answer can follow each other.
+pub fn wrap_head(ts: [u8]) -> Vec<u8> {
+    let pids = pids_of(ts)
+    if pids.video == NO_PID { return [] }
+    let sets: Vec<Vec<u8>> = []
+    let all = units(ts, pids.video)
+    if all.len() == 0 { return [] }
+    let v = all[0].view_of()
+    for n in nals(v) {
+        let kind = nal_kind(v, n.0)
+        if kind < 32 || kind > 34 { continue }
+        let x = v[n.0..n.1].to_vec()
+        if !sets.contains(x) && x.len() < 65_536 { sets.push(move x) }
+    }
+    let video = hevc_track(sets) ?? return []
+    let s = Sound { codec: pids.codec.clone(), bytes: std.bytes.Bytes.new(), marks: [] }
+    if s.codec.len() > 0 { gather(mut s, ts, pids.sound, 0, 0) }
+    let sounds: Vec<Track> = []
+    let list = beats(s)
+    if list.len() > 0 { if sound_track(s, list[0]) is .Some(t) { sounds.push(t.clone()) } }
+    std.bytes.Bytes.into_vec(Reel { parts: [], video, sounds, scale: 1, trouble: "", marks: [], step: 0 }.init(0))
+}
+
+/// Rewraps piece `ts`. `before` is the piece it follows on from, or empty: sound is spread more
+/// loosely than pictures, so a frame that ends here can begin there. `turns` is how many times the
+/// stream's 33-bit clock had wrapped when the piece began.
+pub fn wrap_piece(ts: [u8], before: [u8], nth: u64, turns: u64) -> std.bytes.Bytes {
+    let pids = pids_of(ts)
+    let near = clock_in(ts)
+    let data = std.bytes.Bytes.new()
+    let stills: Vec<Still> = []
+    for u in units(ts, pids.video) {
+        let v = u.view_of()
+        let h = unit_head(v) ?? continue
+        let from = data.len()
+        let key = false
+        let body = v[h.0..v.len()]
+        for n in nals(body) {
+            let kind = nal_kind(body, n.0)
+            // The descriptions are in the head, and MP4 has no use for the dividers.
+            if kind >= 32 && kind <= 35 { continue }
+            if kind >= 16 && kind <= 23 { key = true }
+            data.push_u32_be((n.1 - n.0).to_u32())
+            data.push_bytes(body[n.0..n.1])
+        }
+        if data.len() == from { continue }
+        if h.1 is .Some(t) {
+            stills.push(Still { at: from, len: data.len() - from, show: straight(t.0, near, turns), decode: straight(t.1, near, turns), key })
+        } else if stills.len() > 0 {
+            // The rest of a picture that was sent in parts.
+            let k = stills.len() - 1
+            stills[k] = Still { len: data.len() - stills[k].at, ..stills[k] }
+        }
+    }
+    let s = Sound { codec: pids.codec.clone(), bytes: std.bytes.Bytes.new(), marks: [] }
+    let own: u64 = 0
+    if s.codec.len() > 0 {
+        if before.len() > 0 { gather(mut s, before, pids.sound, near, turns); own = s.bytes.len() }
+        gather(mut s, ts, pids.sound, near, turns)
+    }
+    let mine: Vec<Beat> = []
+    for x in beats(s) { if x.at + x.len > own { mine.push(x) } }
+    let rate: u64 = 0
+    if mine.len() > 0 { if beat_head(s.bytes.view_of()[mine[0].at..s.bytes.len()], s.codec) is .Some(h) { rate = h.2 } }
+
+    let b = std.bytes.Bytes.new()
+    let moof = open_box(mut b, "moof")
+    let mfhd = full_box(mut b, "mfhd", 0, 0)
+    b.push_u32_be((nth + 1).to_u32())
+    shut_box(mut b, mfhd)
+    let picture_mark: u64 = 0
+    let sound_mark: u64 = 0
+    if stills.len() > 0 {
+        let traf = open_box(mut b, "traf")
+        let tfhd = full_box(mut b, "tfhd", 0, 0x20000); b.push_u32_be(1); shut_box(mut b, tfhd)
+        let tfdt = full_box(mut b, "tfdt", 1, 0); b.push_u64_be(stills[0].decode); shut_box(mut b, tfdt)
+        let trun = full_box(mut b, "trun", 1, 0xf01)
+        b.push_u32_be(stills.len().to_u32()); picture_mark = b.len(); b.push_u32_be(0)
+        let long: u64 = 3600
+        for i in 0..stills.len() {
+            let x = stills[i]
+            // The last picture lasts as long as the one before it.
+            if i + 1 < stills.len() { long = if stills[i + 1].decode > x.decode { std.num.min(stills[i + 1].decode - x.decode, 10 * CLOCK_HZ) } else { 0 } }
+            b.push_u32_be(long.to_u32())
+            b.push_u32_be(x.len.to_u32())
+            b.push_u32_be(if x.key { 0x0200_0000 } else { 0x0101_0000 })
+            b.push_u32_be(((x.show.to_i64() - x.decode.to_i64()) & 0xffff_ffff).to_u32())
+        }
+        shut_box(mut b, trun); shut_box(mut b, traf)
+    }
+    if mine.len() > 0 && rate > 0 {
+        let traf = open_box(mut b, "traf")
+        let tfhd = full_box(mut b, "tfhd", 0, 0x20000); b.push_u32_be(2); shut_box(mut b, tfhd)
+        let tfdt = full_box(mut b, "tfdt", 1, 0); b.push_u64_be((mine[0].time * rate + CLOCK_HZ / 2) / CLOCK_HZ); shut_box(mut b, tfdt)
+        let trun = full_box(mut b, "trun", 0, 0x301)
+        b.push_u32_be(mine.len().to_u32()); sound_mark = b.len(); b.push_u32_be(0)
+        let skip = bare(s.codec, s.bytes.view_of(), mine[0].at)
+        for i in 0..mine.len() {
+            let x = mine[i]
+            let long = x.samples
+            // Sound that went missing leaves a gap, so what follows stays with the picture.
+            if i + 1 < mine.len() && mine[i + 1].time > x.time {
+                let real = ((mine[i + 1].time - x.time) * rate + CLOCK_HZ / 2) / CLOCK_HZ
+                if real > x.samples * 3 / 2 && real < rate * 10 { long = real }
+            }
+            b.push_u32_be(long.to_u32())
+            b.push_u32_be((x.len - skip).to_u32())
+        }
+        shut_box(mut b, trun); shut_box(mut b, traf)
+    }
+    shut_box(mut b, moof)
+    let mdat = open_box(mut b, "mdat")
+    if picture_mark > 0 { b.put_u32_be(picture_mark, (b.len() - moof).to_u32()) }
+    b.push_bytes(data.view_of())
+    if sound_mark > 0 {
+        b.put_u32_be(sound_mark, (b.len() - moof).to_u32())
+        let skip = bare(s.codec, s.bytes.view_of(), mine[0].at)
+        for x in mine { b.push_bytes(s.bytes.view_of()[x.at + skip..x.at + x.len]) }
+    }
+    shut_box(mut b, mdat)
+    b
+}
+
+/// AAC frames carry a header in MPEG-TS that MP4 leaves out.
+priv fn bare(codec: str, b: [u8], at: u64) -> u64 { if codec != "A_AAC" { 0 } else if b[at + 1] & 1 == 1 { 7 } else { 9 } }
