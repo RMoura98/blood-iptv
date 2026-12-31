@@ -25,10 +25,16 @@ pub fn main() -> u8 needs { std.sys.Host, std.os.Libc } {
     }
 }
 
-priv fn write_example(path: str) -> u8 needs { blood_iptv.Outside } {
+priv fn write_example(path: str) -> u8 needs { blood_iptv.Outside, std.sys.Random } {
     if std.sys.Fs.exists(path) ?? true { say("$path already exists, so I left it alone."); return 2 }
-    std.sys.write_text(path, blood_iptv.EXAMPLE) catch { _ => { say("Can't write $path"); return 2 } }
-    say("Wrote $path. Fill in your provider and a password, then run `blood-iptv $path`.")
+    // A password nobody can guess, in a file only this user can read.
+    let secret = std.enc.hex_str(std.sys.Random.bytes(12) catch { _ => { say("Can't make up a password"); return 2 } })
+    try {
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Truncate, 384)?
+        defer std.sys.Fs.close(move fd) ?? ()
+        std.sys.Fs.write_all(fd, std.bytes.of_str(blood_iptv.EXAMPLE.replace("change-me", secret)))?
+    } catch { std.sys.IoError { .. } => { say("Can't write $path"); return 2 } }
+    say("Wrote $path, with a password for your players already made up. Fill in your provider, then run `blood-iptv $path`.")
     0
 }
 
@@ -42,8 +48,11 @@ priv fn run(cfg: blood_iptv.Config) -> u8 needs { blood_iptv.Outside, std.tasks.
     let .Some(catalog) = blood_iptv.load_catalog(cfg) else { say("No provider could be loaded."); return 2 }
     say("${catalog.stations.len()} channels ready.")
     say("Xtream server: http://localhost:${cfg.port}  username: ${cfg.username}")
+    if cfg.password.len() < 8 { say("Your password is short, so it could be guessed. Ten or more letters and digits are better.") }
     say("From another device, use this computer's address instead of localhost.")
-    let hub = Shared.new_mutex(blood_iptv.State.new(cfg, move catalog))
+    let state = blood_iptv.State.new(cfg, move catalog)
+    if cfg.recordings_dir.len() > 0 { state.takes = blood_iptv.load_takes(cfg.recordings_dir) }
+    let hub = Shared.new_mutex(move state)
     defer Shared.release_mutex(move hub)
     blood_iptv.serve_on(hub, listener)
     0

@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100">
+<title>Blood IPTV</title>
+<mask id="m"><path fill="#fff" d="M0 0H100V100H0Z"/><path d="M42 54V78L63 66Z" fill="#000" stroke="#000" stroke-width="6" stroke-linejoin="round"/></mask>
+<path mask="url(#m)" fill="#e0263c" d="M50 2C56.9 20.6 81.4 42.2 81.4 66.7A31.4 31.4 0 0 1 18.6 66.7C18.6 42.2 43.1 20.6 50 2Z"/>
+</svg>

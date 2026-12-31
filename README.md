@@ -22,7 +22,12 @@
   <a href="#good-to-know">Good to know</a>
 </p>
 
-![The app: the guide on the left, the picture on the right, with the delay and quality below](docs/assets/app.png)
+![Watching a match: channels with logos and what's on now on the left, the picture on the right with its controls](docs/assets/app.png)
+
+| | |
+| --- | --- |
+| ![The guide of one channel, next to the picture](docs/assets/guide.png) **The guide**, with programmes you can record or watch from the start | ![The gear menu with Auto, 4K, Full HD and HD](docs/assets/quality.png) **One row per channel.** The quality is in the gear menu |
+| ![A film playing, with the list of films](docs/assets/film.png) **Movies and series**, which pick up where you left off | ![Settings: providers, quality, rewind length and updates](docs/assets/settings.png) **Settings**, with several providers and how far back you can go |
 
 ## Quickstart
 
@@ -38,11 +43,19 @@
 2. Open `Blood IPTV.exe`. The app isn't signed, so Windows warns the first time: choose **More info**, then **Run anyway**.
 3. Fill in your provider's login, or a playlist link.
 
+**Linux app** (Ubuntu 24.04, Debian 13 or newer, and systems based on them)
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/RMoura98/blood-iptv/main/install-app.sh | sh
+```
+
+Then open **Blood IPTV** from your apps. Run the same line again to update. To do it by hand, download `Blood-IPTV-linux-x64.deb` (or `-arm64`) from the [latest release](https://github.com/RMoura98/blood-iptv/releases/latest) and open it with your software installer, or run `sudo apt install ./Blood-IPTV-linux-x64.deb`.
+
 **Server**, for a home server, TV or another player (Linux, macOS, Windows)
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/RMoura98/blood-iptv/main/install.sh | sh
-blood-iptv init        # writes blood-iptv.json, for you to fill in
+blood-iptv init        # writes blood-iptv.json with a made-up password; add your provider
 blood-iptv
 ```
 
@@ -56,11 +69,11 @@ Btw, since you're here already, mind dropping a star? [![Star on GitHub](https:/
 - **One entry per channel.** Not five. Pick the quality in the player, or leave it on Auto.
 - **The guide.** What's on now on every channel, what's next, and what was on before. Search finds programmes too.
 - **Going back.** Watch a programme from its start, or one from yesterday, on channels where your provider keeps an archive.
-- **Movies and series.** They pick up where you left off, and the next episode follows by itself. MKV files work.
+- **Movies and series.** They pick up where you left off, and the next episode follows by itself. MKV and most AVI files work.
 - **Pausing live TV.** On any channel, in any player. Rewind up to an hour, or as long as you choose.
 - **Catch-up.** Channels with a provider archive keep it, including plain playlists with `catchup` tags.
 - **One-connection accounts.** Zapping closes the old channel first, so the provider doesn't lock you out.
-- **Several providers at once.** They merge into one clean list.
+- **Several providers at once.** They merge into one clean list, with one guide.
 
 ## Numbers
 
@@ -83,8 +96,12 @@ Btw, since you're here already, mind dropping a star? [![Star on GitHub](https:/
 | G | The guide |
 | ↑ ↓ | Previous and next channel |
 | L | Back to live |
-| F, Esc | Full screen on and off |
+| F, Esc, double click | Full screen on and off |
+| P | A small window that stays on top, and back |
 | M | Mute |
+| R | Record, and stop recording |
+| B | Show or hide the list |
+| I | The picture's details |
 
 ## Use the server with your player
 
@@ -124,16 +141,25 @@ A provider's `kind` is `xtream` or `m3u` (a web address or a file). `backup_urls
 
 It's early. Not there yet:
 
-- **There is no Linux app yet.** Linux has the server.
-- **Some films.** AVI and other old formats don't play in the app, and neither does an MKV without an index.
-- **HEVC and MPEG-2 channels** may not play in the app, because macOS and Windows don't accept them this way. Auto tries 4K last for that reason.
-- **Encrypted or fragmented-MP4 HLS** channels don't play.
+- **The Linux app is new.** It comes as a package for Ubuntu and Debian only, and has been tested less than the others.
+- **Some old films on a Mac.** AVI films with H.264 video play, but ones with Xvid or DivX video, and WMV, only play on Windows and Linux.
+- **HEVC channels** need the HEVC Video Extensions from the Microsoft Store on Windows. Auto still tries 4K last.
+- **MPEG-2 channels** don't play in the app, because the Mac and Windows players don't take them. It uses another copy when there is one, and says so when there isn't.
+- **HLS channels with DRM** don't play.
 - **Switching needs a second copy.** With only one, there's nothing to switch to.
-- **The programme guide** comes from the first Xtream provider.
 - **`https://` addresses use `curl`**, because Blood's own TLS hasn't been audited.
-- **Keep it at home.** It hasn't had a security audit, so don't open its port to the internet.
+- **Keep the server at home.** Don't open its port to the internet: see [Is it safe?](#is-it-safe)
 
 Blood IPTV includes no channels. Use it with services you're entitled to watch.
+
+## Is it safe?
+
+- **The app** only answers the computer it runs on, with a password made up at each start.
+- **The server** is made for your home network. It turns a device away for a minute after 20 wrong logins, and `blood-iptv init` makes up a password that can't be guessed. The code was reviewed by Claude, not by an outside security firm.
+- **Nothing is encrypted.** Players send the username and password inside plain `http://` addresses, so anyone who can watch your network's traffic can read them. Don't reuse a password you use elsewhere.
+- **Away from home,** connect through a VPN such as [WireGuard](https://www.wireguard.com) or [Tailscale](https://tailscale.com), and use the same address as at home. Don't forward the port on your router. HTTPS proxies aren't supported yet: the playlists would still point to `http://`.
+- **Provider logins** are kept as plain text in the settings file. `init` makes that file readable by your user only (not on Windows).
+- **Disk use:** `max_buffer_gb` limits live channels. A film also takes up to its own size while you watch it, and is deleted afterwards.
 
 ## Build from source
 
@@ -142,6 +168,7 @@ Needs [Blood](https://blood-lang.org) 0.0.28 and Clang 16 or newer.
 ```sh
 blood test
 tools/make_app.sh dist                                  # the Mac app, on a Mac
+tools/linux_deps.sh && tools/make_deb.sh dist           # the Linux app, on Ubuntu or Debian
 blood build blood_iptv.server.main -o blood-iptv         # the server
 python3 tests/e2e.py ./blood-iptv   # needs ffmpeg; cuts, freezes and pauses pretend streams
 ```
@@ -151,6 +178,8 @@ python3 tests/e2e.py ./blood-iptv   # needs ffmpeg; cuts, freezes and pauses pre
 If this saved your match, you can [sponsor the project](https://github.com/sponsors/RMoura98). Stars and bug reports help too.
 
 ## Thanks
+
+The Linux app plays with [mpv](https://mpv.io)'s library and draws with [wgpu-native](https://github.com/gfx-rs/wgpu-native).
 
 Ideas came from studying [pvr.iptvsimple](https://github.com/kodi-pvr/pvr.iptvsimple), [inputstream.ffmpegdirect](https://github.com/xbmc/inputstream.ffmpegdirect) and [IPTVnator](https://github.com/4gray/iptvnator). No code was copied. The tone of this page owes a lot to [Blood Browser](https://github.com/context-dot-dev/blood-browser).
 

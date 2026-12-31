@@ -6,12 +6,12 @@ pub const LIST_MAX: u64 = 300
 /// This close to the newest moment still counts as live, in seconds.
 pub const LIVE_SLACK: f64 = 8.0
 
-@derive(Copy, Eq) pub enum Phase { Setup, Loading, Ready }
+@derive(Copy, Eq) pub enum Phase { Setup, Loading, Ready, Settings }
 @derive(Copy, Eq) pub enum Tab { All, Groups, Favourites }
-@derive(Copy, Eq) pub enum Section { Tv, Movies, Series }
+@derive(Copy, Eq) pub enum Section { Tv, Movies, Series, Tapes }
 /// What is on screen: a channel as it airs, one of its past programmes, or a film or episode.
 @derive(Copy, Eq) pub enum Kind { Live, Past, Film }
-@derive(Copy, Eq) pub enum Entry { Address, Username, Password, Guide }
+@derive(Copy, Eq) pub enum Entry { Name, Address, Username, Password, Guide }
 
 pub struct Row {
     pub id: u64
@@ -54,15 +54,43 @@ pub struct Place { pub id: u64, pub at: f64, pub of: f64 }
 pub struct Memory {
     pub channel: u64 = 0
     pub places: Vec<Place> = []
+    /// Whether to look for a newer version once a day.
+    pub updates: bool = true
+    /// The list is folded away, and the rail shows the channels as logos.
+    pub folded: bool = false
+    /// Bytes a second of the live channel watched last, for telling how much disk space rewinding takes.
+    pub weight: u64 = 0
+}
+
+/// About how much disk space so many minutes of live TV take, such as `1.7 GB`.
+pub fn disk_for(minutes: u64, weight: u64) -> str {
+    // Until something was watched: a usual Full HD channel, 4 Mbit/s.
+    let tenths = (minutes * 60 * (if weight > 0 { weight } else { 500_000 }) + 50_000_000) / 100_000_000
+    "${tenths / 10}.${tenths % 10} GB"
 }
 
 pub enum Msg {
     Nothing
+    /// A click on the picture: one pauses, two fill the screen.
+    Tap
     Edit(Entry, str)
     SwapKind
     Connect
-    ChangeProvider
-    BackToTv
+    Settings
+    /// Out of the login form or the settings.
+    Leave
+    AddProvider
+    EditProvider(u64)
+    /// Again to be sure.
+    DropProvider(u64)
+    Reload
+    /// Minutes of live TV to keep.
+    Rewind(u64)
+    CheckUpdates(bool)
+    CheckNow
+    GetUpdate
+    /// Opens the page for sponsors.
+    Support
     Search(str)
     Show(Tab)
     Enter(u64)
@@ -75,20 +103,44 @@ pub enum Msg {
     /// Watch the programme that started then.
     Watch(i64)
     Star(u64)
+    /// Record the programme that starts then, or with 0 what is on now. Again to call it off.
+    Tape(i64)
+    Delete(u64)
     Zap(i64)
     Toggle
     Skip(i64)
     Seek(f32)
     GoLive
     Mute
+    Details
     Choose
     Prefer(str)
     Wide
     Narrow
+    /// Into the small window that stays on top, and back.
+    Small
+    /// Moving that window by its picture: 0 begins, 1 goes on, 2 ends.
+    Carry(i32)
+    Fold
+    /// The mouse moved, which only Linux needs to be told.
+    Moved
 }
 
 pub struct Desk {
     pub phase: Phase = .Setup
+    /// The settings in use, with every provider.
+    pub cfg: blood_iptv.Config = blood_iptv.Config { username: "", password: "", providers: [] }
+    pub suppliers: Vec<Supplier> = []
+    /// The provider in the login form, or none for a new one.
+    pub editing: Option<u64> = .None
+    /// The login being tried was just typed in.
+    pub typing: bool = false
+    /// The provider that a second click removes.
+    pub dropping: Option<u64> = .None
+    /// A version newer than this one, and how the last check went.
+    pub newest: str = ""
+    pub checked: str = "Not checked yet"
+    pub name: str = ""
     pub by_link: bool = false
     pub address: str = ""
     pub username: str = ""
@@ -97,8 +149,11 @@ pub struct Desk {
     pub problem: str = ""
 
     pub section: Section = .Tv
-    /// Channels, films and series, in that order.
-    pub books: Vec<Book> = [Book {}, Book {}, Book {}]
+    /// Channels, films, series and recordings, in that order.
+    pub books: Vec<Book> = [Book {}, Book {}, Book {}, Book {}]
+    pub tapes: Vec<Tape> = []
+    /// The recording that a second click deletes.
+    pub deleting: u64 = 0
     pub fetching: bool = false
     pub shelf_problem: str = ""
     /// The series whose episodes are listed.
@@ -150,8 +205,55 @@ pub struct Desk {
     pub picture: bool = false
     pub opened_at: u64 = 0
     pub tv: TvState = TvState {}
+    /// Paused by the viewer, rather than stuck.
+    pub held: bool = false
+    /// Where playback was a moment ago, and how far behind live.
+    pub pos_was: f64 = 0.0
+    pub behind_was: f64 = 1e9
+    /// Where the picture last was, and since when it hasn't moved.
+    pub still_at: f64 = 0.0
+    pub still_since: u64 = 0
+    /// Frames shown and missed at the last count, and the line made from them.
+    pub counted_at: u64 = 0
+    pub shown_then: f64 = 0.0
+    pub missed_then: f64 = 0.0
+    pub pos_then: f64 = 0.0
+    pub details: bool = false
+    /// Pictures a second, as one says it: 24, 25, 30, 50 or 60.
+    pub pictures: u64 = 0
+    /// When the picture was clicked, until it is clear whether a second click follows.
+    pub tapped: u64 = 0
+    pub pace: str = ""
+    /// The last few minutes of playback in numbers, one line for each two seconds, for finding out why it stutters.
+    pub journal: Vec<str> = []
+    pub journal_at: str = ""
+    /// How long the first picture took, and how often the player ran out of video since.
+    pub opened_ms: u64 = 0
+    pub waits: u64 = 0
+    pub dry: bool = false
     pub muted: bool = false
     pub wide: bool = false
+    /// The small window that stays on top is asked for, and whether the window is one already.
+    pub small: bool = false
+    pub shrunk: bool = false
+    /// When to give the window its new size, and since when that has been tried.
+    pub small_due: u64 = 0
+    pub small_since: u64 = 0
+    /// Full screen comes next, once the window has its own size back.
+    pub widen: bool = false
+    pub carrying: bool = false
+    /// The window's size and place before it became small. Only Linux needs to be told.
+    pub was: ui.Size = ui.Size { w: 0.0, h: 0.0 }
+    pub was_at: Option<(f32, f32)> = .None
+    /// Only for Linux; see `linux.blood`. A jump that is about to happen, and when.
+    pub aim: Option<f64> = .None
+    pub aim_due: u64 = 0
+    /// The piece the picture is in, and how much had played when it began.
+    pub from: Mark = Mark {}
+    pub moved_at: u64 = 0
+    /// The newest frame, and whether the interface draws it.
+    pub video: ui.ImageId = ui.ImageId.none()
+    pub layered: bool = false
 }
 
 pub fn fold(s: str) -> str {
@@ -202,10 +304,49 @@ pub fn Desk.star(mut d: Desk, id: u64) {
 
 /// Whether the waiting drop is on screen, which needs a new frame each time.
 pub fn Desk.waiting(d: Desk) -> bool {
-    d.phase is .Loading || (d.phase is .Ready && d.fetching && !d.wide) || (d.phase is .Ready && d.current is .Some(_) && (!d.picture || d.lost))
+    d.phase is .Loading || (d.phase is .Ready && d.fetching && !d.bare()) || (d.phase is .Ready && d.current is .Some(_) && (!d.picture || d.lost))
 }
 
-pub fn Section.index(s: Section) -> u64 { match s { .Tv => 0, .Movies => 1, .Series => 2 } }
+/// Whether live has run ahead by itself while the picture was close to it. Some copies of a channel
+/// begin with minutes of old video, all at once. Notes where things are for the next time.
+pub fn Desk.left_behind(mut d: Desk) -> bool {
+    let behind = d.tv.end - d.tv.pos
+    let moved = d.tv.pos - d.pos_was
+    let left = d.kind is .Live && d.seen && !d.held && d.behind_was < 45.0 && behind > 75.0 && moved > -1.0 && moved < 5.0
+    d.pos_was = d.tv.pos
+    d.behind_was = if d.seen { behind } else { 1e9 }
+    left
+}
+
+/// Whether the controls lie over the picture. They go when the mouse rests.
+pub fn Desk.controls(d: Desk) -> bool { d.tv.idle < 3.0 || d.tv.playing == 0 || !d.picture || d.lost || d.choosing }
+
+/// The picture's size and pace, such as `1080p · 50 fps`.
+pub fn Desk.make(d: Desk) -> str {
+    if !d.picture || d.lost || d.tv.high <= 0 { return "" }
+    let size = "${d.tv.high}${if d.tv.laced != 0 { "i" } else { "p" }}"
+    if d.pictures == 0 { size } else { "$size · ${d.pictures} fps" }
+}
+
+/// The usual picture rate closest to a counted one, or 0 when nothing fits.
+pub fn usual_rate(tenths: u64) -> u64 {
+    for r in [24u64, 25, 30, 50, 60] {
+        // 23.976 and 29.97 go by 24 and 30.
+        if tenths + 5 >= r * 10 && tenths <= r * 10 + 5 { return r }
+    }
+    0
+}
+
+/// Whether the picture has the window to itself.
+pub fn Desk.bare(d: Desk) -> bool { d.wide || d.small }
+
+/// How wide the left side is.
+pub fn Desk.side(d: Desk) -> f32 { (if d.bare() { 0.0 } else { RAIL }) + (if d.has_list() { SIDE } else { 0.0 }) }
+
+/// Whether the list or the guide stands beside the picture.
+pub fn Desk.has_list(d: Desk) -> bool { if d.small { false } else if d.guide && d.channel() is .Some(_) { true } else { !d.wide && !d.memory.folded } }
+
+pub fn Section.index(s: Section) -> u64 { match s { .Tv => 0, .Movies => 1, .Series => 2, .Tapes => 3 } }
 
 /// Shows a list: a section's own, or a series' episodes.
 pub fn Desk.show_list(mut d: Desk, b: Book) {
@@ -274,9 +415,23 @@ pub fn Desk.day_of(d: Desk, i: u64) -> str {
 /// The small print under a title: what is on, or how much of a film is left.
 pub fn Desk.second_line(d: Desk, r: Row) -> str {
     if d.section is .Tv { return if d.on_air.get_cloned(r.id) is .Some(x) { x.0.clone() } else { "" } }
+    if d.section is .Tapes { for t in d.tapes { if TAPES + t.id == r.id { return t.line.clone() } } }
     if d.memory.place(r.id) is .Some(p) { return "${std.num.max((p.of - p.at) / 60.0, 1.0).to_u64()} min left" }
     ""
 }
 
 /// Whether the picture is as fresh as the player can keep it.
 pub fn Desk.is_live(d: Desk) -> bool { d.tv.end - d.tv.pos < LIVE_SLACK }
+
+/// The window's title: what is on, and how it is going.
+pub fn Desk.headline(d: Desk) -> str {
+    if !(d.current is .Some(_)) || d.phase is .Loading || d.phase is .Setup { return "Blood IPTV" }
+    let what = if d.now_on.len() > 0 && d.now_on != d.title { "${d.title} · ${d.now_on}" } else { d.title.clone() }
+    let late = if d.delay is .Some(x) { x } else { d.tv.end - d.tv.pos }
+    let how = if d.lost { "Not working right now" } else if !d.picture { "Opening" } else if d.held { "Paused" }
+        else if d.kind is .Live { if d.is_live() { "Live" } else if late < 60.0 { "${late.to_u64()} s behind" } else { "${clock(late)} behind" } } else { "" }
+    let taped = if d.kind is .Live && d.channel() is .Some(r) && d.tape_of(r.id, 0) is .Some(_) { "Recording" } else { "" }
+    let out = what
+    for x in [how, taped] { if x.len() > 0 { out.push(" · $x") } }
+    out
+}

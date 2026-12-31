@@ -1,0 +1,103 @@
+/// The app's side of recordings.
+namespace blood_iptv.app
+
+/// Keeps the numbers of recordings in the list apart from those of channels and films.
+pub const TAPES: u64 = 0x2000_0000_0000
+
+/// A recording as the window shows it.
+pub struct Tape {
+    pub id: u64
+    pub station: u64
+    pub title: str
+    pub line: str
+    /// The programme's beginning in the guide, or 0.
+    pub shown: i64
+    /// Being made right now.
+    pub running: bool
+    /// There is something to watch.
+    pub ready: bool
+}
+
+/// Where recordings go: the user's own film folder.
+pub fn tape_folder() -> str needs { std.sys.Env } {
+    if on_windows() { return std.path.join(std.sys.Env.var("USERPROFILE") ?? "C:\\", "Videos\\Blood IPTV") }
+    std.path.join(std.sys.Env.var("HOME") ?? ".", if on_linux() { "Videos/Blood IPTV" } else { "Movies/Blood IPTV" })
+}
+
+priv fn length(ms: u64) -> str {
+    let min = std.num.max(ms / 60_000, 1)
+    if min >= 60 { "${min / 60} h ${min % 60} min" } else { "$min min" }
+}
+
+priv fn two(n: u64) -> str { let s = "${100 + n}"; s[1..3].clone() }
+
+/// Such as `Today 20:00`.
+pub fn moment(at: i64, now: i64, zone: |i64| -> i64) -> str {
+    let one = lay_out([blood_iptv.Programme { title: "", start: at, stop: at + 1 }], now, zone)
+    "${one[0].day} ${one[0].clock}"
+}
+
+/// The local date and time for a file's name.
+pub fn stamp(at: i64, ahead: i64) -> str {
+    let t = std.time.format_rfc3339(std.time.Timestamp { ns: (at + ahead) * 1_000_000_000 })
+    "${t[0..10]} ${t[11..13]}.${t[14..16]}"
+}
+
+/// Newest first, with what is still to come on top.
+pub fn tapes_of(list: Vec<blood_iptv.Take>, now: i64, zone: |i64| -> i64) -> Vec<Tape> {
+    let out: Vec<Tape> = []
+    let order: Vec<(i64, u64)> = []
+    for i in 0..list.len() { order.push((0 - list[i].start, i)) }
+    order.sort_by { a, b => a.0.cmp(b.0) }
+    for o in order {
+        let t = list[o.1].clone()
+        let ready = t.parts.len() > 0
+        let when = moment(if t.shown > 0 { t.shown } else { t.start }, now, zone)
+        let what = if t.running(now) { if ready { "Recording, ${length(t.ms())} so far" } else { "Waiting for the channel" } }
+            else if !ready { "Records $when" } else { "$when · ${length(t.ms())}" }
+        out.push(Tape { id: t.id, station: t.station, title: t.title.clone(), line: if t.title == t.channel { what } else { "${t.channel} · $what" }, shown: t.shown, running: t.running(now), ready })
+    }
+    out
+}
+
+/// The recording of the programme that starts at `shown`, or of a channel right now when that is 0.
+pub fn Desk.tape_of(d: Desk, station: u64, shown: i64) -> Option<Tape> {
+    for t in d.tapes { if t.station == station && (if shown > 0 { t.shown == shown && (t.running || !t.ready) } else { t.running }) { return .Some(t.clone()) } }
+    .None
+}
+
+/// Shows the latest list of recordings, when that is what is on screen.
+priv fn take_tapes(mut d: Desk, hub: Shared<Mutex<blood_iptv.State>>) needs { Tv } {
+    let list: Vec<blood_iptv.Take> = Shared.with_mutex(hub, { mut s => s.takes.clone() })
+    if list.len() == 0 && d.tapes.len() == 0 { return }
+    d.tapes = tapes_of(list, d.clock) { at => Tv.zone(at.to_f64()).to_i64() }
+    let rows: Vec<Row> = []
+    for t in d.tapes { rows.push(Row { id: TAPES + t.id, title: t.title.clone(), folded: fold(t.title), group: 0 }) }
+    d.books[3] = Book { rows: move rows, groups: [] }
+    if d.section is .Tapes { d.rows = d.books[3].rows.clone(); d.sift() }
+    let busy = d.tapes.find_index({ t => t.running || !t.ready }) is .Some(_)
+    Tv.awake(if busy { 1 } else { 0 })
+}
+
+/// Starts recording a channel, or a programme from the guide; or calls that off.
+priv fn tape(mut d: Desk, shown: i64, hub: Shared<Mutex<blood_iptv.State>>, now_ns: u64) needs { Tv } {
+    let r = d.channel() ?? return
+    let was = d.tape_of(r.id, shown) ?? {
+        // Recording what is on now lasts until that programme ends.
+        let x = d.show_at(if shown > 0 { shown } else { d.clock })
+        let start = if x is .Some(p) { p.start - blood_iptv.EARLY } else { d.clock }
+        let stop = if x is .Some(p) { p.stop + blood_iptv.LATER } else { d.clock + blood_iptv.LONGEST }
+        let title = if x is .Some(p) { p.title.clone() } else { "" }
+        let from = if x is .Some(p) { p.start } else { 0 }
+        let name = stamp(std.num.max(start, d.clock), Tv.zone(d.clock.to_f64()).to_i64())
+        let _ = Shared.with_mutex(hub, { mut s => s.plan(r.id, title, start, stop, from, name) })
+        d.toast = if x is .Some(p) && p.start > d.clock { "${p.title} will be recorded. Keep the app open." } else if x is .Some(p) { "Recording until ${p.title} ends. You'll find it under Recordings." } else { "Recording until you stop it. You'll find it under Recordings." }
+        d.toast_until = now_ns + 6 * blood_iptv.SECOND_NS
+        take_tapes(mut d, hub)
+        return
+    }
+    d.toast = if was.ready { "Saved under Recordings." } else { "It won't be recorded." }
+    d.toast_until = now_ns + 4 * blood_iptv.SECOND_NS
+    Shared.with_mutex(hub, { mut s => s.end_take(was.id, d.clock) })
+    take_tapes(mut d, hub)
+}

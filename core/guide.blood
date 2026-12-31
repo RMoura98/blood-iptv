@@ -71,7 +71,7 @@ pub fn GuideReader.look_for(mut r: GuideReader, key: str) {
 }
 
 /// Notes a `<channel>` whose name is one of ours.
-priv fn GuideReader.meet(mut r: GuideReader, text: str) {
+pub fn GuideReader.meet(mut r: GuideReader, text: str) {
     let id = plain_xml(tag_value(text, "id"))
     if id.len() == 0 { return }
     let dot: u64 = 0
@@ -160,6 +160,8 @@ pub fn GuideReader.drain(mut r: GuideReader) {
         if title.len() > 0 { found.push((i, Programme { title, start, stop })) }
     }
     for f in found { r.guide.lists[f.0].push(f.1.clone()) }
+    // No programme is this long. The file is broken, and keeping it would use up the memory.
+    if len - at > 4 * 1024 * 1024 { at = len }
     let tail = std.bytes.Bytes.new()
     tail.push_bytes(r.rest.view_range(at, len))
     r.rest = move tail
@@ -193,7 +195,7 @@ priv fn plain_xml(s: str) -> str {
 
 /// `20261230200000 +0100` as Unix seconds. Without a zone it is UTC.
 pub fn xmltv_seconds(s: str) -> Option<i64> {
-    if s.len() < 12 { return .None }
+    if s.len() < 12 || !is_ascii(s) { return .None }
     for i in 0..12u64 { if s.byte(i) < '0' || s.byte(i) > '9' { return .None } }
     let secs = if s.len() >= 14 && s.byte(12) >= '0' && s.byte(12) <= '9' { s[12..14].clone() } else { "00" }
     let at = clock_text_seconds("${s[0..4]}-${s[4..6]}-${s[6..8]} ${s[8..10]}:${s[10..12]}:$secs") ?? return .None

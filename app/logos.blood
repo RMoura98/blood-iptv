@@ -2,10 +2,10 @@
 namespace blood_iptv.app
 
 /// Logos are drawn this large, in points, and stored at twice that.
-pub const LOGO_W: f32 = 40.0
-pub const LOGO_H: f32 = 28.0
-priv const PX_W: u32 = 80
-priv const PX_H: u32 = 56
+pub const LOGO_W: f32 = 50.0
+pub const LOGO_H: f32 = 34.0
+priv const PX_W: u32 = 100
+priv const PX_H: u32 = 68
 /// The window can hold about a thousand pictures.
 pub const LOGOS_MAX: u64 = 700
 /// Fetched at the same time; `main` starts this many.
@@ -13,10 +13,27 @@ pub const LOGO_WORKERS: u64 = 4
 
 pub struct Logo { pub url: str, pub pixels: Vec<u8> }
 
-/// Fits a picture into a logo's space, centred, keeping its shape. Empty when it can't be read.
+/// The part of a picture that isn't see-through: left, top, width and height.
+priv fn solid_part(pixels: Vec<u8>, w: u64, h: u64) -> (u64, u64, u64, u64) {
+    let l = w
+    let r: u64 = 0
+    let t = h
+    let b: u64 = 0
+    for y in 0..h { for x in 0..w {
+        if pixels[(y * w + x) * 4 + 3] > 24 { l = std.num.min(l, x); r = std.num.max(r, x + 1); t = std.num.min(t, y); b = std.num.max(b, y + 1) }
+    } }
+    if r <= l || b <= t { (0, 0, w, h) } else { (l, t, r - l, b - t) }
+}
+
+/// Fits a picture into a logo's space: as wide as it goes, centred, keeping its shape. Dark logos
+/// made for a white page are lightened, and square pictures get round corners. Empty when it can't be read.
 pub fn fit_logo(file: [u8]) -> Vec<u8> {
     let caps = image.Caps { max_pixels: 16_000_000 }
-    let src = image.decode(file, caps) catch { _ => return [] }
+    let whole = image.decode(file, caps) catch { _ => return [] }
+    if whole.w == 0 || whole.h == 0 { return [] }
+    // Many have wide see-through edges, which would make them tiny.
+    let part = solid_part(whole.pixels, whole.w.to_u64(), whole.h.to_u64())
+    let src = image.crop(whole, image.Rect { x: part.0.to_u32(), y: part.1.to_u32(), w: part.2.to_u32(), h: part.3.to_u32() }) catch { _ => return [] }
     if src.w == 0 || src.h == 0 { return [] }
     let wide = src.w.to_u64() * PX_H.to_u64() > src.h.to_u64() * PX_W.to_u64()
     let w = if wide { PX_W } else { std.num.max((src.w.to_u64() * PX_H.to_u64() / src.h.to_u64()).to_u32(), 1) }
@@ -28,6 +45,26 @@ pub fn fit_logo(file: [u8]) -> Vec<u8> {
     for y in 0..h.to_u64() {
         for i in 0..w.to_u64() * 4 { out[((top + y) * PX_W.to_u64() + left) * 4 + i] = small.pixels[y * w.to_u64() * 4 + i] }
     }
+    let light: u64 = 0
+    let seen: u64 = 0
+    for i in 0..(PX_W * PX_H).to_u64() {
+        if out[i * 4 + 3] < 128 { continue }
+        light += std.num.max(out[i * 4], std.num.max(out[i * 4 + 1], out[i * 4 + 2])).to_u64()
+        seen += 1
+    }
+    let full = seen * 100 > w.to_u64() * h.to_u64() * 92
+    if seen > 0 && light / seen < 70 && !full {
+        for i in 0..(PX_W * PX_H).to_u64() { for k in 0..3 { let p = out[i * 4 + k].to_u64(); out[i * 4 + k] = (255 - (255 - p) / 4).to_u8() } }
+    }
+    if full {
+        // A quarter circle off each corner.
+        let r: i64 = 12
+        for y in 0..h.to_u64() { for x in 0..w.to_u64() {
+            let dx = r - 1 - std.num.min(x, w.to_u64() - 1 - x).to_i64()
+            let dy = r - 1 - std.num.min(y, h.to_u64() - 1 - y).to_i64()
+            if dx > 0 && dy > 0 && dx * dx + dy * dy > (r - 1) * (r - 1) { out[((top + y) * PX_W.to_u64() + left + x) * 4 + 3] = 0 }
+        } }
+    }
     out
 }
 
@@ -35,7 +72,7 @@ pub fn fit_logo(file: [u8]) -> Vec<u8> {
 priv fn fetch_logos(post: Shared<Mutex<Desktop>>, asks: std.sync.Channel<str>, dir: str) needs { blood_iptv.Outside } {
     loop {
         let url = asks.recv() catch { _ => return }
-        let path = std.path.join(dir, "${blood_iptv.stable_id(url)}-${url.len()}.rgba")
+        let path = std.path.join(dir, "${blood_iptv.stable_id(url)}-${url.len()}-2.rgba")
         let pixels: Vec<u8> = std.sys.Fs.read(path) ?? []
         if pixels.len() != (PX_W * PX_H * 4).to_u64() {
             let file = std.bytes.Bytes.new()
@@ -50,7 +87,7 @@ priv fn fetch_logos(post: Shared<Mutex<Desktop>>, asks: std.sync.Channel<str>, d
 /// The next logos to fetch: those of the first channels listed that haven't been asked for.
 pub fn Desk.missing_logos(d: Desk, room: u64) -> Vec<str> {
     let out: Vec<str> = []
-    if !(d.section is .Tv) || d.wide { return out }
+    if !(d.section is .Tv) || d.bare() { return out }
     for n in 0..std.num.min(d.shown.len(), LIST_MAX) {
         if out.len() >= room { break }
         let url = d.rows[d.shown[n]].logo.clone()

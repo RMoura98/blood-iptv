@@ -1,7 +1,7 @@
 /// The app: a window with the channel list and the player, around the engine in `core`.
 Package {
     name: "blood-iptv-app"
-    version: "0.4.0"
+    version: "0.5.0"
     entry: "blood_iptv.app.main"
     deps: [
         Dep { name: "blood-iptv", source: .Path { path: "../core" }, allow_ffi: true, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio, .Tty] }
@@ -18,10 +18,15 @@ Package {
             c_flags: ["-fobjc-arc"]
             frameworks: ["AVFoundation", "AppKit", "CoreGraphics", "CoreMedia", "QuartzCore"]
         }
+        linux: Link {
+            c_sources: ["tv_linux.c"]
+            c_flags: ["-std=c17", "-D_GNU_SOURCE", "-I/usr/include/dbus-1.0", "-I/usr/lib/x86_64-linux-gnu/dbus-1.0/include", "-I/usr/lib/aarch64-linux-gnu/dbus-1.0/include"]
+            libs: ["mpv", "xcb", "dbus-1", "pthread", "m"]
+        }
         windows: Link {
             c_sources: ["tv_win.cpp"]
             c_flags: ["-std=c++17", "-DUNICODE", "-DNOMINMAX"]
-            libs: ["d3d11", "dxgi", "dcomp", "mfplat", "mfuuid", "ole32", "oleaut32", "user32", "comctl32", "uuid"]
+            libs: ["d3d11", "dxgi", "dcomp", "mfplat", "mfuuid", "ole32", "oleaut32", "user32", "comctl32", "shell32", "dwmapi", "winmm", "avrt", "d3dcompiler", "uuid"]
             ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
         }
     }
