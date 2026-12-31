@@ -2,7 +2,7 @@
 namespace blood_iptv.app
 
 @derive(Copy)
-pub enum Sign { Back, On, Play, Pause, Sound, Quiet, Wide, Narrow, Star, Starred, Menu, Tv, Film, Stack, Tape, Guide, Gear, New, Before, After, Again, Record, Taping }
+pub enum Sign { Back, On, Play, Pause, Sound, Quiet, Wide, Narrow, Small, Large, Star, Starred, Menu, Tv, Film, Stack, Tape, Guide, Gear, New, Before, After, Again, Record, Taping }
 
 /// A button that is only an icon. True while the mouse is on it.
 priv fn tool(mut v: ui.View<Msg>, key: str, label: str, sign: Sign, move msg: Msg) -> bool {
@@ -65,6 +65,13 @@ priv fn paint_sign(mut b: ui.canvas.Ctx, sign: Sign, ink: ui.Color, z: f64) {
         .Narrow => for m in [(1.0f64, 1.0f64), (-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)] {
             b.line(pt(17.0 + m.0 * 3.0, 17.0 + m.1 * 2.5), pt(17.0 + m.0 * 3.0, 17.0 + m.1 * 6.0), pen)
             b.line(pt(17.0 + m.0 * 3.0, 17.0 + m.1 * 2.5), pt(17.0 + m.0 * 7.0, 17.0 + m.1 * 2.5), pen)
+        }
+        // A screen with a small one in its corner, and the way back out of it.
+        .Small | .Large => {
+            let small = sign is .Small
+            frame(mut b, z, 8.5, 10.0, 25.5, 24.0, pen)
+            if small { for y in [18.4f64, 20.0, 21.2] { b.line(at(z, 18.6, y), at(z, 22.8, y), ui.canvas.StrokeStyle { width: 2.0 * f, ink, caps: ui.CAP_ROUND }) } }
+            else { b.line(at(z, 13.5, 20.0), at(z, 20.5, 14.0), pen); b.line(at(z, 15.8, 14.0), at(z, 20.5, 14.0), pen); b.line(at(z, 20.5, 14.0), at(z, 20.5, 18.4), pen) }
         }
         .Menu => for y in [11.5f64, 17.0, 22.5] { b.line(pt(9.5, y), pt(24.5, y), pen) }
         .Tv => { frame(mut b, z, 8.5, 8.5, 25.5, 19.5, pen); b.line(at(z, 13.0, 23.5), at(z, 21.0, 23.5), pen) }

@@ -97,6 +97,7 @@ Btw, since you're here already, mind dropping a star? [![Star on GitHub](https:/
 | ↑ ↓ | Previous and next channel |
 | L | Back to live |
 | F, Esc, double click | Full screen on and off |
+| P | A small window that stays on top, and back |
 | M | Mute |
 | R | Record, and stop recording |
 | B | Show or hide the list |

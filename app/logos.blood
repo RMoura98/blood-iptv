@@ -87,7 +87,7 @@ priv fn fetch_logos(post: Shared<Mutex<Desktop>>, asks: std.sync.Channel<str>, d
 /// The next logos to fetch: those of the first channels listed that haven't been asked for.
 pub fn Desk.missing_logos(d: Desk, room: u64) -> Vec<str> {
     let out: Vec<str> = []
-    if !(d.section is .Tv) || d.wide { return out }
+    if !(d.section is .Tv) || d.bare() { return out }
     for n in 0..std.num.min(d.shown.len(), LIST_MAX) {
         if out.len() >= room { break }
         let url = d.rows[d.shown[n]].logo.clone()

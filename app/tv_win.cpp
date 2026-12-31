@@ -104,16 +104,48 @@ static double scale(void) { UINT d = GetDpiForWindow(window); return d ? d / 96.
 
 static bool unseen; // the mouse pointer is hidden
 
+// The small window that stays on top. It has no title bar: it is moved by its picture, and
+// resized by its edges, where it keeps the shape of a TV picture.
+static bool small_on;
+static WINDOWPLACEMENT usual;
+static LONG_PTR usual_style;
+static RECT corner; // where the small one was last
+static POINT held_at, held_from;
+static bool held, carried;
+
+static LRESULT edge_at(HWND h, LPARAM l) {
+    RECT r;
+    GetWindowRect(h, &r);
+    int x = (short)LOWORD(l), y = (short)HIWORD(l), by = (int)(7 * scale());
+    int across = x < r.left + by ? 0 : x >= r.right - by ? 2 : 1, down = y < r.top + by ? 0 : y >= r.bottom - by ? 2 : 1;
+    static const LRESULT names[3][3] = { { HTTOPLEFT, HTTOP, HTTOPRIGHT }, { HTLEFT, HTCLIENT, HTRIGHT }, { HTBOTTOMLEFT, HTBOTTOM, HTBOTTOMRIGHT } };
+    return names[down][across];
+}
+
 static LRESULT CALLBACK smallest(HWND h, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR) {
     if (unseen && (msg == WM_SETCURSOR || msg == WM_MOUSEMOVE)) {
         POINT p;
         if (GetCursorPos(&p) && p.x == mouse.x && p.y == mouse.y) { if (msg == WM_SETCURSOR) { SetCursor(nullptr); return TRUE; } }
         else unseen = false;
     }
+    if (small_on) {
+        if (msg == WM_NCCALCSIZE && w) return 0;
+        if (msg == WM_NCHITTEST) return edge_at(h, l);
+        if (msg == WM_NCACTIVATE) l = -1; // or Windows paints a title bar over the picture
+        // Neither may fill the screen: a double click on the edge, and F11.
+        if (msg == WM_NCLBUTTONDBLCLK || (msg == WM_KEYDOWN && w == VK_F11)) return 0;
+        if (msg == WM_SIZING && l) {
+            RECT *z = (RECT *)l;
+            if (w == WMSZ_TOP || w == WMSZ_BOTTOM) z->right = z->left + (z->bottom - z->top) * 16 / 9;
+            else if (w == WMSZ_TOPLEFT || w == WMSZ_TOPRIGHT) z->top = z->bottom - (z->right - z->left) * 9 / 16;
+            else z->bottom = z->top + (z->right - z->left) * 9 / 16;
+            return TRUE;
+        }
+    }
     LRESULT r = DefSubclassProc(h, msg, w, l);
     if (msg == WM_GETMINMAXINFO && l) {
         MINMAXINFO *m = (MINMAXINFO *)l;
-        LONG x = (LONG)(860 * scale()), y = (LONG)(540 * scale());
+        LONG x = (LONG)((small_on ? 320 : 860) * scale()), y = (LONG)((small_on ? 180 : 540) * scale());
         if (m->ptMinTrackSize.x < x) m->ptMinTrackSize.x = x;
         if (m->ptMinTrackSize.y < y) m->ptMinTrackSize.y = y;
     }
@@ -879,6 +911,52 @@ void tv_pointer(int32_t on) {
     if (on) { unseen = false; return; }
     if (!unseen && GetForegroundWindow() == window) { unseen = true; SetCursor(nullptr); }
 }
+int32_t tv_small(int32_t on) {
+    if (!window) return 0;
+    if (small_on == (on != 0)) return 1;
+    if (on) {
+        LONG_PTR style = GetWindowLongPtrW(window, GWL_STYLE);
+        if (!(style & WS_THICKFRAME)) return 0; // still in full screen
+        usual.length = sizeof usual;
+        if (!GetWindowPlacement(window, &usual)) return 0;
+        if (IsZoomed(window) || IsIconic(window)) ShowWindow(window, SW_RESTORE);
+        usual_style = GetWindowLongPtrW(window, GWL_STYLE);
+        MONITORINFO m = {};
+        m.cbSize = sizeof m;
+        if (IsRectEmpty(&corner) || !MonitorFromRect(&corner, MONITOR_DEFAULTTONULL)) {
+            if (!GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &m)) return 0;
+            LONG x = (LONG)(426 * scale()), y = (LONG)(240 * scale()), gap = (LONG)(24 * scale());
+            corner = { m.rcWork.right - x - gap, m.rcWork.bottom - y - gap, m.rcWork.right - gap, m.rcWork.bottom - gap };
+        }
+        small_on = true;
+        SetWindowLongPtrW(window, GWL_STYLE, usual_style & ~(LONG_PTR)(WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX));
+        SetWindowPos(window, HWND_TOPMOST, corner.left, corner.top, corner.right - corner.left, corner.bottom - corner.top, SWP_FRAMECHANGED);
+    } else {
+        GetWindowRect(window, &corner);
+        small_on = held = false;
+        SetWindowLongPtrW(window, GWL_STYLE, usual_style);
+        SetWindowPos(window, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED);
+        SetWindowPlacement(window, &usual);
+    }
+    place();
+    return 1;
+}
+
+int32_t tv_carry(int32_t step) {
+    POINT p;
+    if (!window || !small_on || !GetCursorPos(&p)) return 0;
+    if (step == 0) {
+        RECT r;
+        GetWindowRect(window, &r);
+        held = true; carried = false; held_at = p; held_from = { r.left, r.top };
+    }
+    if (!held) return 0;
+    LONG x = p.x - held_at.x, y = p.y - held_at.y;
+    if (labs(x) + labs(y) > (LONG)(4 * scale())) carried = true;
+    if (carried) SetWindowPos(window, nullptr, held_from.x + x, held_from.y + y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    if (step == 2) held = false;
+    return carried;
+}
 void tv_mute(int32_t on) { muted = on != 0; if (engine) engine->SetMuted(muted); }
 
 void tv_awake(int32_t on) {
@@ -899,6 +977,9 @@ void tv_state(TvState *out) {
     POINT p;
     if (GetCursorPos(&p) && (p.x != mouse.x || p.y != mouse.y)) { mouse = p; moved = GetTickCount64(); }
     out->idle = (GetTickCount64() - moved) / 1000.0;
+    // The small window lies over other work, where the mouse moves all the time.
+    RECT mine;
+    if (small_on && !held && GetWindowRect(window, &mine) && !PtInRect(&mine, mouse)) out->idle = 1000;
     if (broken) out->failed = 1;
     if (!engine) return;
     place();
@@ -967,7 +1048,7 @@ void tv_state(TvState *out) {
     if (rest_at) {
         if (aiming || (now - rest_at > 3000 && out->ahead >= 4) || now - rest_at > 6000) { rest_at = 0; rested = now; InterlockedExchange(&ears->waiting, 0); engine->Play(); }
         out->playing = 1;
-    } else if (ears->waiting && out->playing && out->visible && !aiming && !engine->IsSeeking() && out->end - out->pos < 12 && out->end - out->start > 60 && out->ahead < 1 && now - rested > 5000) {
+    } else if (ears->waiting && out->playing && out->visible && !aiming && !engine->IsSeeking() && out->end - out->pos < 6 && out->end - out->start > 60 && out->ahead < 1 && now - rested > 5000) {
         rest_at = now;
         engine->Pause();
     }

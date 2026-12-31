@@ -16,6 +16,7 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#include <xcb/xcb.h>
 
 typedef struct TvState {
     double pos, start, end; // seconds since the start of the file or connection
@@ -325,6 +326,57 @@ void tv_awake(int32_t on) {
     if (!dbus_message_get_args(back, NULL, DBUS_TYPE_UNIX_FD, &hold, DBUS_TYPE_INVALID)) hold = -1;
     dbus_message_unref(back);
 }
+
+static uint32_t name_of(xcb_connection_t *x, const char *s) {
+    xcb_intern_atom_reply_t *r = xcb_intern_atom_reply(x, xcb_intern_atom(x, 0, (uint16_t)strlen(s), s), NULL);
+    uint32_t a = r ? r->atom : 0;
+    free(r);
+    return a;
+}
+
+static bool holds(xcb_connection_t *x, xcb_window_t w, uint32_t what, uint32_t value) {
+    xcb_get_property_reply_t *r = xcb_get_property_reply(x, xcb_get_property(x, 0, w, what, XCB_ATOM_ANY, 0, 64), NULL);
+    bool found = false;
+    if (r && r->format == 32) for (int i = 0; i < xcb_get_property_value_length(r) / 4; i++) found = found || ((uint32_t *)xcb_get_property_value(r))[i] == value;
+    free(r);
+    return found;
+}
+
+// A maximised window can't be made small, and Blood's window code has no way to end that. So this
+// asks the desktop, over a connection of its own. The rest is done in `resize_linux`.
+int32_t tv_small(int32_t on) {
+    static bool was; // maximised before
+    static int asked;
+    if (!on && !was) return 1;
+    int main_screen = 0, still = 0;
+    xcb_connection_t *x = xcb_connect(NULL, &main_screen);
+    if (xcb_connection_has_error(x)) { xcb_disconnect(x); return 1; }
+    xcb_screen_iterator_t s = xcb_setup_roots_iterator(xcb_get_setup(x));
+    while (main_screen-- > 0 && s.rem > 1) xcb_screen_next(&s);
+    uint32_t list = name_of(x, "_NET_CLIENT_LIST"), pid = name_of(x, "_NET_WM_PID"), state = name_of(x, "_NET_WM_STATE");
+    uint32_t tall = name_of(x, "_NET_WM_STATE_MAXIMIZED_VERT"), wide = name_of(x, "_NET_WM_STATE_MAXIMIZED_HORZ");
+    xcb_get_property_reply_t *all = xcb_get_property_reply(x, xcb_get_property(x, 0, s.data->root, list, XCB_ATOM_WINDOW, 0, 4096), NULL);
+    for (int i = 0; all && all->format == 32 && i < xcb_get_property_value_length(all) / 4; i++) {
+        xcb_window_t w = ((xcb_window_t *)xcb_get_property_value(all))[i];
+        if (!holds(x, w, pid, (uint32_t)getpid())) continue;
+        if (on && !holds(x, w, state, tall) && !holds(x, w, state, wide)) continue;
+        still = on != 0;
+        xcb_client_message_event_t m = { .response_type = XCB_CLIENT_MESSAGE, .format = 32, .window = w, .type = state };
+        m.data.data32[0] = !on;
+        m.data.data32[1] = tall;
+        m.data.data32[2] = wide;
+        m.data.data32[3] = 1;
+        xcb_send_event(x, 0, s.data->root, XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT | XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY, (const char *)&m);
+    }
+    free(all);
+    xcb_flush(x);
+    xcb_disconnect(x);
+    if (!on) { was = false; return 1; }
+    if (still) { was = true; if (asked++ < 8) return 0; }
+    asked = 0;
+    return 1;
+}
+int32_t tv_carry(int32_t step) { (void)step; return 0; } // the title bar moves it
 
 // mpv shows every picture format that channels come in.
 void tv_pointer(int32_t on) { (void)on; } // the window code offers no way
