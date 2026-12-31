@@ -68,6 +68,21 @@ static void back_and_forth(const char *one, const char *two, int rounds) {
     double t = clock_ms(); tv_close(); timed("close", t);
     printf("back and forth %d times, %d with a picture, slowest call: %s %.0f ms\n", rounds, pictures, slow_at, slowest); fflush(stdout);
 }
+// Losing pictures now and then must leave the splitting on; losing them all the time stops it for a while.
+static int burst_test(const char *url) {
+    tired_for = 6000;
+    tv_open((const uint8_t *)url, strlen(url));
+    double from = clock_ms(); TvState s;
+    do s = spin(.1); while (!s.visible && !s.failed && clock_ms() - from < 20000);
+    tv_halves(1); s = spin(7); printf("before: split %d\n", s.split);
+    int bad = s.split != 2;
+    for (int i = 0; i < 3; i++) { InterlockedExchangeAdd(&show->lost, 25); s = spin(7); printf("after a burst: split %d\n", s.split); bad |= s.split != 2; }
+    bool off = false, back = false;
+    for (int i = 0; i < 40; i++) { InterlockedExchangeAdd(&show->lost, off ? 0 : 10); s = spin(.5); if (s.split == -1 && !off) { off = true; printf("off after %.1f s of losing\n", i * .5); } if (off && s.split == 2) back = true; }
+    printf("stopped %d, came back %d\n", off, back); fflush(stdout);
+    tv_close();
+    return bad || !off || !back;
+}
 int wmain(int n, wchar_t **a) {
     if (n < 2) { printf("smooth-test.exe <file or address> [seconds]\n"); return 1; }
     char url[4096]; WideCharToMultiByte(CP_UTF8, 0, a[1], -1, url, sizeof url, nullptr, nullptr);
@@ -77,6 +92,7 @@ int wmain(int n, wchar_t **a) {
     CreateWindowExW(0, L"p", L"Smooth test", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 60, 60, 1300, 800, nullptr, nullptr, c.hInstance, nullptr);
     spin(.5); tv_attach(); if (broken) { printf("no player\n"); return 1; }
     tv_inset(20, 20, 20, 20, 12, 0);
+    if (secs == 0) return burst_test(url);
     if (n > 3) { char two[4096]; WideCharToMultiByte(CP_UTF8, 0, a[3], -1, two, sizeof two, nullptr, nullptr); back_and_forth(url, two, (int)secs); return 0; }
     self_test();
     DEVMODEW d = {}; d.dmSize = sizeof d; EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &d);
