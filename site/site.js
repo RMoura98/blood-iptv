@@ -78,7 +78,7 @@
       at: (t) => { const open = t > 2 && t < 5; return { side: list(0), delay: delay(2), pos: 1, menu: open, up: t < 5 ? 0 : 2, down: [] }; },
       moves: [[0.8, at('#gear')], [3.4, at('#hd', 0.4)]], clicks: [2, 5] },
     { id: 'guide', name: 'Guide', icon: 'guide', secs: 9, list: [1.5, 5.2], text: "See what's on now, next and earlier. Where your provider keeps an archive, start the programme from the beginning.",
-      at: (t) => { const back = t > 4.6; return { side: t > 1.5 ? guide : list(0), delay: back ? behind(5298 - t) : delay(2), pos: back ? 0.012 + (t - 4.6) * 0.0015 : 1, live: !back, part: t > 1.5 ? 'Guide' : 'Live TV', video: back ? t + 5 : t }; },
+      at: (t) => { const back = t > 4.6; return { side: t > 1.5 ? guide : list(0), delay: back ? '' : delay(2), pos: back ? 0.012 + (t - 4.6) * 0.0015 : 1, live: !back, part: t > 1.5 ? 'Guide' : 'Live TV', video: back ? t + 5 : t }; },
       moves: [[0.4, at('#toguide')], [2.8, at(() => $('#side .pg.on em'))]], clicks: [1.5, 4.6] },
     { id: 'films', name: 'Movies and series', icon: 'film', secs: 8, list: [0, 2.6], text: 'Films and episodes pick up where you left off, and the next episode follows by itself.',
       at: (t) => { const on = t > 2.4; return { side: on ? movies : movies.replace('pg on', 'pg'), scene: on ? 'hills' : 'match', title: on ? films[0] : one.name, show: on ? '' : one.shows[0], delay: on ? `${clock(2592 + t)} / 1:44:10` : delay(2), pos: on ? (2592 + t) / 6250 : 1, film: on, part: 'Movies' }; },
