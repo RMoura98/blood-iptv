@@ -33,6 +33,8 @@ static AVPlayerLayer *layer;
 static CALayer *panel; // the rounded black panel that holds the picture
 static double in_l, in_t, in_r, in_b, round_by;
 static NSRect before; // the window's place when it last went into full screen
+static NSTimeInterval left_at = -100; // when it last began to leave full screen
+static BOOL leaving;                  // and whether that is still going on
 static BOOL wanted, started, told; // playing is asked for; the current item has begun
 
 static void place(void) {
@@ -70,7 +72,10 @@ int32_t tv_attach(void) {
             [view.layer addSublayer:panel];
             [w.contentView addSubview:view positioned:NSWindowBelow relativeTo:v];
             w.minSize = NSMakeSize(860, 520);
-            [NSNotificationCenter.defaultCenter addObserverForName:NSWindowWillEnterFullScreenNotification object:w queue:nil usingBlock:^(NSNotification *n) { (void)n; before = w.frame; }];
+            NSNotificationCenter *news = NSNotificationCenter.defaultCenter;
+            [news addObserverForName:NSWindowWillEnterFullScreenNotification object:w queue:nil usingBlock:^(NSNotification *n) { (void)n; before = w.frame; }];
+            [news addObserverForName:NSWindowWillExitFullScreenNotification object:w queue:nil usingBlock:^(NSNotification *n) { (void)n; leaving = YES; left_at = NSProcessInfo.processInfo.systemUptime; }];
+            [news addObserverForName:NSWindowDidExitFullScreenNotification object:w queue:nil usingBlock:^(NSNotification *n) { (void)n; leaving = NO; }];
             return 1;
         }
     }
@@ -129,7 +134,7 @@ void tv_seek(double at) {
 }
 
 // The small window that stays on top.
-static BOOL small, leaving, left;
+static BOOL small;
 static NSRect usual, corner; // the window's own place, and where the small one was last
 static NSWindowCollectionBehavior habits;
 static NSPoint held_at, held_from;
@@ -142,14 +147,12 @@ int32_t tv_small(int32_t on) {
     NSWindowButton lights[] = { NSWindowCloseButton, NSWindowMiniaturizeButton, NSWindowZoomButton };
     if (on) {
         // Full screen ends with an animation, and the window can't change before that is over.
-        static id over;
-        if (!over) over = [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidExitFullScreenNotification object:w queue:nil usingBlock:^(NSNotification *n) { (void)n; leaving = NO; }];
-        if ((w.styleMask & NSWindowStyleMaskFullScreen) && !leaving) { leaving = left = YES; [w toggleFullScreen:nil]; }
-        if (leaving) return 0;
+        NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+        if (leaving && now - left_at < 5) return 0;
+        if (w.styleMask & NSWindowStyleMaskFullScreen) { leaving = YES; left_at = now; [w toggleFullScreen:nil]; return 0; }
         BOOL active = NSApp.active;
         // macOS doesn't always give a window its last size back after full screen.
-        usual = left && !NSIsEmptyRect(before) ? before : w.frame;
-        left = NO;
+        usual = now - left_at < 5 && !NSIsEmptyRect(before) ? before : w.frame;
         habits = w.collectionBehavior;
         // Only an app without a Dock icon may show a window over another app in full screen.
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
