@@ -125,6 +125,11 @@ pub fn settings_page(s: Desk, mut v: ui.View<Msg>) {
                     chip(mut v, "auto", "Auto", s.quality.len() == 0, .Prefer(""))
                     for q in ["4K", "Full HD", "HD", "SD"] { chip(mut v, q, q, s.quality == q, .Prefer(q.clone())) }
                 }
+                if on_windows() {
+                    setting(mut v, "clean", "Clean up and sharpen", "Fewer blocky marks, steeper edges. Up to Full HD.", false) { mut v =>
+                        for i in 0..3u64 { let name = ["Off", "Low", "High"][i]; chip(mut v, name, name, s.memory.clean == i, .Clean(i)) }
+                    }
+                }
                 setting(mut v, "rewind", "Rewind live TV", "Disk space per channel, ${s.cfg.max_buffer_gb} GB at most", false) { mut v =>
                     for m in [30u64, 60, 120] { chip(mut v, "m$m", "${if m < 60 { "$m min" } else { "${m / 60} h" }} · ${disk_for(m, s.memory.weight)}", s.cfg.buffer_minutes == m, .Rewind(m)) }
                 }

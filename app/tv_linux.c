@@ -203,6 +203,7 @@ void tv_close(void) {
     tell(words);
 }
 
+void tv_clean(int32_t much) { (void)much; } // only Windows can
 void tv_halves(int32_t on) { (void)on; } // mpv sees to it itself
 void tv_breathe(void) {} // Blood's own loop already delivers the window's messages.
 void tv_mute(int32_t on) { int v = on != 0; if (!broken && mpv) mpv_set_property_async(mpv, 0, "mute", MPV_FORMAT_FLAG, &v); }

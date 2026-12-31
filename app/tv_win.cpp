@@ -191,6 +191,17 @@ static bool make_sheet(int32_t rgb, IDXGISwapChain1 **out) {
     return good;
 }
 
+static bool drawn_slowly; // no graphics chip: the processor does its work
+static bool no_chip(void) {
+    IDXGIDevice *dx = nullptr;
+    IDXGIAdapter *card = nullptr;
+    DXGI_ADAPTER_DESC d = {};
+    bool none = SUCCEEDED(gpu->QueryInterface(__uuidof(IDXGIDevice), (void **)&dx)) && SUCCEEDED(dx->GetAdapter(&card)) && SUCCEEDED(card->GetDesc(&d)) &&
+                d.VendorId == 0x1414 && d.DeviceId == 0x8c; // Microsoft's own drawing in software
+    drop(card); drop(dx);
+    return none;
+}
+
 static bool make_player_parts(void) {
     HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     if (FAILED(co) && co != RPC_E_CHANGED_MODE && !ok(co, "COM")) return false;
@@ -200,6 +211,7 @@ static bool make_player_parts(void) {
     if (FAILED(hr)) hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, nullptr, 0, D3D11_SDK_VERSION, &gpu, nullptr, nullptr);
     if (FAILED(hr)) hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags, nullptr, 0, D3D11_SDK_VERSION, &gpu, nullptr, nullptr);
     if (!ok(hr, "graphics")) return false;
+    drawn_slowly = no_chip();
     ID3D10Multithread *many = nullptr;
     if (SUCCEEDED(gpu->QueryInterface(__uuidof(ID3D10Multithread), (void **)&many))) { many->SetMultithreadProtected(TRUE); many->Release(); }
     UINT token = 0;
@@ -251,6 +263,7 @@ static volatile LONG gap_count;
 // 0: our own thread shows the pictures. 1: Windows' player does. 2: the same, with a finer clock.
 static int way;
 static bool patient; // keep splitting pictures even when it is too slow, for tests
+static volatile LONG cleaning; // how much to clean and sharpen: 0 off, 1 low, 2 high
 
 static double clock_ms(void) {
     static LARGE_INTEGER f;
@@ -374,7 +387,44 @@ float4 whole(float4 at : SV_Position) : SV_Target {
     }
     return float4(full.rgb - hue(full.rgb) + own, 1);
 }
-cbuffer Size : register(b1) { float2 size; float2 unused2; };
+cbuffer Size : register(b1) { float2 size; float clean_, crisp_; };
+// Low bitrates leave faint steps, where the squares a picture is sent in meet, and specks around edges.
+// This evens out what differs only a little and leaves real edges alone. Nothing here switches on or
+// off at a point: whatever is nearly the same in both halves of a picture has to stay so.
+float4 tidy(float4 at : SV_Position) : SV_Target {
+    static const int2 around_[12] = { int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1), int2(1, 1), int2(-1, 1), int2(1, -1), int2(-1, -1), int2(2, 0), int2(-2, 0), int2(0, 2), int2(0, -2) };
+    uint w, h; now.GetDimensions(w, h);
+    int2 p = int2(at.xy), last = int2(w - 1, h - 1);
+    float3 own = now.Load(int3(p, 0)).rgb, sum = own;
+    float all = 1;
+    for (int i = 0; i < 12; i++) {
+        int2 q = clamp(p + around_[i], 0, last);
+        float3 c = now.Load(int3(q, 0)).rgb;
+        float far = dot(abs(c - own), float3(.3, .6, .1)) / (any((p ^ q) & ~7) ? clean_ * 1.7 : clean_);
+        float k = saturate(1 - far * far) * (i < 4 ? .8 : i < 8 ? .6 : .4);
+        sum += k * c;
+        all += k;
+    }
+    return float4(sum / all, 1);
+}
+// Makes edges steeper once the specks are gone. Faint differences are left as they are, and an edge
+// never goes far past the colours next to it, which would draw a bright line around it.
+// Strong edges are sharp already. They are left alone, or captions wobble more.
+float4 crisp(float4 at : SV_Position) : SV_Target {
+    uint w, h; now.GetDimensions(w, h);
+    int2 p = int2(at.xy), last = int2(w - 1, h - 1);
+    float3 own = now.Load(int3(p, 0)).rgb;
+    float c = dot(own, float3(.3, .6, .1)), least = c, most = c, sum = 4 * c;
+    for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+        if (x == 0 && y == 0) continue;
+        float n = lum(now, clamp(p + int2(x, y), 0, last));
+        least = min(least, n); most = max(most, n);
+        sum += n * (x == 0 || y == 0 ? 2 : 1);
+    }
+    float d = c - sum / 16, a = abs(d);
+    float to = clamp(c + d * crisp_ * a / (a + .004) * saturate(1.2 - 4 * (most - least)), least - .02, most + .02);
+    return float4(saturate(own + to - c), 1);
+}
 // Brings the picture to the size it is shown at, first across, then down. Every pixel takes in all
 // the detail it covers. Simple stretching skips some of it, which looks soft and makes thin lines crawl.
 float3 fit(float2 at, bool across) {
@@ -413,16 +463,16 @@ static bool make(Sheet &s, UINT x, UINT y) {
     return SUCCEEDED(gpu->CreateTexture2D(&d, nullptr, &s.t)) && SUCCEEDED(gpu->CreateRenderTargetView(s.t, nullptr, &s.v)) && SUCCEEDED(gpu->CreateShaderResourceView(s.t, nullptr, &s.r));
 }
 
-// Splits pictures into their halves on the graphics chip.
+// Splits pictures into their halves on the graphics chip, and cleans them up.
 struct Splitter {
     ID3D11VertexShader *all;
-    ID3D11PixelShader *torn, *whole, *across, *along;
+    ID3D11PixelShader *torn, *whole, *across, *along, *tidy, *crisp;
     ID3D11Buffer *which, *size;
     ID3D11Query *count;
     ID3D10Multithread *lock;
-    Sheet now, then, half, spots, mid;
+    Sheet now, then, half, spots, mid, even, sharp;
     UINT wide, high, mid_wide, mid_high;
-    bool counting, fresh;
+    bool counting, fresh, cleans;
 };
 
 static ID3DBlob *cook(const char *name, const char *kind) {
@@ -434,7 +484,7 @@ static ID3DBlob *cook(const char *name, const char *kind) {
 }
 
 static void end_split(Splitter &s) {
-    drop(s.all); drop(s.torn); drop(s.whole); drop(s.across); drop(s.along); drop(s.mid); drop(s.which); drop(s.size); drop(s.count); drop(s.lock);
+    drop(s.all); drop(s.torn); drop(s.whole); drop(s.across); drop(s.along); drop(s.tidy); drop(s.crisp); drop(s.mid); drop(s.even); drop(s.sharp); drop(s.which); drop(s.size); drop(s.count); drop(s.lock);
     drop(s.now); drop(s.then); drop(s.half); drop(s.spots);
 }
 
@@ -452,6 +502,11 @@ static bool start_split(Splitter &s) {
                 SUCCEEDED(gpu->CreateBuffer(&bd, nullptr, &s.which)) && SUCCEEDED(gpu->CreateBuffer(&bd, nullptr, &s.size)) && SUCCEEDED(gpu->CreateQuery(&qd, &s.count)) &&
                 SUCCEEDED(gpu->QueryInterface(__uuidof(ID3D10Multithread), (void **)&s.lock));
     drop(a); drop(b); drop(c); drop(d); drop(e);
+    // The picture can do without these two.
+    ID3DBlob *f = cook("tidy", "ps_4_0"), *g = cook("crisp", "ps_4_0");
+    s.cleans = good && f && g && SUCCEEDED(gpu->CreatePixelShader(f->GetBufferPointer(), f->GetBufferSize(), nullptr, &s.tidy)) &&
+               SUCCEEDED(gpu->CreatePixelShader(g->GetBufferPointer(), g->GetBufferSize(), nullptr, &s.crisp));
+    drop(f); drop(g);
     return good;
 }
 
@@ -474,7 +529,7 @@ static void draw(ID3D11DeviceContext *c, Splitter &s, ID3D11PixelShader *how, ID
 // Takes the due picture in its own size. False when it can't.
 static bool take(IMFMediaEngineEx *of, ID3D11DeviceContext *c, Splitter &s, UINT x, UINT y) {
     if (x != s.wide || y != s.high) {
-        drop(s.now); drop(s.then); drop(s.half); drop(s.spots);
+        drop(s.now); drop(s.then); drop(s.half); drop(s.spots); drop(s.even); drop(s.sharp);
         s.wide = s.high = 0;
         if (!make(s.now, x, y) || !make(s.then, x, y) || !make(s.half, x, y) || !make(s.spots, x / 4, y / 4)) return false;
         s.wide = x; s.high = y; s.fresh = true;
@@ -504,20 +559,28 @@ static double tears(ID3D11DeviceContext *c, Splitter &s) {
     return part;
 }
 
-// Draws the picture, or one half of it (0 upper, 1 lower), at the size it is shown.
-static void render(ID3D11DeviceContext *c, Splitter &s, ID3D11RenderTargetView *to, LONG x, LONG y, int half) {
+// Draws the picture, or one half of it (0 upper, 1 lower), at the size it is shown. `clean` is how much to clean it up.
+static void render(ID3D11DeviceContext *c, Splitter &s, ID3D11RenderTargetView *to, LONG x, LONG y, int half, LONG clean) {
     int which[4] = { half, 0, 0, 0 };
-    float size[4] = { (float)x, (float)y, 0, 0 };
+    // What still counts as a speck, and how much steeper edges get. Tried on 1080i at 3 Mbit/s.
+    float size[4] = { (float)x, (float)y, clean > 1 ? .035f : .02f, clean > 1 ? 1.6f : .8f };
     c->UpdateSubresource(s.which, 0, nullptr, which, 0, 0);
     c->UpdateSubresource(s.size, 0, nullptr, size, 0, 0);
     if (half >= 0) draw(c, s, s.whole, s.half.v, s.wide, s.high, s.now.r, s.then.r);
+    ID3D11ShaderResourceView *from = half >= 0 ? s.half.r : s.now.r;
+    if (clean > 0 && s.cleans && !s.sharp.r) s.cleans = make(s.even, s.wide, s.high) && make(s.sharp, s.wide, s.high);
+    if (clean > 0 && s.cleans) {
+        draw(c, s, s.tidy, s.even.v, s.wide, s.high, from, nullptr);
+        draw(c, s, s.crisp, s.sharp.v, s.wide, s.high, s.even.r, nullptr);
+        from = s.sharp.r;
+    }
     if (s.mid_wide != (UINT)x || s.mid_high != s.high) {
         drop(s.mid);
         s.mid_wide = s.mid_high = 0;
         if (!make(s.mid, x, s.high)) return;
         s.mid_wide = x; s.mid_high = s.high;
     }
-    draw(c, s, s.across, s.mid.v, x, s.high, half >= 0 ? s.half.r : s.now.r, nullptr);
+    draw(c, s, s.across, s.mid.v, x, s.high, from, nullptr);
     draw(c, s, s.along, to, x, y, s.mid.r, nullptr);
 }
 
@@ -569,7 +632,8 @@ static DWORD WINAPI show_pictures(void *p) {
     bool can_split = start_split(split), own = false;
     double torn_at = -1e9, stamped = 1e18, gone[9];
     unsigned gones = 0;
-    Pace pace;
+    Pace pace, ease; // for splitting, and for cleaning up
+    LONG clean = 0, cleaned = 0;
     while (!me->stop) {
         double t = clock_ms();
         if (t - looked > 1000) {
@@ -598,6 +662,9 @@ static DWORD WINAPI show_pictures(void *p) {
             fresh = any;
         }
         if (!wide) continue;
+        clean = split.cleans && (!drawn_slowly || patient) && !ease.resting(v) ? cleaning : 0;
+        if (clean != cleaned && !n && own) fresh = true; // paused
+        cleaned = clean;
         RECT all = { 0, 0, wide, high };
         MFARGB none = { 0, 0, 0, 255 };
         LONGLONG stamp = 0;
@@ -605,7 +672,7 @@ static DWORD WINAPI show_pictures(void *p) {
             // The window changed size: draw the same picture again, also while paused.
             ID3D11Texture2D *back = nullptr;
             bool drawn = own;
-            if (own) { split.lock->Enter(); render(c, split, line[0].v, wide, high, me->halves ? 0 : -1); split.lock->Leave(); }
+            if (own) { split.lock->Enter(); render(c, split, line[0].v, wide, high, me->halves ? 0 : -1, clean); split.lock->Leave(); }
             else drawn = SUCCEEDED(me->of->TransferVideoFrame(line[0].sheet, nullptr, &all, &none));
             if (drawn && SUCCEEDED(me->pane->GetBuffer(0, __uuidof(ID3D11Texture2D), (void **)&back))) {
                 c->CopyResource(back, line[0].sheet);
@@ -639,24 +706,32 @@ static DWORD WINAPI show_pictures(void *p) {
             DWORD nx = 0, ny = 0;
             double step = (me->step ? me->step : me->apart) / 1000.0;
             if (can_split && !own) split.fresh = true; // what it remembers is old
-            own = can_split && !pace.resting(v) && step > 32 && SUCCEEDED(me->of->GetNativeVideoSize(&nx, &ny)) && nx > 16 && (ny == 1080 || ny == 1088 || ny == 576 || ny == 480 || ny == 486) && take(me->of, c, split, nx, ny);
+            bool sized = can_split && SUCCEEDED(me->of->GetNativeVideoSize(&nx, &ny)) && nx > 16 && ny > 16;
+            bool splits = sized && !pace.resting(v) && step > 32 && (ny == 1080 || ny == 1088 || ny == 576 || ny == 480 || ny == 486);
+            // Larger pictures are sent with data to spare, and cleaning them is four times the work.
+            if (!sized || nx * ny > 1920 * 1088) clean = 0;
+            own = (splits || clean) && take(me->of, c, split, nx, ny);
             if (own) {
                 split.lock->Enter();
-                double part = tears(c, split);
+                double part = splits ? tears(c, split) : -1;
                 if (part * 1e6 > me->torn) InterlockedExchange(&me->torn, (LONG)(part * 1e6));
                 if (part > .0001) torn_at = v;
                 // A computer too slow for this shows whole pictures instead.
-                if (!patient && me->halves && !pace.fine(v, me->lost)) { fprintf(stderr, "video: too slow to split pictures\n"); fflush(stderr); }
+                // Cleaning up goes first, so splitting is only judged without it.
+                if (!patient && clean) {
+                    if (!ease.fine(v, me->lost)) { fprintf(stderr, "video: too slow to clean pictures up\n"); fflush(stderr); }
+                    pace.from = pace.seen = 0; pace.bad = 0;
+                } else if (!patient && me->halves && !pace.fine(v, me->lost)) { fprintf(stderr, "video: too slow to split pictures\n"); fflush(stderr); }
                 // A still scene has no torn edges, so remember for a while.
-                bool halves = fielded || v - torn_at < 10000;
+                bool halves = splits && (fielded || v - torn_at < 10000);
                 InterlockedExchange(&me->halves, halves);
-                InterlockedExchange(&me->split, halves ? 2 : 1);
+                InterlockedExchange(&me->split, halves ? 2 : splits ? 1 : pace.resting(v) ? -1 : 0);
                 room();
-                render(c, split, line[n].v, wide, high, halves ? (me->lower ? 1 : 0) : -1);
+                render(c, split, line[n].v, wide, high, halves ? (me->lower ? 1 : 0) : -1, clean);
                 line[n++].due = due;
                 if (halves) {
                     room();
-                    render(c, split, line[n].v, wide, high, me->lower ? 0 : 1);
+                    render(c, split, line[n].v, wide, high, me->lower ? 0 : 1, clean);
                     line[n++].due = due + step / 2;
                 }
                 split.lock->Leave();
@@ -904,6 +979,7 @@ void tv_open(const uint8_t *url, size_t n) {
 }
 
 void tv_close(void) { if (window) stop(); }
+void tv_clean(int32_t much) { InterlockedExchange(&cleaning, much); }
 void tv_halves(int32_t on) { InterlockedExchange(&fielded, on != 0); }
 void tv_breathe(void) {} // Blood's own loop already delivers the window's messages.
 void tv_play(int32_t on) { rest_at = 0; if (engine) { if (on) engine->Play(); else engine->Pause(); } }
