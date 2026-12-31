@@ -207,6 +207,9 @@ pub struct Desk {
     pub tv: TvState = TvState {}
     /// Paused by the viewer, rather than stuck.
     pub held: bool = false
+    /// Where playback was a moment ago, and how far behind live.
+    pub pos_was: f64 = 0.0
+    pub behind_was: f64 = 1e9
     /// Where the picture last was, and since when it hasn't moved.
     pub still_at: f64 = 0.0
     pub still_since: u64 = 0
@@ -302,6 +305,17 @@ pub fn Desk.star(mut d: Desk, id: u64) {
 /// Whether the waiting drop is on screen, which needs a new frame each time.
 pub fn Desk.waiting(d: Desk) -> bool {
     d.phase is .Loading || (d.phase is .Ready && d.fetching && !d.bare()) || (d.phase is .Ready && d.current is .Some(_) && (!d.picture || d.lost))
+}
+
+/// Whether live has run ahead by itself while the picture was close to it. Some copies of a channel
+/// begin with minutes of old video, all at once. Notes where things are for the next time.
+pub fn Desk.left_behind(mut d: Desk) -> bool {
+    let behind = d.tv.end - d.tv.pos
+    let moved = d.tv.pos - d.pos_was
+    let left = d.kind is .Live && d.seen && !d.held && d.behind_was < 45.0 && behind > 75.0 && moved > -1.0 && moved < 5.0
+    d.pos_was = d.tv.pos
+    d.behind_was = if d.seen { behind } else { 1e9 }
+    left
 }
 
 /// Whether the controls lie over the picture. They go when the mouse rests.

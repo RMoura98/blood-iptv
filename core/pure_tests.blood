@@ -83,6 +83,19 @@ test "a variant playlist picks the best quality" {
     assert l.variant == "high.m3u8" && l.parts.len() == 0
 }
 
+test "a channel goes on with the right part" {
+    assert next_part(100, 106, .None, 3, 0) == 103
+    assert next_part(100, 107, .Some(106), 3, 4) == 106
+    assert next_part(0, 4, .Some(106), 3, 4) == 1
+    assert next_part(200, 206, .Some(106), 3, 4) == 203
+    // A server that took over with twelve minutes in its list.
+    assert next_part(0, 80, .Some(5), 3, 10) == 77
+    // A minute without an answer leaves a real gap to fill.
+    assert next_part(100, 140, .Some(110), 3, 60) == 110
+    // A recording that is complete is fetched from start to end.
+    assert next_part(0, 500, .Some(3), 3, std.u64.MAX) == 3
+}
+
 test "a live playlist lists its parts" {
     let l = parse_hls("#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:70\n#EXTINF:4,\na.ts\n#EXTINF:4,\nb.ts\n")
     assert l.first == 70 && l.target_s == 4 && l.parts.len() == 2 && !l.ended

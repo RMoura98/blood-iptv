@@ -178,6 +178,31 @@ test "the window's title says what is on and how it is going" {
     assert d.headline() == "RTP 1 · Telejornal · Paused"
 }
 
+test "live running ahead by itself is followed, a rewind is not" {
+    let d = Desk { phase: .Ready, seen: true }
+    d.kind = .Live
+    d.tv = TvState { pos: 100.0, end: 107.0 }
+    assert !d.left_behind()
+    d.tv = TvState { pos: 101.0, end: 114.0 }
+    assert !d.left_behind()
+    // Twelve minutes arrived at once.
+    d.tv = TvState { pos: 101.2, end: 831.0 }
+    assert d.left_behind()
+    d.tv = TvState { pos: 819.0, end: 831.0 }
+    assert !d.left_behind()
+    // Rewound on purpose, then playing on from there.
+    d.tv = TvState { pos: 200.0, end: 832.0 }
+    assert !d.left_behind()
+    d.tv = TvState { pos: 201.0, end: 833.0 }
+    assert !d.left_behind()
+    // Paused while live goes on.
+    d.tv = TvState { pos: 820.0, end: 834.0 }
+    assert !d.left_behind()
+    d.held = true
+    d.tv = TvState { pos: 820.0, end: 1200.0 }
+    assert !d.left_behind()
+}
+
 test "disk space for rewinding" {
     assert disk_for(120, 475_000) == "3.4 GB"
     assert disk_for(60, 0) == "1.8 GB"
