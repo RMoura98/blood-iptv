@@ -43,8 +43,8 @@ S
 swiftc /tmp/screen.swift -o /tmp/screen
 read -r wide high pixels <<< "$(/tmp/screen)"; echo "screen: $wide x $high, $pixels pixels across"; sleep 3
 W=1180; H=740; if [ "$wide" -lt 1200 ]; then W=1000; H=680; fi
-gear=$((W - 85)); row=$((H - 14)); bar=$((H - 46)); foot=$((H - 10))   # in the picture and at the foot of the rail
-tv=130; movies=184; tapes=292                                          # the rail, 38 from the left
+gear=$((W - 85)); row=$((H - 14)); bar=$((H - 46)); foot=$((H - 5))   # in the picture and at the foot of the rail
+tv=125; movies=169; tapes=257                                          # the rail, 32 from the left
 # The controls hide unless the pointer moved over the picture just now. It then leaves the window, so nothing looks hovered. The window only, without the desktop.
 stir() { /tmp/click 640 400 move; }
 shot() { stir; /tmp/click $((W + 15)) 400 move; sleep 1; screencapture -x -R0,25,$W,$H "$shots/$1.png"; echo "$1"; }
@@ -63,12 +63,12 @@ key 'keystroke "l"'; sleep 2; key 'keystroke "g"'; sleep 2; shot guide; key 'key
 click 200 263; sleep 12; shot sea
 key 'keystroke "r"'; sleep 10; shot recording; key 'keystroke "r"'; sleep 2
 click 200 215; sleep 10; key 'keystroke "r"'; sleep 8; key 'keystroke "r"'; sleep 2
-click 38 $tapes; sleep 2; shot recordings
-click 38 $movies; sleep 3; click 200 163; sleep 8; click 640 $bar; sleep 6; shot film
-click 38 $tv; sleep 1; click 200 167; sleep 10; key 'keystroke "b"'; sleep 2; shot folded; key 'keystroke "b"'; sleep 1
+click 32 $tapes; sleep 2; shot recordings
+click 32 $movies; sleep 3; click 200 163; sleep 8; click 640 $bar; sleep 6; shot film
+click 32 $tv; sleep 1; click 200 167; sleep 10; key 'keystroke "b"'; sleep 2; shot folded; key 'keystroke "b"'; sleep 1
 click $gear $row; sleep 2; shot quality; click $gear $row; sleep 1
 key 'keystroke "f"'; sleep 7; /tmp/click 600 400 move; /tmp/click 640 420 move; sleep 1; screencapture -x "$shots/full.png"; echo full
 key 'key code 53'; sleep 4; place; sleep 1
-click 38 $foot; sleep 2; shot settings
+click 32 $foot; sleep 2; shot settings
 cat "$shots/play.log"
 kill $pid $fake
