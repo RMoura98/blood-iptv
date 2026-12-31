@@ -1,0 +1,29 @@
+RTP 1: playing PT: RTP 1 FHD
+RTP 1: picture after 1927 ms
+RTP 1: Opened in 1.9 s · 1280×720, 25 sent · 0 skipped · waited 1× · 0 s behind
+RTP 1: PT: RTP 1 FHD failed (the stream ended)
+RTP 1: playing PT: RTP1 HD
+RTP 1: Opened in 1.9 s · 1280×720, 25 sent · 0 skipped · waited 1× · 0 s behind
+RTP 1: Opened in 1.9 s · 1280×720, 25 sent · 0 skipped · waited 1× · 0 s behind
+SIC: playing PT: SIC HD
+SIC: picture after 4116 ms
+SIC: Opened in 4.1 s · 1280×720, 25 sent · 0 skipped · waited 1× · 0 s behind
+RTP 1: playing PT: RTP 1 FHD
+RTP 1: picture after 3460 ms
+RTP 1: Opened in 3.4 s · 1280×720, 25 sent · 0 skipped · waited 1× · 0 s behind
+RTP 1: playing PT: RTP1 HD
+RTP 1: Opened in 3.4 s · 1280×720, 25 sent · 0 skipped · waited 1× · 0 s behind
+RTP 1: Opened in 3.4 s · 1280×720, 25 sent · 0 skipped · waited 2× · 0 s behind
+Telejornal: playing Telejornal (archive)
+RTP 1: picture after 4213 ms
+RTP 1: Opened in 4.2 s · 1280×720, 25 sent · 0 skipped · waited 1× · 0 s behind
+The MKV: picture after 1820 ms
+The MKV: Opened in 1.8 s · 1280×720 · 0 skipped · waited 1× · 319 s behind
+The MKV: Opened in 1.8 s · 1280×720 · 0 skipped · waited 1× · 308 s behind
+A Series · S1 E2 · Second: picture after 1230 ms
+A Series · S1 E2 · Second: Opened in 1.2 s · 1280×720 · 0 skipped · 593 s behind
+Dolby: picture after 4798 ms
+The AVI: picture after 1865 ms
+The AVI: Opened in 1.8 s · 1280×720 · 0 skipped · waited 1× · 321 s behind
+player: NSURLErrorDomain -1008
+No Index: picture after 565 ms
