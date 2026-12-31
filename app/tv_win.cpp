@@ -293,6 +293,8 @@ float4 torn(float4 at : SV_Position) : SV_Target {
     return 1;
 }
 // One half as a whole picture: its own lines, and the others too wherever nothing moved.
+// Thin still lines, such as those of captions, must not be taken for torn edges, or they blink with
+// every half. A torn edge goes on for several lines, and has changed about as much as it is torn.
 float4 lines(int2 p) {
     float4 own = now.Load(int3(p, 0));
     if ((p.y & 1) == half_) return own;
@@ -303,7 +305,8 @@ float4 lines(int2 p) {
     [branch] if (abs(c0 - u0) + abs(c0 - d0) < .012) return own; // plain ground, which is most of it
     for (int x = -1; x <= 1; x++) {
         float c = lum(now, p + int2(x, 0)), u = lum(now, p + int2(x, up)), d = lum(now, p + int2(x, down));
-        if ((c - u) * (c - d) > 0) tear = max(tear, min(abs(c - u), abs(c - d)));
+        float q = (c - u) * (c - d) > 0 ? min(abs(c - u), abs(c - d)) : 0;
+        if (min(abs(c - lum(now, p + int2(x, 2 * up))), abs(c - lum(now, p + int2(x, 2 * down)))) <= q * .5) tear = max(tear, q);
         moved = max(moved, max(abs(c - lum(then, p + int2(x, 0))), max(abs(u - lum(then, p + int2(x, up))), abs(d - lum(then, p + int2(x, down))))));
     }
     if (tear < .015 || moved < .02) return own;
@@ -315,7 +318,10 @@ float4 lines(int2 p) {
         for (int j = -1; j <= 1; j++) off += abs(lum(now, p + int2(k + j, up)) - lum(now, p + int2(j - k, down)));
         if (off < least) { least = off; best = k; }
     }
-    return (now.Load(int3(p + int2(best, up), 0)) + now.Load(int3(p + int2(-best, down), 0))) * .5;
+    float4 fill = (now.Load(int3(p + int2(best, up), 0)) + now.Load(int3(p + int2(-best, down), 0))) * .5;
+    // No further than it was torn, and little by little, so that noise can't switch it on and off.
+    float far = abs(dot(fill.rgb - own.rgb, float3(.3, .6, .1)));
+    return lerp(own, fill, min(1, 1.2 * tear / max(far, .000001)) * saturate((moved / max(tear, .02) - .25) / .35));
 }
 float4 whole(float4 at : SV_Position) : SV_Target {
     int2 p = int2(at.xy);
@@ -324,7 +330,9 @@ float4 whole(float4 at : SV_Position) : SV_Target {
     if (((p.y >> 1) & 1) != half_) {
         float3 u = tint(now, p - int2(0, 2)), d = tint(now, p + int2(0, 2));
         float3 a = own - tint(then, p), b = u - tint(then, p - int2(0, 2)), c = d - tint(then, p + int2(0, 2));
-        if (max(dot(a, a), max(dot(b, b), dot(c, c))) > .0002 && stripes(own, u, d, .012)) own = (u + d) * .5;
+        float3 e = own - tint(now, p - int2(0, 4)), f = own - tint(now, p + int2(0, 4));
+        float gap = dot(own - u, own - d);
+        if (max(dot(a, a), max(dot(b, b), dot(c, c))) > max(.0002, gap * .04) && stripes(own, u, d, .012) && min(dot(e, e), dot(f, f)) <= gap * .25) own = (u + d) * .5;
     }
     return float4(full.rgb - hue(full.rgb) + own, 1);
 }

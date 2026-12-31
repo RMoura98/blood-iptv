@@ -8,6 +8,7 @@ static TvState spin(double secs) {
     return s;
 }
 // Runs the splitter on a made-up torn picture: a white bar that moves 8 to the right between halves.
+static bool shaking;
 static void self_test() {
     Splitter s = {};
     ID3D11DeviceContext *c; gpu->GetImmediateContext(&c);
@@ -43,6 +44,22 @@ static void self_test() {
         for (UINT y = 60; y < 64; y++) { const uint8_t *q = (const uint8_t *)m.pData + y * m.RowPitch; int f1 = -1, l1 = -1, f2 = -1, l2 = -1; for (UINT x = 0; x < W; x++) { if (q[x * 4] > 115) { if (f1 < 0) f1 = x; l1 = x; } if (q[x * 4 + 2] - q[x * 4 + 1] > 57) { if (f2 < 0) f2 = x; l2 = x; } } printf(" light %d-%d colour %d-%d;", f1, l1, f2, l2); }
         printf("\n"); c->Unmap(r, 0);
     }
+    // A still, one line high bright line and letters over a ground that moves. They must look the same in both halves.
+    auto ground = [](UINT x, UINT y, int t) { return 60 + 50 * sin((x + t * 5) * .21) * cos(y * .17 + t * .3) + 40 * sin((x * .5 + y + t * 7) * .13); };
+    for (int back = 0; back < 2; back++) for (UINT y = 0; y < H; y++) for (UINT x = 0; x < W; x++) {
+        double g = ground(x, y, 10 - back * 2 + (y & 1));
+        if (y == 40 || y == 71 || (y > 50 && y < 60 && (x / 3 + y) % 4 == 0)) g = 240;
+        uint32_t q = (uint32_t)fmin(255, fmax(0, g)); (back ? b : a)[y * W + x] = 0xff000000 | q * 0x10101;
+    }
+    c->UpdateSubresource(s.now.t, 0, nullptr, a, W * 4, 0); c->UpdateSubresource(s.then.t, 0, nullptr, b, W * 4, 0);
+    static uint8_t seen[2][H][W];
+    for (int h = 0; h < 2; h++) {
+        Sheet out = {}; make(out, W, H); render(c, s, out.v, W, H, h); c->CopyResource(r, out.t);
+        D3D11_MAPPED_SUBRESOURCE m; c->Map(r, 0, D3D11_MAP_READ, 0, &m);
+        for (UINT y = 0; y < H; y++) for (UINT x = 0; x < W; x++) seen[h][y][x] = ((const uint8_t *)m.pData + y * m.RowPitch)[x * 4];
+        c->Unmap(r, 0);
+    }
+    for (int y : { 39, 40, 41, 70, 71, 72 }) { int worst = 0; for (UINT x = 4; x < W - 4; x++) { int g = abs(seen[0][y][x] - seen[1][y][x]); if (g > worst) worst = g; } printf("still line, row %d: differs by up to %d\n", y, worst); if ((y == 40 || y == 71) && worst > 25) shaking = true; }
     fflush(stdout);
 }
 static double slowest; static const char *slow_at = "";
@@ -92,7 +109,7 @@ int wmain(int n, wchar_t **a) {
     CreateWindowExW(0, L"p", L"Smooth test", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 60, 60, 1300, 800, nullptr, nullptr, c.hInstance, nullptr);
     spin(.5); tv_attach(); if (broken) { printf("no player\n"); return 1; }
     tv_inset(20, 20, 20, 20, 12, 0);
-    if (secs == 0) return burst_test(url);
+    if (secs == 0) { self_test(); return burst_test(url) || shaking; }
     if (n > 3) { char two[4096]; WideCharToMultiByte(CP_UTF8, 0, a[3], -1, two, sizeof two, nullptr, nullptr); back_and_forth(url, two, (int)secs); return 0; }
     self_test();
     DEVMODEW d = {}; d.dmSize = sizeof d; EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &d);
