@@ -967,7 +967,7 @@ void tv_state(TvState *out) {
     if (rest_at) {
         if (aiming || (now - rest_at > 3000 && out->ahead >= 4) || now - rest_at > 6000) { rest_at = 0; rested = now; InterlockedExchange(&ears->waiting, 0); engine->Play(); }
         out->playing = 1;
-    } else if (ears->waiting && out->playing && out->visible && !aiming && !engine->IsSeeking() && out->end - out->pos < 12 && out->end - out->start > 60 && out->ahead < 1 && now - rested > 5000) {
+    } else if (ears->waiting && out->playing && out->visible && !aiming && !engine->IsSeeking() && out->end - out->pos < 6 && out->end - out->start > 60 && out->ahead < 1 && now - rested > 5000) {
         rest_at = now;
         engine->Pause();
     }
