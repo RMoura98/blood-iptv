@@ -58,20 +58,20 @@ click 850 534; sleep 5; shot 11-chosen; sleep 4; shot 12-chosen; sleep 6; shot 1
 key 'keystroke "g"'; sleep 2; shot 20-guide
 click 230 184; sleep 9; shot 21-from-start
 key 'keystroke "g"'; sleep 1
-click 32 144; sleep 3; shot 22-movies
+click 32 169; sleep 3; shot 22-movies
 click 200 163; sleep 7; shot 23-film
 click 650 634; sleep 5; shot 24-film-skipped
-click 32 188; sleep 3; click 200 163; sleep 3; shot 25-episodes
+click 32 213; sleep 3; click 200 163; sleep 3; shot 25-episodes
 click 200 203; sleep 6; shot 26-episode-mp4
-click 32 144; sleep 1; click 200 243; sleep 7; shot 27-dolby
+click 32 169; sleep 1; click 200 243; sleep 7; shot 27-dolby
 click 200 283; sleep 7; shot 29-avi; click 650 634; sleep 5; shot 30-avi-skipped
 click 200 323; sleep 7; shot 31-xvid
 # A film without an index: from the start, skipped ahead, and a little later.
 click 200 378; sleep 8; shot 32-no-index; click 650 634; sleep 8; shot 32-no-index-skipped; sleep 3; shot 32-no-index-later
-click 32 100; sleep 1; click 200 215; sleep 6; shot 28-tv-again
+click 32 125; sleep 1; click 200 215; sleep 6; shot 28-tv-again
 # Record what is on, stop, and watch it.
 key 'keystroke "r"'; sleep 9; shot 40-recording; key 'keystroke "r"'; sleep 2
-click 32 232; sleep 2; shot 41-recordings; click 200 123; sleep 6; shot 42-watching-it
+click 32 257; sleep 2; shot 41-recordings; click 200 123; sleep 6; shot 42-watching-it
 ls -la "$HOME/Movies/Blood IPTV"
 cat "$BLOOD_IPTV_HOME/memory.json"; echo
 grep -o '"quality": *"[^"]*"' "$BLOOD_IPTV_HOME/settings.json"
