@@ -1,6 +1,6 @@
 """Opens the real app against a pretend provider and photographs it. Windows only; needs ffmpeg and Pillow.
 Usage: python tests/win_app.py "Blood IPTV.exe" shots"""
-import ctypes as C,json,os,shutil,subprocess as S,sys,tempfile,time,urllib.request
+import ctypes as C,json,os,re,shutil,subprocess as S,sys,tempfile,time,urllib.request
 from ctypes import wintypes as T
 from PIL import ImageGrab
 u=C.windll.user32;u.SetProcessDPIAware()
