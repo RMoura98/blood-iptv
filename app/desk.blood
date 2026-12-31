@@ -56,6 +56,8 @@ pub struct Memory {
     pub places: Vec<Place> = []
     /// Whether to look for a newer version once a day.
     pub updates: bool = true
+    /// How much to clean up and sharpen the picture: 0 off, 1 low, 2 high. Only Windows can.
+    pub clean: u64 = 1
     /// The list is folded away, and the rail shows the channels as logos.
     pub folded: bool = false
     /// Bytes a second of the live channel watched last, for telling how much disk space rewinding takes.
@@ -115,6 +117,7 @@ pub enum Msg {
     Details
     Choose
     Prefer(str)
+    Clean(u64)
     Wide
     Narrow
     /// Into the small window that stays on top, and back.

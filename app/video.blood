@@ -43,6 +43,8 @@ pub extern service Tv {
     fn mute(on: i32) = "tv_mute"
     /// Tells the player that this stream sends each picture as two halves.
     fn halves(on: i32) = "tv_halves"
+    /// Windows only: how much to clean up and sharpen the picture. 0 off, 1 low, 2 high.
+    fn clean(much: i32) = "tv_clean"
     fn seek(at: f64) = "tv_seek"
     /// Keeps the computer from falling asleep while recordings are planned.
     fn awake(on: i32) = "tv_awake"

@@ -261,4 +261,5 @@ void tv_pointer(int32_t on) { [NSCursor setHiddenUntilMouseMoves:!on]; }
 int32_t tv_plays(int32_t kind) { return kind != 0x01 && kind != 0x02; }
 uint64_t tv_picture(uint64_t window, int32_t w, int32_t h) { return 0; } // only Linux needs it
 int32_t tv_zone(double at) { return (int32_t)[NSTimeZone.localTimeZone secondsFromGMTForDate:[NSDate dateWithTimeIntervalSince1970:at]]; }
+void tv_clean(int32_t much) { (void)much; } // macOS lets nobody at the pictures of a live stream
 void tv_halves(int32_t on) { (void)on; } // macOS sees to it itself

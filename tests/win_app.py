@@ -108,6 +108,13 @@ for n,f,x,g in(("p50","testsrc2=s=1280x720:r=50,format=yuv420p",[],"100"),("i25"
 smooth=S.Popen([sys.executable,w+"/fake_provider.py","19002","smooth"],stdout=S.DEVNULL,stderr=S.DEVNULL);time.sleep(2)
 json.dump({"port":8080,"username":"x","password":"y","country":"PT","buffer_dir":".","providers":[{"name":"T","kind":"xtream","url":"http://127.0.0.1:19002","username":"bob","password":"pw"}]},open(home+"/settings.json","w"))
 log3=open(shots+"/smooth.log","w");c=S.Popen([exe],env=dict(env,BLOOD_IPTV_AUTOPLAY="1"),stderr=log3,stdout=log3);time.sleep(12);h=window(c.pid);front(h);key(0x49);time.sleep(16);shot("50-fifty");key(0x28);time.sleep(28);shot("51-interlaced");key(0x28);time.sleep(32);shot("52-long-pieces");key(0x28);time.sleep(50);shot("53-bursts");c.kill();smooth.kill()
+# Cleaning the picture up: the machine has no graphics chip, so it has to be told to take its time.
+smooth=S.Popen([sys.executable,w+"/fake_provider.py","19002","smooth"],stdout=S.DEVNULL,stderr=S.DEVNULL);time.sleep(2);tidied={}
+for much in(0,2):
+    json.dump({"clean":much},open(home+"/memory.json","w"));log5=open(f"{shots}/clean-{much}.log","w")
+    c=S.Popen([exe],env=dict(env,BLOOD_IPTV_AUTOPLAY="1",BLOOD_IPTV_PATIENT="1"),stderr=log5,stdout=log5);time.sleep(14);h=window(c.pid);front(h);key(0x28);time.sleep(12);key(0x20);time.sleep(2);shot(f"54-clean-{much}")
+    c.kill();c.wait();log5.close();text=open(f"{shots}/clean-{much}.log",encoding="utf-8",errors="replace").read();print(text);tidied[much]="picture after" in text and "video: " not in text
+smooth.kill();print("plays with cleaning off and high:",tidied)
 smooth=open(shots+"/smooth.log",encoding="utf-8",errors="replace").read();print(smooth)
 waits=[int((re.findall(r"waited (\d+)",l) or [0])[0]) for l in smooth.splitlines() if l.startswith("Bursts: Opened")];print("waits while the video comes in lumps:",waits)
 calm=bool(waits) and waits[-1]<=3

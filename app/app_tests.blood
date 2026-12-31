@@ -201,3 +201,10 @@ test "the small window shows the picture alone, and can be left" {
     })
     assert !d.small
 }
+
+test "someone who never chose gets the picture cleaned up a little, and a choice is kept" {
+    let old = std.json.decode<Memory>("{\"channel\":7}") ?? Memory { clean: 9 }
+    assert old.clean == 1 && old.channel == 7
+    old.clean = 2
+    assert (std.json.decode<Memory>(std.json.encode<Memory>(old)) ?? Memory {}).clean == 2
+}

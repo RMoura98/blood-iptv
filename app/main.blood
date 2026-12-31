@@ -95,6 +95,7 @@ pub fn main() -> u8 {
         // The log of the last time is kept too.
         std.sys.Fs.rename(d.journal_at, std.path.join(dir, "playback-before.log")) ?? ()
         d.memory = std.json.decode<Memory>(std.sys.Fs.read_text(std.path.join(dir, "memory.json")) ?? "{}") ?? Memory {}
+        Tv.clean(d.memory.clean.to_i32())
         d.favourites = std.json.decode<Vec<u64>>(std.sys.Fs.read_text(stars) ?? "[]") ?? []
         let text = std.sys.Fs.read_text(settings) ?? ""
         if text.len() > 0 {
@@ -754,6 +755,7 @@ priv fn act(
             Shared.with_mutex(hub, { mut s => s.cfg.buffer_minutes = m })
             save_settings(d, dir)
         }
+        .Clean(much) => { d.memory.clean = much; Tv.clean(much.to_i32()) }
         .CheckUpdates(on) => { d.memory.updates = on; if !on { d.newest = ""; d.checked = "Not checking" } else { d.checked = "Checking"; let _ = checks.try_send(1) } }
         .CheckNow => { d.checked = "Checking"; let _ = checks.try_send(1) }
         .Support => Tv.browse(std.bytes.of_str("https://github.com/sponsors/RMoura98"))
