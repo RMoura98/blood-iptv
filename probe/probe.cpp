@@ -117,7 +117,7 @@ int wmain(int n, wchar_t **a) {
     double secs = n > 2 ? _wtof(a[2]) : 20;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     WNDCLASSW c = {}; c.lpfnWndProc = DefWindowProcW; c.lpszClassName = L"p"; c.hInstance = GetModuleHandleW(nullptr); RegisterClassW(&c);
-    CreateWindowExW(0, L"p", L"Smooth test", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 60, 60, 1300, 800, nullptr, nullptr, c.hInstance, nullptr);
+    CreateWindowExW(0, L"p", L"Smooth test", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 60, 60, n > 2 && _wtof(a[2]) == 0 ? 700 : 1300, n > 2 && _wtof(a[2]) == 0 ? 450 : 800, nullptr, nullptr, c.hInstance, nullptr);
     spin(.5); tv_attach(); if (broken) { printf("no player\n"); return 1; }
     tv_inset(20, 20, 20, 20, 12, 0);
     if (secs == 0) { self_test(); return burst_test(url) || shaking; }

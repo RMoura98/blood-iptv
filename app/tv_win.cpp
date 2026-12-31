@@ -349,7 +349,13 @@ float3 fit(float2 at, bool across) {
     uint w, h; now.GetDimensions(w, h);
     int most = (across ? w : h) - 1;
     float step = (most + 1) / (across ? size.x : size.y), middle = (across ? at.x : at.y) * step - .5, wide = max(1, step * .85);
-    if (step == 1) return now.Load(int3(at, 0)).rgb;
+    if (step == 1) {
+        // Nothing to stretch. Make edges a little steeper instead, without going past what is next to them.
+        float3 c = now.Load(int3(at, 0)).rgb;
+        int2 side = across ? int2(1, 0) : int2(0, 1), last = int2(w - 1, h - 1);
+        float3 a = now.Load(int3(clamp(int2(at) - side, 0, last), 0)).rgb, b = now.Load(int3(clamp(int2(at) + side, 0, last), 0)).rgb;
+        return clamp(c + .35 * (2 * c - a - b), min(c, min(a, b)), max(c, max(a, b)));
+    }
     int from = (int)ceil(middle - 2 * wide), to = (int)floor(middle + 2 * wide);
     float3 sum = 0;
     float all = 0;
