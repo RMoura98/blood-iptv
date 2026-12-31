@@ -643,7 +643,7 @@ priv fn tick(mut d: Desk, hub: Shared<Mutex<blood_iptv.State>>, post: Shared<Mut
             let gone = std.num.max(d.tv.missed - d.missed_then, 0.0)
             let sent: u64 = 0
             if !(d.kind is .Film) {
-                let r: (u64, u64) = Shared.with_mutex(hub, { mut s => if s.live(d.playing) is .Some(i) { (s.lives[i].sent_rate(), s.lives[i].weight()) } else { (0, 0) } })
+                let r: (u64, u64) = Shared.with_mutex(hub, { mut s => if s.live(d.playing) is .Some(i) { (s.lives[i].sent_rate((std.num.max(d.tv.end - d.tv.pos, 0.0) * 1000.0).to_u64()), s.lives[i].weight()) } else { (0, 0) } })
                 sent = r.0
                 // Twice as many sent as the player gets out of it means two halves for each picture.
                 let whole = d.tv.rate * (if d.tv.laced != 0 { 5.0 } else { 10.0 })

@@ -272,7 +272,6 @@ static void shown_one(Show *me, double at, double apart, double &before) {
 static const char *const recipes = R"(
 Texture2D<float4> now : register(t0);
 Texture2D<float4> then : register(t1);
-SamplerState soft : register(s0);
 cbuffer Which : register(b0) { int half_; int3 unused; };
 float4 corner(uint i : SV_VertexID) : SV_Position { return float4(i == 1 ? 3 : -1, i == 2 ? -3 : 1, 0, 1); }
 float lum(Texture2D<float4> t, int2 p) { return dot(t.Load(int3(p, 0)).rgb, float3(.3, .6, .1)); }
@@ -312,13 +311,20 @@ float4 lines(int2 p) {
     if (tear < .015 || moved < .02) return own;
     // Fill in along the edge that fits best.
     int best = 0;
-    float least = 1e9;
+    float least = 1e9, straight = 0;
     for (int k = -2; k <= 2; k++) {
         float off = abs(k) * .01;
         for (int j = -1; j <= 1; j++) off += abs(lum(now, p + int2(k + j, up)) - lum(now, p + int2(j - k, down)));
+        if (k == 0) straight = off;
         if (off < least) { least = off; best = k; }
     }
     float4 fill = (now.Load(int3(p + int2(best, up), 0)) + now.Load(int3(p + int2(-best, down), 0))) * .5;
+    // Straight up and down, two more lines of the same half make it sharper.
+    if (straight <= least * 1.3 + .03) {
+        float4 a = now.Load(int3(p + int2(0, up), 0)), b = now.Load(int3(p + int2(0, down), 0)), room = abs(a - b) * .5 + .02;
+        int far_up = p.y >= 3 ? -3 : up, far_down = p.y + 3 < (int)h ? 3 : down;
+        fill = clamp((9 * (a + b) - now.Load(int3(p + int2(0, far_up), 0)) - now.Load(int3(p + int2(0, far_down), 0))) / 16, min(a, b) - room, max(a, b) + room);
+    }
     // No further than it was torn, and little by little, so that noise can't switch it on and off.
     float far = abs(dot(fill.rgb - own.rgb, float3(.3, .6, .1)));
     return lerp(own, fill, min(1, 1.2 * tear / max(far, .000001)) * saturate((moved / max(tear, .02) - .25) / .35));
@@ -337,7 +343,33 @@ float4 whole(float4 at : SV_Position) : SV_Target {
     return float4(full.rgb - hue(full.rgb) + own, 1);
 }
 cbuffer Size : register(b1) { float2 size; float2 unused2; };
-float4 fit(float4 at : SV_Position) : SV_Target { return float4(now.SampleLevel(soft, at.xy / size, 0).rgb, 1); }
+// Brings the picture to the size it is shown at, first across, then down. Every pixel takes in all
+// the detail it covers. Simple stretching skips some of it, which looks soft and makes thin lines crawl.
+float3 fit(float2 at, bool across) {
+    uint w, h; now.GetDimensions(w, h);
+    int most = (across ? w : h) - 1;
+    float step = (most + 1) / (across ? size.x : size.y), middle = (across ? at.x : at.y) * step - .5, wide = max(1, step * .85);
+    if (step == 1) {
+        // Nothing to stretch. Make edges a little steeper instead, without going past what is next to them.
+        float3 c = now.Load(int3(at, 0)).rgb;
+        int2 side = across ? int2(1, 0) : int2(0, 1), last = int2(w - 1, h - 1);
+        float3 a = now.Load(int3(clamp(int2(at) - side, 0, last), 0)).rgb, b = now.Load(int3(clamp(int2(at) + side, 0, last), 0)).rgb;
+        return clamp(c + .35 * (2 * c - a - b), min(c, min(a, b)), max(c, max(a, b)));
+    }
+    int from = (int)ceil(middle - 2 * wide), to = (int)floor(middle + 2 * wide);
+    float3 sum = 0;
+    float all = 0;
+    [loop] for (int i = from; i <= to; i++) {
+        float x = abs(i - middle) / wide;
+        float k = x < 1 ? (1.1 * x - 2.1) * x * x + 1 : x < 2 ? -.9 * (((x - 5) * x + 8) * x - 4) : 0;
+        int n = clamp(i, 0, most);
+        sum += k * now.Load(across ? int3(n, at.y, 0) : int3(at.x, n, 0)).rgb;
+        all += k;
+    }
+    return sum / all;
+}
+float4 across(float4 at : SV_Position) : SV_Target { return float4(fit(at.xy, true), 1); }
+float4 along(float4 at : SV_Position) : SV_Target { return float4(fit(at.xy, false), 1); }
 )";
 
 struct Sheet { ID3D11Texture2D *t; ID3D11RenderTargetView *v; ID3D11ShaderResourceView *r; };
@@ -352,13 +384,12 @@ static bool make(Sheet &s, UINT x, UINT y) {
 // Splits pictures into their halves on the graphics chip.
 struct Splitter {
     ID3D11VertexShader *all;
-    ID3D11PixelShader *torn, *whole, *fit;
-    ID3D11SamplerState *soft;
+    ID3D11PixelShader *torn, *whole, *across, *along;
     ID3D11Buffer *which, *size;
     ID3D11Query *count;
     ID3D10Multithread *lock;
-    Sheet now, then, half, spots;
-    UINT wide, high;
+    Sheet now, then, half, spots, mid;
+    UINT wide, high, mid_wide, mid_high;
     bool counting, fresh;
 };
 
@@ -371,26 +402,24 @@ static ID3DBlob *cook(const char *name, const char *kind) {
 }
 
 static void end_split(Splitter &s) {
-    drop(s.all); drop(s.torn); drop(s.whole); drop(s.fit); drop(s.soft); drop(s.which); drop(s.size); drop(s.count); drop(s.lock);
+    drop(s.all); drop(s.torn); drop(s.whole); drop(s.across); drop(s.along); drop(s.mid); drop(s.which); drop(s.size); drop(s.count); drop(s.lock);
     drop(s.now); drop(s.then); drop(s.half); drop(s.spots);
 }
 
 static bool start_split(Splitter &s) {
-    ID3DBlob *a = cook("corner", "vs_4_0"), *b = cook("torn", "ps_4_0"), *c = cook("whole", "ps_4_0"), *d = cook("fit", "ps_4_0");
-    D3D11_SAMPLER_DESC sd = {};
-    sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
-    sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    ID3DBlob *a = cook("corner", "vs_4_0"), *b = cook("torn", "ps_4_0"), *c = cook("whole", "ps_4_0"), *d = cook("across", "ps_4_0"), *e = cook("along", "ps_4_0");
     D3D11_BUFFER_DESC bd = {};
     bd.ByteWidth = 16;
     bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     D3D11_QUERY_DESC qd = { D3D11_QUERY_OCCLUSION, 0 };
-    bool good = a && b && c && d && SUCCEEDED(gpu->CreateVertexShader(a->GetBufferPointer(), a->GetBufferSize(), nullptr, &s.all)) &&
+    bool good = a && b && c && d && e && SUCCEEDED(gpu->CreateVertexShader(a->GetBufferPointer(), a->GetBufferSize(), nullptr, &s.all)) &&
                 SUCCEEDED(gpu->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &s.torn)) &&
                 SUCCEEDED(gpu->CreatePixelShader(c->GetBufferPointer(), c->GetBufferSize(), nullptr, &s.whole)) &&
-                SUCCEEDED(gpu->CreatePixelShader(d->GetBufferPointer(), d->GetBufferSize(), nullptr, &s.fit)) && SUCCEEDED(gpu->CreateSamplerState(&sd, &s.soft)) &&
+                SUCCEEDED(gpu->CreatePixelShader(d->GetBufferPointer(), d->GetBufferSize(), nullptr, &s.across)) &&
+                SUCCEEDED(gpu->CreatePixelShader(e->GetBufferPointer(), e->GetBufferSize(), nullptr, &s.along)) &&
                 SUCCEEDED(gpu->CreateBuffer(&bd, nullptr, &s.which)) && SUCCEEDED(gpu->CreateBuffer(&bd, nullptr, &s.size)) && SUCCEEDED(gpu->CreateQuery(&qd, &s.count)) &&
                 SUCCEEDED(gpu->QueryInterface(__uuidof(ID3D10Multithread), (void **)&s.lock));
-    drop(a); drop(b); drop(c); drop(d);
+    drop(a); drop(b); drop(c); drop(d); drop(e);
     return good;
 }
 
@@ -405,7 +434,6 @@ static void draw(ID3D11DeviceContext *c, Splitter &s, ID3D11PixelShader *how, ID
     c->VSSetShader(s.all, nullptr, 0);
     c->PSSetShader(how, nullptr, 0);
     c->PSSetShaderResources(0, 2, in);
-    c->PSSetSamplers(0, 1, &s.soft);
     c->PSSetConstantBuffers(0, 2, facts);
     c->Draw(3, 0);
     c->PSSetShaderResources(0, 2, none);
@@ -451,7 +479,14 @@ static void render(ID3D11DeviceContext *c, Splitter &s, ID3D11RenderTargetView *
     c->UpdateSubresource(s.which, 0, nullptr, which, 0, 0);
     c->UpdateSubresource(s.size, 0, nullptr, size, 0, 0);
     if (half >= 0) draw(c, s, s.whole, s.half.v, s.wide, s.high, s.now.r, s.then.r);
-    draw(c, s, s.fit, to, x, y, half >= 0 ? s.half.r : s.now.r, nullptr);
+    if (s.mid_wide != (UINT)x || s.mid_high != s.high) {
+        drop(s.mid);
+        s.mid_wide = s.mid_high = 0;
+        if (!make(s.mid, x, s.high)) return;
+        s.mid_wide = x; s.mid_high = s.high;
+    }
+    draw(c, s, s.across, s.mid.v, x, s.high, half >= 0 ? s.half.r : s.now.r, nullptr);
+    draw(c, s, s.along, to, x, y, s.mid.r, nullptr);
 }
 
 // Whether this computer keeps up with splitting. One bad moment says nothing: another program can

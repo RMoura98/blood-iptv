@@ -186,12 +186,23 @@ pub fn Live.weight(l: Live) -> u64 {
     if ms < 15_000 { 0 } else { bytes * 1000 / ms }
 }
 
-/// How many pictures a second the provider sends, times ten, over the last few pieces. 0 when unknown.
-pub fn Live.sent_rate(l: Live) -> u64 {
+/// How many pictures a second the provider sent, times ten, for what aired `ago_ms` before the
+/// newest moment: over that piece and a few before it, up to a change of stream. 0 when unknown.
+pub fn Live.sent_rate(l: Live, ago_ms: u64) -> u64 {
+    let k = l.segments.len()
+    let left = ago_ms
+    while k > 1 && l.segments[k - 1].duration_ms <= left { left -= l.segments[k - 1].duration_ms; k -= 1 }
     let pictures: u64 = 0
     let ms: u64 = 0
-    let from = l.segments.len() - std.num.min(l.segments.len(), 5)
-    for k in from..l.segments.len() { pictures += l.segments[k].pictures; ms += l.segments[k].duration_ms }
+    let taken: u64 = 0
+    while k > 0 && taken < 5 {
+        k -= 1
+        taken += 1
+        pictures += l.segments[k].pictures
+        ms += l.segments[k].duration_ms
+        // Another quality may come as twice as many pictures.
+        if l.segments[k].jump { break }
+    }
     if ms == 0 { 0 } else { (pictures * 10_000 + ms / 2) / ms }
 }
 
