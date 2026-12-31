@@ -72,6 +72,42 @@ click 32 125; sleep 1; click 200 215; sleep 6; shot 28-tv-again
 # Record what is on, stop, and watch it.
 key 'keystroke "r"'; sleep 9; shot 40-recording; key 'keystroke "r"'; sleep 2
 click 32 257; sleep 2; shot 41-recordings; click 200 123; sleep 6; shot 42-watching-it
+# The small window: its size and level, above an app in full screen, moved by its picture, and back.
+cat > "$w/windows.swift" <<'S'
+import CoreGraphics
+import Foundation
+let pid = Int(CommandLine.arguments[1])!
+let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as! [[String: Any]]
+for w in all where w["kCGWindowOwnerPID"] as? Int == pid {
+    let b = w["kCGWindowBounds"] as! [String: Double]
+    if b["Height"]! > 100 { print(Int(b["X"]!), Int(b["Y"]!), Int(b["Width"]!), Int(b["Height"]!), "level", w["kCGWindowLayer"]!) }
+}
+S
+cat > "$w/pull.swift" <<'S'
+import CoreGraphics
+import Foundation
+let a = CommandLine.arguments.dropFirst().map { Double($0)! }
+func send(_ t: CGEventType, _ x: Double, _ y: Double) { CGEvent(mouseEventSource: nil, mouseType: t, mouseCursorPosition: CGPoint(x: x, y: y), mouseButton: .left)!.post(tap: .cghidEventTap); usleep(40000) }
+send(.mouseMoved, a[0] - 3, a[1]); send(.mouseMoved, a[0], a[1]); usleep(400000); send(.leftMouseDown, a[0], a[1])
+for i in 1...20 { send(.leftMouseDragged, a[0] + a[2] * Double(i) / 20, a[1] + a[3] * Double(i) / 20) }
+usleep(200000); send(.leftMouseUp, a[0] + a[2], a[1] + a[3])
+S
+swiftc -o "$w/windows" "$w/windows.swift"; swiftc -o "$w/pull" "$w/pull.swift"
+seen() { "$w/windows" $pid | head -1; }
+click 32 125; sleep 1; click 200 215; sleep 6
+usual="$(seen)"; key 'keystroke "p"'; sleep 3; first="$(seen)"; shot 70-small
+echo "hello" > "$w/note.txt"; open -a TextEdit "$w/note.txt"; sleep 4; key 'keystroke "f" using {control down, command down}'; sleep 5
+over="$(seen)"; shot 71-over-full-screen
+read -r sx sy sw sh _ <<< "$first"; "$w/pull" $((sx + sw / 2)) $((sy + sh / 2 - 10)) -200 -120; sleep 1; pulled="$(seen)"; shot 72-moved
+key 'keystroke "f" using {control down, command down}'; sleep 4; pkill TextEdit; sleep 1
+"$w/pull" $((sx + sw / 2 - 200)) $((sy + sh / 2 - 130)) 0 0; sleep 1
+key 'keystroke " "'; sleep 1; key 'keystroke "p"'; sleep 3; back="$(seen)"; shot 73-back
+key 'keystroke "f"'; sleep 5; key 'keystroke "p"'; sleep 5; from_full="$(seen)"; shot 74-from-full-screen; key 'key code 53'; sleep 3; again="$(seen)"
+echo "small window: usual [$usual] first [$first] over full screen [$over] moved [$pulled] back [$back] from full screen [$from_full] again [$again]"
+small=1
+[[ "$first" == *" 426 "2[34]?" level 3" && "$over" == "$first" && "$back" == "$usual" && "$again" == "$usual" && "$from_full" == *"level 3" ]] || small=0
+[ "$pulled" = "$((sx - 200)) $((sy - 120)) $sw $sh level 3" ] || small=0
+echo "small window works: $small"
 ls -la "$HOME/Movies/Blood IPTV"
 cat "$BLOOD_IPTV_HOME/memory.json"; echo
 grep -o '"quality": *"[^"]*"' "$BLOOD_IPTV_HOME/settings.json"
@@ -90,4 +126,4 @@ sleep 16; shot 60-fragmented-mp4; kill $pid $fake; cat "$shots/boxed.log"
 # Every channel opened has to show a picture: at the start, after a zap, back again, after a quality change,
 # from the archive, and for films.
 pictures="$(grep -c "picture after" "$shots/play.log")"; echo "pictures: $pictures"
-grep -q "playing PT: RTP1 HD" "$shots/play.log" && [ $alive = 1 ] && grep -q "No Index: picture after" "$shots/play.log" && [ "$pictures" -ge 10 ] && grep -q "picture after" "$shots/boxed.log"
+grep -q "playing PT: RTP1 HD" "$shots/play.log" && [ $alive = 1 ] && [ $small = 1 ] && grep -q "No Index: picture after" "$shots/play.log" && [ "$pictures" -ge 10 ] && grep -q "picture after" "$shots/boxed.log"

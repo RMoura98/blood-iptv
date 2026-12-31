@@ -98,7 +98,7 @@ priv fn show_frame(mut d: Desk, window: u64, size: ui.WindowInfo) -> bool needs 
 
 /// The space the interface leaves for the picture.
 pub fn Desk.hole(d: Desk, all: ui.Size) -> ui.Rect {
-    if d.wide || !(d.phase is .Ready) { return ui.Rect.new(0.0, 0.0, all.w, all.h) }
+    if d.bare() || !(d.phase is .Ready) { return ui.Rect.new(0.0, 0.0, all.w, all.h) }
     let left = d.side()
     ui.Rect.new(left, GAP, std.num.max(all.w - left - GAP, 1.0), std.num.max(all.h - 2.0 * GAP, 1.0))
 }
@@ -108,10 +108,36 @@ priv fn under(s: Desk, mut v: ui.View<Msg>) {
     let c = paint()
     let r = s.hole(v.vp())
     let ground = v.style(ui.Style { bg: .Some(c.ground), pad: ui.Insets { left: r.x, top: r.y, right: 0.0, bottom: 0.0 } })
-    let panel = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, 1.0)), radius: if s.wide { 0.0 } else { ROUND }, clip_children: true })
+    let panel = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, 1.0)), radius: if s.bare() { 0.0 } else { ROUND }, clip_children: true })
     v.col("under", ui.Box { h: .Fill, style: ground }) { mut v =>
         if s.current is .Some(_) && s.picture && !s.video.is_none() {
             v.stack("panel", ui.Box { w: .Fixed(r.w), h: .Fixed(r.h), style: panel }) { mut v => v.image("video", ui.Size { w: r.w, h: r.h }, s.video) }
         }
     }
+}
+
+/// Linux keeps its title bar on the small window, for moving it. Wayland lets no app stay on top.
+priv fn resize_linux(mut d: Desk, mut r: ui.app.Runner<ui.app.Main, Msg>, now: u64) needs { ui.WindowHost } {
+    let size = r.window(ui.app.MAIN) ?? ui.WindowInfo {}
+    let _ = r.with_window(ui.app.MAIN, { mut w =>
+        if !d.small {
+            let _ = w.set_window_level(.Normal)
+            w.set_logical_size(d.was.w.to_u32(), d.was.h.to_u32())
+            let _ = w.set_min_size(860.0, 540.0)
+            if d.was_at is .Some(p) { let _ = w.set_panel_origin(p.0, p.1) }
+            return ()
+        }
+        d.was = ui.Size { w: std.num.max(size.w, 860.0), h: std.num.max(size.h, 540.0) }
+        d.was_at = w.panel_origin()
+        let _ = w.set_min_size(SMALLEST.0, SMALLEST.1)
+        w.set_logical_size(SMALL.0, SMALL.1)
+        if w.window_display() is .Some(m) {
+            let all = m.visible_rect()
+            let _ = w.set_panel_origin(all.x + all.w - SMALL.0.to_f32() - 24.0, all.y + all.h - SMALL.1.to_f32() - 24.0)
+        }
+        if !w.set_window_level(.Floating) {
+            d.toast = "To keep it on top, right-click its title bar"
+            d.toast_until = now + 8 * blood_iptv.SECOND_NS
+        }
+    })
 }
