@@ -6,8 +6,9 @@ from PIL import ImageGrab
 u=C.windll.user32;u.SetProcessDPIAware()
 exe,shots=map(os.path.abspath,sys.argv[1:3]);here=os.path.dirname(os.path.abspath(__file__));w=tempfile.mkdtemp();os.makedirs(shots,exist_ok=True)
 def ff(*a):S.run(["ffmpeg","-v","error","-y",*a],check=True)
-for n,src,hz in(("a","testsrc2",440),("b","smptebars",880)):
-    ff("-f","lavfi","-i",src+"=s=1280x720:r=25,format=yuv420p","-f","lavfi","-i",f"sine={hz}","-t","300","-c:v","libx264","-preset","ultrafast","-g","50","-c:a","aac",*(["-output_ts_offset","5000"] if n=="b" else []),"-f","mpegts",f"{w}/{n}.ts")
+# Both move, since the test tells by that whether they play. The second one has its colours turned round.
+for n,look,hz in(("a","",440),("b","negate,",880)):
+    ff("-f","lavfi","-i",f"testsrc2=s=1280x720:r=25,{look}format=yuv420p","-f","lavfi","-i",f"sine={hz}","-t","300","-c:v","libx264","-preset","ultrafast","-g","50","-c:a","aac",*(["-output_ts_offset","5000"] if n=="b" else []),"-f","mpegts",f"{w}/{n}.ts")
 def film(*a):ff("-f","lavfi","-i","testsrc2=s=1280x720:r=24,format=yuv420p","-f","lavfi","-i","sine=440:r=48000","-t","600","-c:v","libx264","-preset","ultrafast","-g","48","-bf","3",*a)
 film("-c:a","aac",f"{w}/f1.mkv");film("-c:a","ac3",f"{w}/f3.mkv");ff("-i",f"{w}/f1.mkv","-c","copy",f"{w}/f2.mp4")
 film("-c:a","libmp3lame",f"{w}/f4.avi");ff("-i",f"{w}/f4.avi","-t","60","-c:v","mpeg4","-vtag","XVID","-bf","2","-c:a","copy",f"{w}/f5.avi")
