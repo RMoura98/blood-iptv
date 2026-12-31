@@ -191,6 +191,7 @@ static bool make_sheet(int32_t rgb, IDXGISwapChain1 **out) {
     return good;
 }
 
+static bool drawn_slowly; // no graphics chip: the processor does its work
 static bool no_chip(void) {
     IDXGIDevice *dx = nullptr;
     IDXGIAdapter *card = nullptr;
@@ -262,7 +263,6 @@ static volatile LONG gap_count;
 // 0: our own thread shows the pictures. 1: Windows' player does. 2: the same, with a finer clock.
 static int way;
 static bool patient; // keep splitting pictures even when it is too slow, for tests
-static bool drawn_slowly; // no graphics chip: the processor does its work
 static volatile LONG cleaning; // how much to clean and sharpen: 0 off, 1 low, 2 high
 
 static double clock_ms(void) {
