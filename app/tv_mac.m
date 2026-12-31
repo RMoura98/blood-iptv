@@ -32,6 +32,7 @@ static AVPlayer *player;
 static AVPlayerLayer *layer;
 static CALayer *panel; // the rounded black panel that holds the picture
 static double in_l, in_t, in_r, in_b, round_by;
+static NSRect before; // the window's place when it last went into full screen
 static BOOL wanted, started, told; // playing is asked for; the current item has begun
 
 static void place(void) {
@@ -69,6 +70,7 @@ int32_t tv_attach(void) {
             [view.layer addSublayer:panel];
             [w.contentView addSubview:view positioned:NSWindowBelow relativeTo:v];
             w.minSize = NSMakeSize(860, 520);
+            [NSNotificationCenter.defaultCenter addObserverForName:NSWindowWillEnterFullScreenNotification object:w queue:nil usingBlock:^(NSNotification *n) { (void)n; before = w.frame; }];
             return 1;
         }
     }
@@ -127,7 +129,7 @@ void tv_seek(double at) {
 }
 
 // The small window that stays on top.
-static BOOL small, leaving;
+static BOOL small, leaving, left;
 static NSRect usual, corner; // the window's own place, and where the small one was last
 static NSWindowCollectionBehavior habits;
 static NSPoint held_at, held_from;
@@ -142,10 +144,12 @@ int32_t tv_small(int32_t on) {
         // Full screen ends with an animation, and the window can't change before that is over.
         static id over;
         if (!over) over = [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidExitFullScreenNotification object:w queue:nil usingBlock:^(NSNotification *n) { (void)n; leaving = NO; }];
-        if ((w.styleMask & NSWindowStyleMaskFullScreen) && !leaving) { leaving = YES; [w toggleFullScreen:nil]; }
+        if ((w.styleMask & NSWindowStyleMaskFullScreen) && !leaving) { leaving = left = YES; [w toggleFullScreen:nil]; }
         if (leaving) return 0;
         BOOL active = NSApp.active;
-        usual = w.frame;
+        // macOS doesn't always give a window its last size back after full screen.
+        usual = left && !NSIsEmptyRect(before) ? before : w.frame;
+        left = NO;
         habits = w.collectionBehavior;
         // Only an app without a Dock icon may show a window over another app in full screen.
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
