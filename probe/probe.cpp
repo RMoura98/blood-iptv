@@ -59,7 +59,8 @@ static void self_test() {
         for (UINT y = 0; y < H; y++) for (UINT x = 0; x < W; x++) seen[h][y][x] = ((const uint8_t *)m.pData + y * m.RowPitch)[x * 4];
         c->Unmap(r, 0);
     }
-    for (int y : { 39, 40, 41, 70, 71, 72 }) { int worst = 0; for (UINT x = 4; x < W - 4; x++) { int g = abs(seen[0][y][x] - seen[1][y][x]); if (g > worst) worst = g; } printf("still line, row %d: differs by up to %d\n", y, worst); if ((y == 40 || y == 71) && worst > 25) shaking = true; }
+    const int rows[] = { 39, 40, 41, 70, 71, 72 };
+    for (int y : rows) { int worst = 0; for (UINT x = 4; x < W - 4; x++) { int g = abs(seen[0][y][x] - seen[1][y][x]); if (g > worst) worst = g; } printf("still line, row %d: differs by up to %d\n", y, worst); if ((y == 40 || y == 71) && worst > 25) shaking = true; }
     fflush(stdout);
 }
 static double slowest; static const char *slow_at = "";
