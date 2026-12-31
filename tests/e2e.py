@@ -188,10 +188,11 @@ try:
         x=frames(f"{F}/{i}.mkv.m3u8","0:v");y=frames(f"{W}/{like}.mkv","0:v");d=len(y[0])-len(x[0])
         ok(f"every frame of film {i} plays",0<=d<=(3 if i==508 else 0) and x[0][:-3]==y[0][:len(x[0])-3] and not x[1],f"{len(x[0])}/{len(y[0])} {x[1][:200]}")
         x=frames(f"{F}/{i}.mkv.m3u8","0:a");y=frames(f"{W}/{like}.mkv","0:a");ok("and its sound",len(x[0])>400 and abs(len(x[0])-len(y[0]))<=3 and not x[1],f"{len(x[0])}/{len(y[0])} {x[1][:200]}")
-    # Windows asks for four pieces at once. They should come over one download.
+    # Windows asks for four pieces at once. They should come over one download, the first
+    # piece first even when it is asked for last.
     ctl("freeze","slow");before=ctl("stats")["films"];u=urllib.request.urlopen(f"{F}/501.mkv.m3u8").url.rsplit("/",1)[0];got=[];t0=time.time()
-    q=[threading.Thread(target=lambda k=k:got.append(len(get(f"{u}/{k}.m4s?a=0",60)[1]))) for k in range(4)];[x.start() for x in q];[x.join() for x in q];ctl("revive","slow")
-    ok("four pieces at once arrive over one download",len(got)==4 and min(got)>10000 and ctl("stats")["films"]-before<=4,f"{ctl('stats')['films']-before} downloads, {time.time()-t0:.1f}s")
+    q=[threading.Thread(target=lambda k=k:got.append((len(get(f"{u}/{k}.m4s?a=0",60)[1]),k))) for k in (3,1,2,0)];[(x.start(),time.sleep(.05)) for x in q];[x.join() for x in q];ctl("revive","slow")
+    ok("four pieces at once arrive over one download",len(got)==4 and min(got)[0]>10000 and got[0][1]==0 and ctl("stats")["films"]-before<=4,f"{ctl('stats')['films']-before} downloads, {time.time()-t0:.1f}s, in order {[k for _,k in got]}")
     b=get(f"{F}/502.mp4")[1];ok("an MP4 arrives byte for byte",b==open(f"{W}/f2.mp4","rb").read(),f"{len(b)} bytes")
     q=urllib.request.Request(f"{F}/502.mp4",headers={"Range":"bytes=1000-1999"})
     with urllib.request.urlopen(q) as r:ok("and in parts",r.status==206 and r.read()==b[1000:2000] and r.headers["Content-Range"].startswith("bytes 1000-1999/"))
