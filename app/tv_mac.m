@@ -32,6 +32,9 @@ static AVPlayer *player;
 static AVPlayerLayer *layer;
 static CALayer *panel; // the rounded black panel that holds the picture
 static double in_l, in_t, in_r, in_b, round_by;
+static NSRect before; // the window's place when it last went into full screen
+static NSTimeInterval left_at = -100; // when it last began to leave full screen
+static BOOL leaving;                  // and whether that is still going on
 static BOOL wanted, started, told; // playing is asked for; the current item has begun
 
 static void place(void) {
@@ -69,6 +72,10 @@ int32_t tv_attach(void) {
             [view.layer addSublayer:panel];
             [w.contentView addSubview:view positioned:NSWindowBelow relativeTo:v];
             w.minSize = NSMakeSize(860, 520);
+            NSNotificationCenter *news = NSNotificationCenter.defaultCenter;
+            [news addObserverForName:NSWindowWillEnterFullScreenNotification object:w queue:nil usingBlock:^(NSNotification *n) { (void)n; before = w.frame; }];
+            [news addObserverForName:NSWindowWillExitFullScreenNotification object:w queue:nil usingBlock:^(NSNotification *n) { (void)n; leaving = YES; left_at = NSProcessInfo.processInfo.systemUptime; }];
+            [news addObserverForName:NSWindowDidExitFullScreenNotification object:w queue:nil usingBlock:^(NSNotification *n) { (void)n; leaving = NO; }];
             return 1;
         }
     }
@@ -126,11 +133,90 @@ void tv_seek(double at) {
         toleranceAfter:CMTimeMakeWithSeconds(1, 1)];
 }
 
+// The small window that stays on top.
+static BOOL small;
+static NSRect usual, corner; // the window's own place, and where the small one was last
+static NSWindowCollectionBehavior habits;
+static NSPoint held_at, held_from;
+static BOOL held, carried;
+
+int32_t tv_small(int32_t on) {
+    NSWindow *w = view.window;
+    if (!w) return 0;
+    if (small == (on != 0)) return 1;
+    NSWindowButton lights[] = { NSWindowCloseButton, NSWindowMiniaturizeButton, NSWindowZoomButton };
+    if (on) {
+        // Full screen ends with an animation, and the window can't change before that is over.
+        NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+        if (leaving && now - left_at < 5) return 0;
+        if (w.styleMask & NSWindowStyleMaskFullScreen) { leaving = YES; left_at = now; [w toggleFullScreen:nil]; return 0; }
+        BOOL active = NSApp.active;
+        // macOS doesn't always give a window its last size back after full screen.
+        usual = now - left_at < 5 && !NSIsEmptyRect(before) ? before : w.frame;
+        habits = w.collectionBehavior;
+        // Only an app without a Dock icon may show a window over another app in full screen.
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+        w.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
+        w.level = NSFloatingWindowLevel;
+        w.minSize = NSMakeSize(320, 180);
+        NSRect all = (w.screen ?: NSScreen.mainScreen).visibleFrame;
+        w.maxSize = NSMakeSize(all.size.width * .6, all.size.width * .6 * 9 / 16);
+        BOOL seen = NO;
+        for (NSScreen *s in NSScreen.screens) seen = seen || NSContainsRect(s.visibleFrame, corner);
+        if (!seen || NSIsEmptyRect(corner)) corner = NSMakeRect(NSMaxX(all) - 426 - 24, NSMinY(all) + 24, 426, 240);
+        for (int i = 0; i < 3; i++) [w standardWindowButton:lights[i]].hidden = YES;
+        small = YES;
+        [w setFrame:corner display:YES];
+        w.contentAspectRatio = NSMakeSize(16, 9);
+        [w orderFrontRegardless];
+        // Without its Dock icon the app loses the keyboard to the next one, a moment later, so it is taken back.
+        if (active) {
+            [NSApp activateIgnoringOtherApps:YES];
+            [w makeKeyWindow];
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+                if (!small || NSApp.active) return;
+                [NSApp activateIgnoringOtherApps:YES];
+                [w makeKeyWindow];
+            });
+        }
+    } else {
+        corner = w.frame;
+        small = held = NO;
+        w.resizeIncrements = NSMakeSize(1, 1); // which also lets go of the fixed shape
+        w.maxSize = NSMakeSize(FLT_MAX, FLT_MAX);
+        w.level = NSNormalWindowLevel;
+        w.collectionBehavior = habits;
+        for (int i = 0; i < 3; i++) [w standardWindowButton:lights[i]].hidden = NO;
+        [w setFrame:usual display:YES];
+        w.minSize = NSMakeSize(860, 520);
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+        [NSApp activateIgnoringOtherApps:YES];
+        [w makeKeyAndOrderFront:nil];
+    }
+    place();
+    return 1;
+}
+
+int32_t tv_carry(int32_t step) {
+    NSWindow *w = view.window;
+    if (!w || !small) return 0;
+    NSPoint p = NSEvent.mouseLocation;
+    if (step == 0) { held = YES; carried = NO; held_at = p; held_from = w.frame.origin; }
+    if (!held) return 0;
+    double x = p.x - held_at.x, y = p.y - held_at.y;
+    if (fabs(x) + fabs(y) > 4) carried = YES;
+    if (carried) [w setFrameOrigin:NSMakePoint(held_from.x + x, held_from.y + y)];
+    if (step == 2) held = NO;
+    return carried;
+}
+
 static double seconds(CMTime t) { return CMTIME_IS_NUMERIC(t) ? CMTimeGetSeconds(t) : 0; }
 
 void tv_state(TvState *out) {
     *out = (TvState){0};
     out->idle = CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateCombinedSessionState, kCGEventMouseMoved);
+    // The small window lies over other work, where the mouse moves all the time.
+    if (small && !held && !NSMouseInRect(NSEvent.mouseLocation, view.window.frame, NO)) out->idle = 1000;
     AVPlayerItem *item = player.currentItem;
     if (!item) return;
     place();

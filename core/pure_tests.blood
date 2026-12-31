@@ -83,6 +83,19 @@ test "a variant playlist picks the best quality" {
     assert l.variant == "high.m3u8" && l.parts.len() == 0
 }
 
+test "a channel goes on with the right part" {
+    assert next_part(100, 106, .None, 3, 0) == 103
+    assert next_part(100, 107, .Some(106), 3, 4) == 106
+    assert next_part(0, 4, .Some(106), 3, 4) == 1
+    assert next_part(200, 206, .Some(106), 3, 4) == 203
+    // A server that took over with twelve minutes in its list.
+    assert next_part(0, 80, .Some(5), 3, 10) == 77
+    // A minute without an answer leaves a real gap to fill.
+    assert next_part(100, 140, .Some(110), 3, 60) == 110
+    // A recording that is complete is fetched from start to end.
+    assert next_part(0, 500, .Some(3), 3, std.u64.MAX) == 3
+}
+
 test "a live playlist lists its parts" {
     let l = parse_hls("#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:70\n#EXTINF:4,\na.ts\n#EXTINF:4,\nb.ts\n")
     assert l.first == 70 && l.target_s == 4 && l.parts.len() == 2 && !l.ended
@@ -140,6 +153,15 @@ test "other encryption is refused in plain words" {
     // One way in is enough, whatever order they are listed in.
     let both = parse_hls("#EXT-X-KEY:METHOD=AES-128,URI=\"k\"\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"d\",KEYFORMAT=\"com.widevine\"\na.ts")
     assert both.unsupported == "" && both.keys[0] is .Some(_)
+}
+
+test "the picture rate is that of what is on, not of what arrives" {
+    let l = Live { id: 1, run: 1, segments: [], next_seq: 0, jumps_gone: 0, bytes: 0, clients: 0, seen_ns: 0, peer: 0, provider: .None, source: "", quality: "", switches: 0, stop: false, again: false, trouble: "", replay: false, ended: false, fresh_ms: 0, told_ms: 0, told_long: 0 }
+    for i in 0..10u64 { l.segments.push(Segment { seq: i, at_ms: 0, duration_ms: 2000, bytes: 1, jump: i == 6, pictures: if i < 6 { 100 } else { 50 } }) }
+    assert l.sent_rate(0) == 250
+    assert l.sent_rate(7000) == 250
+    assert l.sent_rate(8500) == 500
+    assert l.sent_rate(99_999_999) == 500
 }
 
 test "rewinding finds the right piece" {

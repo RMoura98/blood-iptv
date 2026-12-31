@@ -278,17 +278,19 @@ priv fn window(
         let now = std.sys.Clock.now()
         // Smooth while the drop falls, idle the rest of the time. Between frames the loop
         // rests, so macOS can deliver the player's news.
-        r.set_idle_wait_ms(if d.waiting() || d.tapped > 0 { 12 } else { 100 })
+        r.set_idle_wait_ms(if d.carrying { 8 } else if d.waiting() || d.tapped > 0 { 12 } else { 100 })
         if d.tapped > 0 && now > d.tapped + 280_000_000 { d.tapped = 0; toggle(mut d); r.invalidate_all() }
         if d.waiting() && now > drawn + 32_000_000 { drawn = now; Tv.breathe(); r.invalidate_all() }
         if on_linux() && d.phase is .Ready && d.current is .Some(_) {
             cue(mut d, hub, now)
             if r.window(ui.app.MAIN) is .Some(size) && show_frame(mut d, r.window_handle(ui.app.MAIN), size) && d.picture { r.invalidate_all() }
         }
+        if d.carrying { let _ = Tv.carry(1) }
         if now < due { continue }
         due = now + TICK_NS
         if Tv.attach() == 0 { continue }
         d.clock = std.sys.Clock.wall().ns / 1_000_000_000
+        resize(mut d, mut r, now)
         let got: Option<str> = Shared.with_mutex(post, { mut p =>
             if p.tried == tried { return .None }
             tried = p.tried
@@ -390,7 +392,7 @@ priv fn window(
         let named = d.headline()
         if named != title { title = named.clone(); let _ = r.with_window(ui.app.MAIN, { mut w => let _ = ui.WindowHost.set_title(w.host_handle(), std.bytes.of_str(named)) }) }
         // While a picture simply runs, the interface is drawn once a second, or when something in it changed.
-        let looks = "$named|${d.toast}|${d.trouble}|${d.picture}|${d.tv.idle < 3.0}|${d.wide}|${d.pictures}|${d.tv.playing}|${d.tv.waiting}|${d.now_on}|${d.showing}|${d.pace.len()}|${d.shows.len()}|${d.rows.len()}|${d.tapes.len()}|${came.len()}|${d.on_air.len()}|${d.lost}|${d.checked}|${d.newest}"
+        let looks = "$named|${d.toast}|${d.trouble}|${d.picture}|${d.tv.idle < 3.0}|${d.wide}|${d.small}|${d.pictures}|${d.tv.playing}|${d.tv.waiting}|${d.now_on}|${d.showing}|${d.pace.len()}|${d.shows.len()}|${d.rows.len()}|${d.tapes.len()}|${came.len()}|${d.on_air.len()}|${d.lost}|${d.checked}|${d.newest}"
         if looks != looked || now > drawn_due || !d.picture || !(d.phase is .Ready) {
             looked = looks
             drawn_due = now + blood_iptv.SECOND_NS - TICK_NS / 2
@@ -548,7 +550,7 @@ priv fn watch(mut d: Desk, start: i64, hub: Shared<Mutex<blood_iptv.State>>, bla
 
 /// Brings the window up to date, four times a second.
 priv fn tick(mut d: Desk, hub: Shared<Mutex<blood_iptv.State>>, post: Shared<Mutex<Desktop>>, now: u64) needs { Tv, blood_iptv.Outside } {
-    if d.wide || !(d.phase is .Ready) { Tv.inset(0.0, 0.0, 0.0, 0.0, 0.0, FRAME) }
+    if d.bare() || !(d.phase is .Ready) { Tv.inset(0.0, 0.0, 0.0, 0.0, 0.0, FRAME) }
     else { Tv.inset(d.side().to_f64(), GAP.to_f64(), GAP.to_f64(), GAP.to_f64(), ROUND.to_f64(), FRAME) }
     Tv.state(mut d.tv)
     if on_linux() { place(mut d, hub, now) }
@@ -620,6 +622,11 @@ priv fn tick(mut d: Desk, hub: Shared<Mutex<blood_iptv.State>>, post: Shared<Mut
         std.sys.Stdio.eprintln("${d.title}: picture after ${waited / 1_000_000} ms")
     }
 
+    if d.left_behind() {
+        std.sys.Stdio.eprintln("${d.title}: live ran ahead, following it")
+        jump(mut d, d.tv.end - 12.0)
+    }
+
     // Each time it runs out of video.
     let dry = d.seen && d.tv.waiting != 0 && d.tv.playing != 0
     if dry && !d.dry { d.waits += 1 }
@@ -643,7 +650,7 @@ priv fn tick(mut d: Desk, hub: Shared<Mutex<blood_iptv.State>>, post: Shared<Mut
             let gone = std.num.max(d.tv.missed - d.missed_then, 0.0)
             let sent: u64 = 0
             if !(d.kind is .Film) {
-                let r: (u64, u64) = Shared.with_mutex(hub, { mut s => if s.live(d.playing) is .Some(i) { (s.lives[i].sent_rate(), s.lives[i].weight()) } else { (0, 0) } })
+                let r: (u64, u64) = Shared.with_mutex(hub, { mut s => if s.live(d.playing) is .Some(i) { (s.lives[i].sent_rate((std.num.max(d.tv.end - d.tv.pos, 0.0) * 1000.0).to_u64()), s.lives[i].weight()) } else { (0, 0) } })
                 sent = r.0
                 // Twice as many sent as the player gets out of it means two halves for each picture.
                 let whole = d.tv.rate * (if d.tv.laced != 0 { 5.0 } else { 10.0 })
@@ -798,10 +805,7 @@ priv fn act(
         // Up and down move through channels, or a series' episodes, but never start a random film.
         .Zap(by) => if d.section is .Tv || d.series.len() > 0 { if d.neighbour(by) is .Some(id) { play(mut d, id, asks, blank, base) } }
         .Toggle => toggle(mut d)
-        .Tap => {
-            // A click beside the open menu only closes it.
-            if d.choosing { d.choosing = false } else if d.tapped > 0 { d.tapped = 0; d.wide = !d.wide; cmds.fullscreen() } else { d.tapped = std.sys.Clock.now() }
-        }
+        .Tap => tap(mut d, mut cmds)
         .Skip(by) => jump(mut d, d.tv.pos + by.to_f64())
         .Seek(part) => jump(mut d, d.tv.start + (d.tv.end - d.tv.start) * part.to_f64())
         .GoLive => {
@@ -828,9 +832,57 @@ priv fn act(
         .Mute => { d.muted = !d.muted; Tv.mute(if d.muted { 1 } else { 0 }) }
         .Moved => d.moved_at = std.sys.Clock.now()
         .Fold => if d.guide { d.guide = false } else { d.memory.folded = !d.memory.folded }
-        .Wide => { d.wide = !d.wide; cmds.fullscreen() }
-        .Narrow => if d.choosing { d.choosing = false } else if d.wide { d.wide = false; cmds.fullscreen() }
+        .Wide => if d.small { d.small = false; d.widen = true } else { d.wide = !d.wide; cmds.fullscreen() }
+        .Small => shrink(mut d, mut cmds)
+        // A press that ends where it began is a click.
+        .Carry(step) => { d.carrying = step < 2; if Tv.carry(step) == 0 && step == 2 { tap(mut d, mut cmds) } }
+        .Narrow => if d.choosing { d.choosing = false } else if d.small { shrink(mut d, mut cmds) } else if d.wide { d.wide = false; cmds.fullscreen() }
     }
+}
+
+/// A click on the picture. Two leave the small window, and otherwise go in and out of full screen.
+priv fn tap(mut d: Desk, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock } {
+    // A click beside the open menu only closes it.
+    if d.choosing { d.choosing = false; return }
+    if d.tapped == 0 { d.tapped = std.sys.Clock.now(); return }
+    d.tapped = 0
+    if d.small { shrink(mut d, mut cmds) } else { d.wide = !d.wide; cmds.fullscreen() }
+}
+
+/// Asks for the small window, or for the usual one.
+priv fn shrink(mut d: Desk, mut cmds: ui.Cmds<Msg>) needs { std.sys.Clock } {
+    if !d.small && d.current is .None { return }
+    d.small = !d.small
+    d.choosing = false
+    d.widen = false
+    d.small_since = std.sys.Clock.now()
+    // Leaving full screen takes a moment, and must be over first.
+    d.small_due = if d.wide { cmds.fullscreen(); d.small_since + 700_000_000 } else { 0 }
+    d.wide = false
+}
+
+/// The small window's size at first, and the least it can have.
+priv const SMALL: (u32, u32) = (426, 240)
+priv const SMALLEST: (f32, f32) = (320.0, 180.0)
+
+/// Gives the window the size that was asked for.
+priv fn resize(mut d: Desk, mut r: ui.app.Runner<ui.app.Main, Msg>, now: u64) needs { Tv, ui.WindowHost } {
+    // Nothing is left to show in it.
+    if d.small && (!(d.phase is .Ready) || d.current is .None) { d.small = false }
+    if d.widen && !d.small && !d.shrunk {
+        d.widen = false
+        d.wide = true
+        let _ = r.with_window(ui.app.MAIN, { mut w => let _ = ui.WindowHost.toggle_fullscreen(w.host_handle()) })
+    }
+    if d.small == d.shrunk || now < d.small_due { return }
+    if Tv.small(if d.small { 1 } else { 0 }) == 0 {
+        // Some desktops keep a window in full screen whatever the app says.
+        if d.small && now > d.small_since + 6 * blood_iptv.SECOND_NS { d.small = false }
+        return
+    }
+    d.shrunk = d.small
+    if on_linux() { resize_linux(mut d, mut r, now) }
+    r.invalidate_all()
 }
 
 priv fn wish(d: Desk, wishes: std.sync.Channel<Wish>, hub: Shared<Mutex<blood_iptv.State>>, series: str, provider: u64) {

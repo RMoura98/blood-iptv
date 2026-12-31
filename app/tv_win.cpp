@@ -104,16 +104,48 @@ static double scale(void) { UINT d = GetDpiForWindow(window); return d ? d / 96.
 
 static bool unseen; // the mouse pointer is hidden
 
+// The small window that stays on top. It has no title bar: it is moved by its picture, and
+// resized by its edges, where it keeps the shape of a TV picture.
+static bool small_on;
+static WINDOWPLACEMENT usual;
+static LONG_PTR usual_style;
+static RECT corner; // where the small one was last
+static POINT held_at, held_from;
+static bool held, carried;
+
+static LRESULT edge_at(HWND h, LPARAM l) {
+    RECT r;
+    GetWindowRect(h, &r);
+    int x = (short)LOWORD(l), y = (short)HIWORD(l), by = (int)(7 * scale());
+    int across = x < r.left + by ? 0 : x >= r.right - by ? 2 : 1, down = y < r.top + by ? 0 : y >= r.bottom - by ? 2 : 1;
+    static const LRESULT names[3][3] = { { HTTOPLEFT, HTTOP, HTTOPRIGHT }, { HTLEFT, HTCLIENT, HTRIGHT }, { HTBOTTOMLEFT, HTBOTTOM, HTBOTTOMRIGHT } };
+    return names[down][across];
+}
+
 static LRESULT CALLBACK smallest(HWND h, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR) {
     if (unseen && (msg == WM_SETCURSOR || msg == WM_MOUSEMOVE)) {
         POINT p;
         if (GetCursorPos(&p) && p.x == mouse.x && p.y == mouse.y) { if (msg == WM_SETCURSOR) { SetCursor(nullptr); return TRUE; } }
         else unseen = false;
     }
+    if (small_on) {
+        if (msg == WM_NCCALCSIZE && w) return 0;
+        if (msg == WM_NCHITTEST) return edge_at(h, l);
+        if (msg == WM_NCACTIVATE) l = -1; // or Windows paints a title bar over the picture
+        // Neither may fill the screen: a double click on the edge, and F11.
+        if (msg == WM_NCLBUTTONDBLCLK || (msg == WM_KEYDOWN && w == VK_F11)) return 0;
+        if (msg == WM_SIZING && l) {
+            RECT *z = (RECT *)l;
+            if (w == WMSZ_TOP || w == WMSZ_BOTTOM) z->right = z->left + (z->bottom - z->top) * 16 / 9;
+            else if (w == WMSZ_TOPLEFT || w == WMSZ_TOPRIGHT) z->top = z->bottom - (z->right - z->left) * 9 / 16;
+            else z->bottom = z->top + (z->right - z->left) * 9 / 16;
+            return TRUE;
+        }
+    }
     LRESULT r = DefSubclassProc(h, msg, w, l);
     if (msg == WM_GETMINMAXINFO && l) {
         MINMAXINFO *m = (MINMAXINFO *)l;
-        LONG x = (LONG)(860 * scale()), y = (LONG)(540 * scale());
+        LONG x = (LONG)((small_on ? 320 : 860) * scale()), y = (LONG)((small_on ? 180 : 540) * scale());
         if (m->ptMinTrackSize.x < x) m->ptMinTrackSize.x = x;
         if (m->ptMinTrackSize.y < y) m->ptMinTrackSize.y = y;
     }
@@ -272,7 +304,6 @@ static void shown_one(Show *me, double at, double apart, double &before) {
 static const char *const recipes = R"(
 Texture2D<float4> now : register(t0);
 Texture2D<float4> then : register(t1);
-SamplerState soft : register(s0);
 cbuffer Which : register(b0) { int half_; int3 unused; };
 float4 corner(uint i : SV_VertexID) : SV_Position { return float4(i == 1 ? 3 : -1, i == 2 ? -3 : 1, 0, 1); }
 float lum(Texture2D<float4> t, int2 p) { return dot(t.Load(int3(p, 0)).rgb, float3(.3, .6, .1)); }
@@ -293,6 +324,8 @@ float4 torn(float4 at : SV_Position) : SV_Target {
     return 1;
 }
 // One half as a whole picture: its own lines, and the others too wherever nothing moved.
+// Thin still lines, such as those of captions, must not be taken for torn edges, or they blink with
+// every half. A torn edge goes on for several lines, and has changed about as much as it is torn.
 float4 lines(int2 p) {
     float4 own = now.Load(int3(p, 0));
     if ((p.y & 1) == half_) return own;
@@ -303,19 +336,30 @@ float4 lines(int2 p) {
     [branch] if (abs(c0 - u0) + abs(c0 - d0) < .012) return own; // plain ground, which is most of it
     for (int x = -1; x <= 1; x++) {
         float c = lum(now, p + int2(x, 0)), u = lum(now, p + int2(x, up)), d = lum(now, p + int2(x, down));
-        if ((c - u) * (c - d) > 0) tear = max(tear, min(abs(c - u), abs(c - d)));
+        float q = (c - u) * (c - d) > 0 ? min(abs(c - u), abs(c - d)) : 0;
+        if (min(abs(c - lum(now, p + int2(x, 2 * up))), abs(c - lum(now, p + int2(x, 2 * down)))) <= q * .5) tear = max(tear, q);
         moved = max(moved, max(abs(c - lum(then, p + int2(x, 0))), max(abs(u - lum(then, p + int2(x, up))), abs(d - lum(then, p + int2(x, down))))));
     }
     if (tear < .015 || moved < .02) return own;
     // Fill in along the edge that fits best.
     int best = 0;
-    float least = 1e9;
+    float least = 1e9, straight = 0;
     for (int k = -2; k <= 2; k++) {
         float off = abs(k) * .01;
         for (int j = -1; j <= 1; j++) off += abs(lum(now, p + int2(k + j, up)) - lum(now, p + int2(j - k, down)));
+        if (k == 0) straight = off;
         if (off < least) { least = off; best = k; }
     }
-    return (now.Load(int3(p + int2(best, up), 0)) + now.Load(int3(p + int2(-best, down), 0))) * .5;
+    float4 fill = (now.Load(int3(p + int2(best, up), 0)) + now.Load(int3(p + int2(-best, down), 0))) * .5;
+    // Straight up and down, two more lines of the same half make it sharper.
+    if (straight <= least * 1.3 + .03) {
+        float4 a = now.Load(int3(p + int2(0, up), 0)), b = now.Load(int3(p + int2(0, down), 0)), room = abs(a - b) * .5 + .02;
+        int far_up = p.y >= 3 ? -3 : up, far_down = p.y + 3 < (int)h ? 3 : down;
+        fill = clamp((9 * (a + b) - now.Load(int3(p + int2(0, far_up), 0)) - now.Load(int3(p + int2(0, far_down), 0))) / 16, min(a, b) - room, max(a, b) + room);
+    }
+    // No further than it was torn, and little by little, so that noise can't switch it on and off.
+    float far = abs(dot(fill.rgb - own.rgb, float3(.3, .6, .1)));
+    return lerp(own, fill, min(1, 1.2 * tear / max(far, .000001)) * saturate((moved / max(tear, .02) - .25) / .35));
 }
 float4 whole(float4 at : SV_Position) : SV_Target {
     int2 p = int2(at.xy);
@@ -324,12 +368,40 @@ float4 whole(float4 at : SV_Position) : SV_Target {
     if (((p.y >> 1) & 1) != half_) {
         float3 u = tint(now, p - int2(0, 2)), d = tint(now, p + int2(0, 2));
         float3 a = own - tint(then, p), b = u - tint(then, p - int2(0, 2)), c = d - tint(then, p + int2(0, 2));
-        if (max(dot(a, a), max(dot(b, b), dot(c, c))) > .0002 && stripes(own, u, d, .012)) own = (u + d) * .5;
+        float3 e = own - tint(now, p - int2(0, 4)), f = own - tint(now, p + int2(0, 4));
+        float gap = dot(own - u, own - d);
+        if (max(dot(a, a), max(dot(b, b), dot(c, c))) > max(.0002, gap * .04) && stripes(own, u, d, .012) && min(dot(e, e), dot(f, f)) <= gap * .25) own = (u + d) * .5;
     }
     return float4(full.rgb - hue(full.rgb) + own, 1);
 }
 cbuffer Size : register(b1) { float2 size; float2 unused2; };
-float4 fit(float4 at : SV_Position) : SV_Target { return float4(now.SampleLevel(soft, at.xy / size, 0).rgb, 1); }
+// Brings the picture to the size it is shown at, first across, then down. Every pixel takes in all
+// the detail it covers. Simple stretching skips some of it, which looks soft and makes thin lines crawl.
+float3 fit(float2 at, bool across) {
+    uint w, h; now.GetDimensions(w, h);
+    int most = (across ? w : h) - 1;
+    float step = (most + 1) / (across ? size.x : size.y), middle = (across ? at.x : at.y) * step - .5, wide = max(1, step * .85);
+    if (step == 1) {
+        // Nothing to stretch. Make edges a little steeper instead, without going past what is next to them.
+        float3 c = now.Load(int3(at, 0)).rgb;
+        int2 side = across ? int2(1, 0) : int2(0, 1), last = int2(w - 1, h - 1);
+        float3 a = now.Load(int3(clamp(int2(at) - side, 0, last), 0)).rgb, b = now.Load(int3(clamp(int2(at) + side, 0, last), 0)).rgb;
+        return clamp(c + .35 * (2 * c - a - b), min(c, min(a, b)), max(c, max(a, b)));
+    }
+    int from = (int)ceil(middle - 2 * wide), to = (int)floor(middle + 2 * wide);
+    float3 sum = 0;
+    float all = 0;
+    [loop] for (int i = from; i <= to; i++) {
+        float x = abs(i - middle) / wide;
+        float k = x < 1 ? (1.1 * x - 2.1) * x * x + 1 : x < 2 ? -.9 * (((x - 5) * x + 8) * x - 4) : 0;
+        int n = clamp(i, 0, most);
+        sum += k * now.Load(across ? int3(n, at.y, 0) : int3(at.x, n, 0)).rgb;
+        all += k;
+    }
+    return sum / all;
+}
+float4 across(float4 at : SV_Position) : SV_Target { return float4(fit(at.xy, true), 1); }
+float4 along(float4 at : SV_Position) : SV_Target { return float4(fit(at.xy, false), 1); }
 )";
 
 struct Sheet { ID3D11Texture2D *t; ID3D11RenderTargetView *v; ID3D11ShaderResourceView *r; };
@@ -344,13 +416,12 @@ static bool make(Sheet &s, UINT x, UINT y) {
 // Splits pictures into their halves on the graphics chip.
 struct Splitter {
     ID3D11VertexShader *all;
-    ID3D11PixelShader *torn, *whole, *fit;
-    ID3D11SamplerState *soft;
+    ID3D11PixelShader *torn, *whole, *across, *along;
     ID3D11Buffer *which, *size;
     ID3D11Query *count;
     ID3D10Multithread *lock;
-    Sheet now, then, half, spots;
-    UINT wide, high;
+    Sheet now, then, half, spots, mid;
+    UINT wide, high, mid_wide, mid_high;
     bool counting, fresh;
 };
 
@@ -363,26 +434,24 @@ static ID3DBlob *cook(const char *name, const char *kind) {
 }
 
 static void end_split(Splitter &s) {
-    drop(s.all); drop(s.torn); drop(s.whole); drop(s.fit); drop(s.soft); drop(s.which); drop(s.size); drop(s.count); drop(s.lock);
+    drop(s.all); drop(s.torn); drop(s.whole); drop(s.across); drop(s.along); drop(s.mid); drop(s.which); drop(s.size); drop(s.count); drop(s.lock);
     drop(s.now); drop(s.then); drop(s.half); drop(s.spots);
 }
 
 static bool start_split(Splitter &s) {
-    ID3DBlob *a = cook("corner", "vs_4_0"), *b = cook("torn", "ps_4_0"), *c = cook("whole", "ps_4_0"), *d = cook("fit", "ps_4_0");
-    D3D11_SAMPLER_DESC sd = {};
-    sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
-    sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    ID3DBlob *a = cook("corner", "vs_4_0"), *b = cook("torn", "ps_4_0"), *c = cook("whole", "ps_4_0"), *d = cook("across", "ps_4_0"), *e = cook("along", "ps_4_0");
     D3D11_BUFFER_DESC bd = {};
     bd.ByteWidth = 16;
     bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     D3D11_QUERY_DESC qd = { D3D11_QUERY_OCCLUSION, 0 };
-    bool good = a && b && c && d && SUCCEEDED(gpu->CreateVertexShader(a->GetBufferPointer(), a->GetBufferSize(), nullptr, &s.all)) &&
+    bool good = a && b && c && d && e && SUCCEEDED(gpu->CreateVertexShader(a->GetBufferPointer(), a->GetBufferSize(), nullptr, &s.all)) &&
                 SUCCEEDED(gpu->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &s.torn)) &&
                 SUCCEEDED(gpu->CreatePixelShader(c->GetBufferPointer(), c->GetBufferSize(), nullptr, &s.whole)) &&
-                SUCCEEDED(gpu->CreatePixelShader(d->GetBufferPointer(), d->GetBufferSize(), nullptr, &s.fit)) && SUCCEEDED(gpu->CreateSamplerState(&sd, &s.soft)) &&
+                SUCCEEDED(gpu->CreatePixelShader(d->GetBufferPointer(), d->GetBufferSize(), nullptr, &s.across)) &&
+                SUCCEEDED(gpu->CreatePixelShader(e->GetBufferPointer(), e->GetBufferSize(), nullptr, &s.along)) &&
                 SUCCEEDED(gpu->CreateBuffer(&bd, nullptr, &s.which)) && SUCCEEDED(gpu->CreateBuffer(&bd, nullptr, &s.size)) && SUCCEEDED(gpu->CreateQuery(&qd, &s.count)) &&
                 SUCCEEDED(gpu->QueryInterface(__uuidof(ID3D10Multithread), (void **)&s.lock));
-    drop(a); drop(b); drop(c); drop(d);
+    drop(a); drop(b); drop(c); drop(d); drop(e);
     return good;
 }
 
@@ -397,7 +466,6 @@ static void draw(ID3D11DeviceContext *c, Splitter &s, ID3D11PixelShader *how, ID
     c->VSSetShader(s.all, nullptr, 0);
     c->PSSetShader(how, nullptr, 0);
     c->PSSetShaderResources(0, 2, in);
-    c->PSSetSamplers(0, 1, &s.soft);
     c->PSSetConstantBuffers(0, 2, facts);
     c->Draw(3, 0);
     c->PSSetShaderResources(0, 2, none);
@@ -443,7 +511,14 @@ static void render(ID3D11DeviceContext *c, Splitter &s, ID3D11RenderTargetView *
     c->UpdateSubresource(s.which, 0, nullptr, which, 0, 0);
     c->UpdateSubresource(s.size, 0, nullptr, size, 0, 0);
     if (half >= 0) draw(c, s, s.whole, s.half.v, s.wide, s.high, s.now.r, s.then.r);
-    draw(c, s, s.fit, to, x, y, half >= 0 ? s.half.r : s.now.r, nullptr);
+    if (s.mid_wide != (UINT)x || s.mid_high != s.high) {
+        drop(s.mid);
+        s.mid_wide = s.mid_high = 0;
+        if (!make(s.mid, x, s.high)) return;
+        s.mid_wide = x; s.mid_high = s.high;
+    }
+    draw(c, s, s.across, s.mid.v, x, s.high, half >= 0 ? s.half.r : s.now.r, nullptr);
+    draw(c, s, s.along, to, x, y, s.mid.r, nullptr);
 }
 
 // Whether this computer keeps up with splitting. One bad moment says nothing: another program can
@@ -836,6 +911,52 @@ void tv_pointer(int32_t on) {
     if (on) { unseen = false; return; }
     if (!unseen && GetForegroundWindow() == window) { unseen = true; SetCursor(nullptr); }
 }
+int32_t tv_small(int32_t on) {
+    if (!window) return 0;
+    if (small_on == (on != 0)) return 1;
+    if (on) {
+        LONG_PTR style = GetWindowLongPtrW(window, GWL_STYLE);
+        if (!(style & WS_THICKFRAME)) return 0; // still in full screen
+        usual.length = sizeof usual;
+        if (!GetWindowPlacement(window, &usual)) return 0;
+        if (IsZoomed(window) || IsIconic(window)) ShowWindow(window, SW_RESTORE);
+        usual_style = GetWindowLongPtrW(window, GWL_STYLE);
+        MONITORINFO m = {};
+        m.cbSize = sizeof m;
+        if (IsRectEmpty(&corner) || !MonitorFromRect(&corner, MONITOR_DEFAULTTONULL)) {
+            if (!GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &m)) return 0;
+            LONG x = (LONG)(426 * scale()), y = (LONG)(240 * scale()), gap = (LONG)(24 * scale());
+            corner = { m.rcWork.right - x - gap, m.rcWork.bottom - y - gap, m.rcWork.right - gap, m.rcWork.bottom - gap };
+        }
+        small_on = true;
+        SetWindowLongPtrW(window, GWL_STYLE, usual_style & ~(LONG_PTR)(WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX));
+        SetWindowPos(window, HWND_TOPMOST, corner.left, corner.top, corner.right - corner.left, corner.bottom - corner.top, SWP_FRAMECHANGED);
+    } else {
+        GetWindowRect(window, &corner);
+        small_on = held = false;
+        SetWindowLongPtrW(window, GWL_STYLE, usual_style);
+        SetWindowPos(window, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED);
+        SetWindowPlacement(window, &usual);
+    }
+    place();
+    return 1;
+}
+
+int32_t tv_carry(int32_t step) {
+    POINT p;
+    if (!window || !small_on || !GetCursorPos(&p)) return 0;
+    if (step == 0) {
+        RECT r;
+        GetWindowRect(window, &r);
+        held = true; carried = false; held_at = p; held_from = { r.left, r.top };
+    }
+    if (!held) return 0;
+    LONG x = p.x - held_at.x, y = p.y - held_at.y;
+    if (labs(x) + labs(y) > (LONG)(4 * scale())) carried = true;
+    if (carried) SetWindowPos(window, nullptr, held_from.x + x, held_from.y + y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    if (step == 2) held = false;
+    return carried;
+}
 void tv_mute(int32_t on) { muted = on != 0; if (engine) engine->SetMuted(muted); }
 
 void tv_awake(int32_t on) {
@@ -856,6 +977,9 @@ void tv_state(TvState *out) {
     POINT p;
     if (GetCursorPos(&p) && (p.x != mouse.x || p.y != mouse.y)) { mouse = p; moved = GetTickCount64(); }
     out->idle = (GetTickCount64() - moved) / 1000.0;
+    // The small window lies over other work, where the mouse moves all the time.
+    RECT mine;
+    if (small_on && !held && GetWindowRect(window, &mine) && !PtInRect(&mine, mouse)) out->idle = 1000;
     if (broken) out->failed = 1;
     if (!engine) return;
     place();
@@ -924,7 +1048,7 @@ void tv_state(TvState *out) {
     if (rest_at) {
         if (aiming || (now - rest_at > 3000 && out->ahead >= 4) || now - rest_at > 6000) { rest_at = 0; rested = now; InterlockedExchange(&ears->waiting, 0); engine->Play(); }
         out->playing = 1;
-    } else if (ears->waiting && out->playing && out->visible && !aiming && !engine->IsSeeking() && out->end - out->pos < 12 && out->end - out->start > 60 && out->ahead < 1 && now - rested > 5000) {
+    } else if (ears->waiting && out->playing && out->visible && !aiming && !engine->IsSeeking() && out->end - out->pos < 6 && out->end - out->start > 60 && out->ahead < 1 && now - rested > 5000) {
         rest_at = now;
         engine->Pause();
     }

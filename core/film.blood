@@ -23,6 +23,8 @@ pub struct Film {
     have: Vec<(u64, u64)>
     want: u64
     want_ns: u64
+    /// When the reader being served asked.
+    asked_ns: u64
     /// When someone was last waiting for the very next byte to arrive.
     fed_ns: u64
     /// The server can't start in the middle.
@@ -46,7 +48,7 @@ pub struct Film {
 }
 
 pub fn Film.new(id: u64, url: str, provider: u64) -> Film {
-    Film { id, url: url.clone(), provider, size: 0, have: [], want: 0, want_ns: 0, fed_ns: 0, whole: false, begun: 0, stop: false, peer: 0, seen_ns: 0, taken: false, trouble: "", spoiled: false, reel: .None, avi: .None, finding: false }
+    Film { id, url: url.clone(), provider, size: 0, have: [], want: 0, want_ns: 0, asked_ns: 0, fed_ns: 0, whole: false, begun: 0, stop: false, peer: 0, seen_ns: 0, taken: false, trouble: "", spoiled: false, reel: .None, avi: .None, finding: false }
 }
 
 priv fn Film.spoil(mut f: Film, why: str) { f.trouble = why.clone(); f.spoiled = true }
@@ -95,10 +97,13 @@ pub fn film_read(cfg: Config, hub: Shared<Mutex<State>>, id: u64, at: u64, len: 
             let next = s.films[i].gap(s.films[i].want)
             if gap <= next && next < end { s.films[i].fed_ns = now }
             else if gap > next && gap < next + QUEUE && now - std.num.min(s.films[i].fed_ns, now) < SECOND_NS / 2 { return .Some(.None) }
-            if began < s.films[i].want_ns && at != s.films[i].want && now - s.films[i].want_ns < 12 * SECOND_NS && !(gap <= next && next < end) { return .Some(.None) }
+            // Of pieces asked for together, the earliest goes first, whichever reader got here first.
+            let want = s.films[i].want
+            let first = at < want && want - at < QUEUE && std.num.max(began, s.films[i].asked_ns) - std.num.min(began, s.films[i].asked_ns) < SECOND_NS
+            if !first && began < s.films[i].want_ns && at != s.films[i].want && now - s.films[i].want_ns < 12 * SECOND_NS && !(gap <= next && next < end) { return .Some(.None) }
             let settled = s.films[i].gap(s.films[i].want) > s.films[i].want + 65_536
-            if settled || s.films[i].want == 0 || now - s.films[i].want_ns > 4 * SECOND_NS || at == s.films[i].want {
-                if s.films[i].want != at { s.films[i].want_ns = now }
+            if first || settled || s.films[i].want == 0 || now - s.films[i].want_ns > 4 * SECOND_NS || at == s.films[i].want {
+                if s.films[i].want != at { s.films[i].want_ns = now; s.films[i].asked_ns = began }
                 s.films[i].want = at
             }
             .Some(.None)
