@@ -67,16 +67,16 @@ changed=[]
 for y in(447,481,413):click(915,613);time.sleep(.6);shot(f"9-menu-{y}");click(780,y);time.sleep(9);changed.append(moving());shot(f"9-quality-{y}")
 print("moving after each change of quality while behind:",changed);dragged+=changed
 key(0x47);time.sleep(2);shot("20-guide");click(230,131);time.sleep(9);shot("21-from-start")
-key(0x47);time.sleep(1);click(38,131);time.sleep(3);shot("22-movies");click(200,110);time.sleep(8);shot("23-film")
+key(0x47);time.sleep(1);click(32,116);time.sleep(3);shot("22-movies");click(200,110);time.sleep(8);shot("23-film")
 click(650,581);time.sleep(6);shot("24-film-skipped")
-click(38,185);time.sleep(3);click(200,110);time.sleep(3);shot("25-episodes");click(200,150);time.sleep(6);shot("26-episode-mp4")
-click(38,131);time.sleep(1);click(200,190);time.sleep(8);shot("27-dolby")
+click(32,160);time.sleep(3);click(200,110);time.sleep(3);shot("25-episodes");click(200,150);time.sleep(6);shot("26-episode-mp4")
+click(32,116);time.sleep(1);click(200,190);time.sleep(8);shot("27-dolby")
 click(200,230);time.sleep(8);shot("29-avi");click(650,581);time.sleep(6);shot("30-avi-skipped");click(200,270);time.sleep(8);shot("31-xvid")
 # A film without an index has to play, and carry on after a skip.
 click(200,325);time.sleep(8);shot("32-no-index");loose=[moving()];click(650,581);time.sleep(8);shot("32-no-index-skipped");loose.append(moving());shot("32-no-index-later");print("no index, moving at first and after a skip:",loose)
-click(38,77);time.sleep(1);click(200,162);time.sleep(8);shot("28-tv-again")
+click(32,72);time.sleep(1);click(200,162);time.sleep(8);shot("28-tv-again")
 # Record what is on, stop, and watch it.
-key(0x52);time.sleep(9);shot("40-recording");key(0x52);time.sleep(2);click(38,239);time.sleep(2);shot("41-recordings");click(200,70);time.sleep(7);shot("42-watching-it")
+key(0x52);time.sleep(9);shot("40-recording");key(0x52);time.sleep(2);click(32,204);time.sleep(2);shot("41-recordings");click(200,70);time.sleep(7);shot("42-watching-it")
 alive=a.poll() is None
 u.PostMessageW(h,0x10,0,0)
 try:print("closed by its own button:",a.wait(10))

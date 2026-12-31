@@ -2,7 +2,7 @@
 namespace blood_iptv.app
 
 /// The narrow rail on the far left, which is always there, and the list beside it.
-pub const RAIL: f32 = 76.0
+pub const RAIL: f32 = 64.0
 pub const SIDE: f32 = 292.0
 /// The picture is a rounded panel this far from the window's edges.
 pub const GAP: f32 = 10.0
@@ -245,8 +245,9 @@ priv fn rail(s: Desk, mut v: ui.View<Msg>) {
     let rule = v.style(ui.Style { bg: .Some(c.line) })
     let plain = v.style(row_style(false))
     let lit = v.style(row_style(true))
-    let small = v.style(ui.Style { color: .Some(c.dim), font: ui.Font.aligned(10.5, ui.FACE_REGULAR, .Center) })
-    let small_on = v.style(ui.Style { color: .Some(c.ink), font: ui.Font.aligned(10.5, ui.FACE_MEDIUM, .Center) })
+    let small = v.style(ui.Style { color: .Some(c.dim), font: ui.Font.aligned(9.5, ui.FACE_REGULAR, .Center) })
+    let small_on = v.style(ui.Style { color: .Some(c.ink), font: ui.Font.aligned(9.5, ui.FACE_MEDIUM, .Center) })
+    let shade = v.style(ui.Style { gradient: .Some(ui.Gradient { from: ui.Color.from_rgb(0x1a171d, 0.0), to: c.ground, vertical: true }) })
     let listed = s.has_list()
     v.col("rail", ui.Box { w: .Fixed(RAIL), h: .Fill, align: .Center, style: ground }) { mut v =>
         v.spacer("bar", .Fill, .Fixed(top_room()))
@@ -258,20 +259,27 @@ priv fn rail(s: Desk, mut v: ui.View<Msg>) {
         // One lone logo helps nobody, so a filter that leaves less than two is passed over.
         let few = s.shown.len() < 2
         if !listed && s.section is .Tv && s.rows.len() > 0 {
-            v.spacer("g1", .Fixed(1.0), .Fixed(8.0))
-            v.row("rule", ui.Box { w: .Fixed(44.0), h: .Fixed(1.0), style: rule }) { mut _v => () }
-            v.spacer("g2", .Fixed(1.0), .Fixed(8.0))
+            v.spacer("g1", .Fixed(1.0), .Fixed(6.0))
+            v.row("rule", ui.Box { w: .Fixed(36.0), h: .Fixed(1.0), style: rule }) { mut _v => () }
+            v.spacer("g2", .Fixed(1.0), .Fixed(6.0))
+            v.stack("channels", ui.Box { h: .Fill }) { mut v =>
             v.scroll("logos", ui.Box { h: .Fill, pad: ui.Insets.xy(5.0, 0.0) }) { mut v =>
                 for n in 0..std.num.min(if few { s.rows.len() } else { s.shown.len() }, LIST_MAX) {
                     let r = s.rows[if few { n } else { s.shown[n] }].clone()
                     let on = s.current is .Some(id) && id == r.id
-                    v.col_ix(r.id, ui.Box { h: .Fixed(60.0), align: .Center, justify: .Center, gap: 4.0, style: if on { lit } else { plain } }) { mut v =>
+                    v.col_ix(r.id, ui.Box { h: .Fixed(42.0), align: .Center, justify: .Center, gap: 3.0, style: if on { lit } else { plain } }) { mut v =>
                         v.on_click(.Play(r.id))
                         v.describe_label(r.title)
-                        badge(s, r, mut v)
-                        line(mut v, "name", r.title, RAIL - 16.0, if on { small_on } else { small }, ui.Font.sized(10.5, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }))
+                        badge(s, r, 0.62, mut v)
+                        line(mut v, "name", r.title, RAIL - 14.0, if on { small_on } else { small }, ui.Font.sized(9.5, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }))
                     }
                 }
+                v.spacer("last", .Fixed(1.0), .Fixed(16.0))
+            }
+            // What goes on below fades out instead of being cut off.
+            v.col("fade", ui.Box { h: .Fill, justify: .End }) { mut v =>
+                v.row("shade", ui.Box { h: .Fixed(22.0), style: shade }) { mut _v => () }
+            }
             }
         } else { v.spacer("rest", .Fixed(1.0), .Fill) }
         v.spacer("g3", .Fixed(1.0), .Fixed(4.0))
@@ -287,11 +295,11 @@ pub fn top_room() -> f32 { if on_windows() || on_linux() { 10.0 } else { 38.0 } 
 priv fn place_button(mut v: ui.View<Msg>, key: str, label: str, sign: Sign, on: bool, move msg: Msg) {
     let c = paint()
     let st = v.style(row_style(on))
-    let name = v.style(words(if on { c.ink } else { c.dim }, 10.5, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }))
-    v.col(key, ui.Box { w: .Fixed(RAIL - 10.0), h: .Fixed(54.0), align: .Center, justify: .Center, style: st }) { mut v =>
+    let name = v.style(words(if on { c.ink } else { c.dim }, 10.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }))
+    v.col(key, ui.Box { w: .Fixed(RAIL - 10.0), h: .Fixed(44.0), align: .Center, justify: .Center, style: st }) { mut v =>
         v.on_click(move msg)
         v.describe_click_label(label)
-        v.canvas_static("sign", ui.Size { w: 34.0, h: 30.0 }) { mut b => paint_sign(mut b, sign, if on { c.ink } else { c.dim }) }
+        v.canvas_static("sign", ui.Size { w: 25.5, h: 24.0 }) { mut b => paint_sign(mut b, sign, if on { c.ink } else { c.dim }, 0.75) }
         v.text("name", label, name)
     }
 }
@@ -379,14 +387,15 @@ priv fn groups(s: Desk, mut v: ui.View<Msg>) {
 }
 
 /// A channel's logo, or its initials.
-priv fn badge(s: Desk, r: Row, mut v: ui.View<Msg>) {
+/// A channel's logo, or its first letters. `z` is its size: 1 is that of the list.
+priv fn badge(s: Desk, r: Row, z: f32, mut v: ui.View<Msg>) {
     let c = paint()
-    let tile = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x35303a, 1.0)), radius: 9.0 })
+    let tile = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x35303a, 1.0)), radius: 9.0 * z })
     let blank = v.style(ui.Style {})
-    let letters = v.style(words(c.dim, 12.0, ui.FACE_SEMIBOLD))
+    let letters = v.style(words(c.dim, if z < 1.0 { 9.0 } else { 12.0 }, ui.FACE_SEMIBOLD))
     let art = s.logos.get_cloned(r.logo) ?? ui.ImageId.none()
-    v.row("logo", ui.Box { w: .Fixed(LOGO_W), h: .Fixed(LOGO_H), align: .Center, justify: .Center, style: if art.is_none() { tile } else { blank } }) { mut v =>
-        if art.is_none() { v.text("letters", initials(r.title), letters) } else { v.image("art", ui.Size { w: LOGO_W, h: LOGO_H }, art) }
+    v.row("logo", ui.Box { w: .Fixed(LOGO_W * z), h: .Fixed(LOGO_H * z), align: .Center, justify: .Center, style: if art.is_none() { tile } else { blank } }) { mut v =>
+        if art.is_none() { v.text("letters", initials(r.title), letters) } else { v.image("art", ui.Size { w: LOGO_W * z, h: LOGO_H * z }, art) }
     }
 }
 
@@ -405,7 +414,7 @@ priv fn channels(s: Desk, mut v: ui.View<Msg>) {
         let small = s.second_line(r)
         v.row_ix(r.id, ui.Box { h: .Fixed(if small.len() > 0 { 48.0 } else { 40.0 }), align: .Center, gap: 10.0, pad: ui.Insets.xy(8.0, 0.0), style: if on { lit } else { plain } }) { mut v =>
             v.on_click(.Play(r.id))
-            if s.section is .Tv { badge(s, r, mut v) }
+            if s.section is .Tv { badge(s, r, 1.0, mut v) }
             v.col("words", ui.Box { gap: 2.0 }) { mut v =>
                 let room = SIDE - 80.0 - (if s.section is .Tv { LOGO_W + 10.0 } else if s.deleting == r.id { 26.0 } else { 0.0 })
                 line(mut v, "name", r.title, room, if on { name_on } else { name }, ui.Font.sized(13.5, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }))

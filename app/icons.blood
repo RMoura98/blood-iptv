@@ -13,7 +13,7 @@ priv fn tool(mut v: ui.View<Msg>, key: str, label: str, sign: Sign, move msg: Ms
     v.stack(key, ui.Box { w: .Fixed(34.0), h: .Fixed(34.0) }) { mut v =>
         v.button_box("action", "", .Fill, .Fill, st, move msg)
         v.describe_label(label)
-        v.canvas_static("sign", ui.Size { w: 34.0, h: 34.0 }) { mut b => paint_sign(mut b, sign, ink) }
+        v.canvas_static("sign", ui.Size { w: 34.0, h: 34.0 }) { mut b => paint_sign(mut b, sign, ink, 1.0) }
         v.decorative()
         over = v.hover_within(v.scope_id())
     }
@@ -26,8 +26,10 @@ priv fn ray(n: u64, far: f64) -> ui.canvas.Pt {
     pt(17.0 + far * std.f64.sin(a), 17.0 - far * std.f64.cos(a))
 }
 
-priv fn paint_sign(mut b: ui.canvas.Ctx, sign: Sign, ink: ui.Color) {
-    let pen = ui.canvas.StrokeStyle { width: 1.8, ink, caps: ui.CAP_ROUND }
+/// `z` is the size: 1 fills a button of 34. Only the rail's own icons come smaller.
+priv fn paint_sign(mut b: ui.canvas.Ctx, sign: Sign, ink: ui.Color, z: f64) {
+    let f = z.to_f32()
+    let pen = ui.canvas.StrokeStyle { width: 1.8 * (0.4 + 0.6 * f), ink, caps: ui.CAP_ROUND }
     match sign {
         .Star | .Starred => {
             for n in 0..10u64 {
@@ -65,28 +67,28 @@ priv fn paint_sign(mut b: ui.canvas.Ctx, sign: Sign, ink: ui.Color) {
             b.line(pt(17.0 + m.0 * 3.0, 17.0 + m.1 * 2.5), pt(17.0 + m.0 * 7.0, 17.0 + m.1 * 2.5), pen)
         }
         .Menu => for y in [11.5f64, 17.0, 22.5] { b.line(pt(9.5, y), pt(24.5, y), pen) }
-        .Tv => { frame(mut b, 8.5, 8.5, 25.5, 19.5, pen); b.line(pt(13.0, 23.5), pt(21.0, 23.5), pen) }
+        .Tv => { frame(mut b, z, 8.5, 8.5, 25.5, 19.5, pen); b.line(at(z, 13.0, 23.5), at(z, 21.0, 23.5), pen) }
         .Film => {
-            frame(mut b, 8.5, 9.0, 25.5, 23.0, pen)
-            for x in [13.0f64, 21.0] { b.line(pt(x, 9.0), pt(x, 23.0), pen) }
-            for y in [13.7f64, 18.3] { b.line(pt(8.5, y), pt(13.0, y), pen); b.line(pt(21.0, y), pt(25.5, y), pen) }
+            frame(mut b, z, 8.5, 9.0, 25.5, 23.0, pen)
+            for x in [13.0f64, 21.0] { b.line(at(z, x, 9.0), at(z, x, 23.0), pen) }
+            for y in [13.7f64, 18.3] { b.line(at(z, 8.5, y), at(z, 13.0, y), pen); b.line(at(z, 21.0, y), at(z, 25.5, y), pen) }
         }
-        .Stack => { frame(mut b, 8.5, 13.5, 25.5, 24.0, pen); b.line(pt(10.5, 10.4), pt(23.5, 10.4), pen); b.line(pt(12.5, 7.4), pt(21.5, 7.4), pen) }
-        .Tape => { b.arc(pt(17.0, 16.0), 7.6, 0.0, 6.2832, pen); spot(mut b, 17.0, 16.0, 6.4, ink) }
-        .Record => { b.arc(pt(17.0, 17.0), 7.6, 0.0, 6.2832, pen); spot(mut b, 17.0, 17.0, 6.4, ink) }
-        .Taping => { b.arc(pt(17.0, 17.0), 7.6, 0.0, 6.2832, pen); spot(mut b, 17.0, 17.0, 9.0, ink) }
+        .Stack => { frame(mut b, z, 8.5, 13.5, 25.5, 24.0, pen); b.line(at(z, 10.5, 10.4), at(z, 23.5, 10.4), pen); b.line(at(z, 12.5, 7.4), at(z, 21.5, 7.4), pen) }
+        .Tape => { b.arc(at(z, 17.0, 16.0), 7.6 * f, 0.0, 6.2832, pen); spot(mut b, z, 17.0, 16.0, 6.4, ink) }
+        .Record => { b.arc(at(z, 17.0, 17.0), 7.6 * f, 0.0, 6.2832, pen); spot(mut b, z, 17.0, 17.0, 6.4, ink) }
+        .Taping => { b.arc(at(z, 17.0, 17.0), 7.6 * f, 0.0, 6.2832, pen); spot(mut b, z, 17.0, 17.0, 9.0, ink) }
         .Guide => {
-            for y in [10.5f64, 16.0, 21.5] { spot(mut b, 10.0, y, 2.6, ink); b.line(pt(14.0, y), pt(24.5, y), pen) }
+            for y in [10.5f64, 16.0, 21.5] { spot(mut b, z, 10.0, y, 2.6, ink); b.line(at(z, 14.0, y), at(z, 24.5, y), pen) }
         }
         .Gear => {
-            b.arc(pt(17.0, 16.5), 2.7, 0.0, 6.2832, pen)
-            b.arc(pt(17.0, 16.5), 6.0, 0.0, 6.2832, pen)
+            b.arc(at(z, 17.0, 16.5), 2.7 * f, 0.0, 6.2832, pen)
+            b.arc(at(z, 17.0, 16.5), 6.0 * f, 0.0, 6.2832, pen)
             for n in 0..8u64 {
                 let a = n.to_f64() * 0.7853981634
-                b.line(pt(17.0 + 6.4 * std.f64.sin(a), 16.5 - 6.4 * std.f64.cos(a)), pt(17.0 + 7.9 * std.f64.sin(a), 16.5 - 7.9 * std.f64.cos(a)), ui.canvas.StrokeStyle { width: 2.6, ink, caps: ui.CAP_ROUND })
+                b.line(at(z, 17.0 + 6.4 * std.f64.sin(a), 16.5 - 6.4 * std.f64.cos(a)), at(z, 17.0 + 7.9 * std.f64.sin(a), 16.5 - 7.9 * std.f64.cos(a)), ui.canvas.StrokeStyle { width: 2.6 * f, ink, caps: ui.CAP_ROUND })
             }
         }
-        .New => { b.line(pt(17.0, 8.5), pt(17.0, 18.5), pen); b.line(pt(12.5, 14.2), pt(17.0, 18.7), pen); b.line(pt(21.5, 14.2), pt(17.0, 18.7), pen); b.line(pt(10.0, 23.0), pt(24.0, 23.0), pen) }
+        .New => { b.line(at(z, 17.0, 8.5), at(z, 17.0, 18.5), pen); b.line(at(z, 12.5, 14.2), at(z, 17.0, 18.7), pen); b.line(at(z, 21.5, 14.2), at(z, 17.0, 18.7), pen); b.line(at(z, 10.0, 23.0), at(z, 24.0, 23.0), pen) }
         // Up and down, as on a TV remote.
         .Before | .After => {
             let m = if sign is .After { 1.0 } else { -1.0 }
@@ -102,14 +104,16 @@ priv fn paint_sign(mut b: ui.canvas.Ctx, sign: Sign, ink: ui.Color) {
 }
 
 /// A frame with soft corners.
-priv fn frame(mut b: ui.canvas.Ctx, x0: f64, y0: f64, x1: f64, y1: f64, pen: ui.canvas.StrokeStyle) {
+priv fn frame(mut b: ui.canvas.Ctx, z: f64, x0: f64, y0: f64, x1: f64, y1: f64, pen: ui.canvas.StrokeStyle) {
     let r = 2.0
-    b.line(pt(x0 + r, y0), pt(x1 - r, y0), pen); b.line(pt(x0 + r, y1), pt(x1 - r, y1), pen)
-    b.line(pt(x0, y0 + r), pt(x0, y1 - r), pen); b.line(pt(x1, y0 + r), pt(x1, y1 - r), pen)
-    b.quad_bezier(pt(x0, y0 + r), pt(x0, y0), pt(x0 + r, y0), pen); b.quad_bezier(pt(x1 - r, y0), pt(x1, y0), pt(x1, y0 + r), pen)
-    b.quad_bezier(pt(x0, y1 - r), pt(x0, y1), pt(x0 + r, y1), pen); b.quad_bezier(pt(x1 - r, y1), pt(x1, y1), pt(x1, y1 - r), pen)
+    b.line(at(z, x0 + r, y0), at(z, x1 - r, y0), pen); b.line(at(z, x0 + r, y1), at(z, x1 - r, y1), pen)
+    b.line(at(z, x0, y0 + r), at(z, x0, y1 - r), pen); b.line(at(z, x1, y0 + r), at(z, x1, y1 - r), pen)
+    b.quad_bezier(at(z, x0, y0 + r), at(z, x0, y0), at(z, x0 + r, y0), pen); b.quad_bezier(at(z, x1 - r, y0), at(z, x1, y0), at(z, x1, y0 + r), pen)
+    b.quad_bezier(at(z, x0, y1 - r), at(z, x0, y1), at(z, x0 + r, y1), pen); b.quad_bezier(at(z, x1 - r, y1), at(z, x1, y1), at(z, x1, y1 - r), pen)
 }
 
-priv fn spot(mut b: ui.canvas.Ctx, x: f64, y: f64, wide: f32, ink: ui.Color) {
-    b.line(pt(x - 0.05, y), pt(x + 0.05, y), ui.canvas.StrokeStyle { width: wide, ink, caps: ui.CAP_ROUND })
+priv fn spot(mut b: ui.canvas.Ctx, z: f64, x: f64, y: f64, wide: f32, ink: ui.Color) {
+    b.line(pt((x - 0.05) * z, y * z), pt((x + 0.05) * z, y * z), ui.canvas.StrokeStyle { width: wide * z.to_f32(), ink, caps: ui.CAP_ROUND })
 }
+
+priv fn at(z: f64, x: f64, y: f64) -> ui.canvas.Pt { pt(x * z, y * z) }
