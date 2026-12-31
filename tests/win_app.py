@@ -62,6 +62,10 @@ time.sleep(20);dragged=[]
 for fr,to in((965,640),(655,800),(800,590)):drag(fr,to);time.sleep(6);dragged.append(moving());shot(f"9-dragged-{len(dragged)}")
 behind=[int(l.split(" s behind")[0].split()[-1]) for l in open(shots+"/play.log",encoding="utf-8",errors="replace") if "s behind" in l][-3:]
 print("moving after each drag:",dragged,"seconds behind:",behind);dragged.append(max(behind+[0])>=12)
+# Another quality while well behind live: Full HD, then Auto again.
+changed=[]
+for y in(447,481,413):click(915,613);time.sleep(.6);shot(f"9-menu-{y}");click(780,y);time.sleep(9);changed.append(moving());shot(f"9-quality-{y}")
+print("moving after each change of quality while behind:",changed);dragged+=changed
 key(0x47);time.sleep(2);shot("20-guide");click(230,131);time.sleep(9);shot("21-from-start")
 key(0x47);time.sleep(1);click(38,131);time.sleep(3);shot("22-movies");click(200,110);time.sleep(8);shot("23-film")
 click(650,581);time.sleep(6);shot("24-film-skipped")

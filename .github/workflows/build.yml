@@ -100,7 +100,7 @@ jobs:
         run: tools/push_shots.sh shots-windows "dist/Blood IPTV.exe"
         env: { TOKEN: "${{ github.token }}" }
       - shell: pwsh
-        run: Compress-Archive "dist/Blood IPTV.exe",LICENSE Blood-IPTV-windows.zip
+        run: Copy-Item app/icon.ico play-drop.ico; Compress-Archive "dist/Blood IPTV.exe",play-drop.ico,LICENSE Blood-IPTV-windows.zip
       - uses: actions/upload-artifact@v4
         with: { name: windows-app, path: Blood-IPTV-windows.zip }
   linux-app:
