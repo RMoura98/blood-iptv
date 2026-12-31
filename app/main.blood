@@ -623,6 +623,11 @@ priv fn tick(mut d: Desk, hub: Shared<Mutex<blood_iptv.State>>, post: Shared<Mut
         std.sys.Stdio.eprintln("${d.title}: picture after ${waited / 1_000_000} ms")
     }
 
+    if d.left_behind() {
+        std.sys.Stdio.eprintln("${d.title}: live ran ahead, following it")
+        jump(mut d, d.tv.end - 12.0)
+    }
+
     // Each time it runs out of video.
     let dry = d.seen && d.tv.waiting != 0 && d.tv.playing != 0
     if dry && !d.dry { d.waits += 1 }

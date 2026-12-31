@@ -482,14 +482,24 @@ priv fn Follow.opener(mut f: Follow, k: HlsKey, n: u64, via: Via) -> Unlocker ne
 
 priv const WRONG_KEY: str = "the key doesn't open this channel"
 
+/// Which part to fetch first from a list of parts `first..end`. `quiet_s` is how long ago the last one came.
+pub fn next_part(first: u64, end: u64, next: Option<u64>, recent: u64, quiet_s: u64) -> u64 {
+    let from = next ?? return end - recent
+    // The server restarted its numbering, or we fell behind what it still keeps.
+    if from > end + 5 || from < first { return end - recent }
+    // More new parts than there was time for: another server took over, with another numbering. Fetching
+    // them all would put minutes that were on long ago after what is on now.
+    if end > from && end - from > std.u64.saturating_add(quiet_s, 8) { return end - recent }
+    from
+}
+
 /// Downloads the parts of one playlist that are new. Answers only when the channel can't go on.
 priv fn follow(cfg: Config, hub: Shared<Mutex<State>>, id: u64, run: u64, mut t: Tape, mut f: Follow, list: HlsList, via: Via, mut mp4: Rewrap) -> Option<Ending> needs { Outside } {
     let end = list.first + list.parts.len()
     // Sound starts a part earlier: its playlist is read later, so it can already be a part ahead.
     let recent = std.num.min(3 + f.slot, list.parts.len())
-    let from = f.next ?? (end - recent)
-    // The server restarted its numbering, or we fell behind what it still keeps.
-    if from > end + 5 || from < list.first { from = end - recent }
+    let quiet_s = (std.sys.Clock.now() - std.num.min(f.fresh, std.sys.Clock.now())) / SECOND_NS
+    let from = next_part(list.first, end, f.next, recent, if list.ended { std.u64.MAX } else { quiet_s })
     for n in from..std.num.max(end, from) {
         let i = n - list.first
         let address = resolve_url(f.url, list.parts[i])
