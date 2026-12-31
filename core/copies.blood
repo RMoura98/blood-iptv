@@ -1,0 +1,108 @@
+/// Which copy of a channel to play first. Names lie: a "FHD" copy can carry less picture than the
+/// "HD" one next to it. So each copy is measured while it is being watched, which costs the provider
+/// no extra connection, and the next time the channel opens, the copy with the most picture data
+/// goes first.
+namespace blood_iptv
+
+/// How much picture data one copy carried.
+@derive(std.Json)
+pub struct Measure {
+    /// See `Source.mark`.
+    pub copy: u64
+    /// Bits of picture, as if it were all H.264, over `ms` of video. Bits a millisecond are kbit/s.
+    pub bits: u64
+    pub ms: u64
+    /// When it was last measured, in days since 1970.
+    pub day: i64
+}
+
+/// Less video than this says too little.
+priv const ENOUGH_MS: u64 = 30_000
+/// Past this much video, the newest counts for more than the oldest.
+priv const FULL_MS: u64 = 1_800_000
+/// Providers change their streams, so a measurement is forgotten after a while.
+priv const FORGET_DAYS: i64 = 30
+/// Where measurements are kept, inside the buffer folder.
+priv const COPIES: str = "copies.json"
+
+/// Tells this copy from others, also after a restart. The same copy through a backup address has the
+/// same mark. A playlist's address can hold a login, so only its server and last part count.
+pub fn Source.mark(x: Source) -> u64 {
+    if x.stream.len() > 0 { return stable_id("${x.stream}/${x.name}") }
+    let path = x.url[0..x.url.find("?") ?? x.url.len()].clone()
+    let from: u64 = 0
+    for i in 0..path.len() { if path.byte(i) == '/' { from = i + 1 } }
+    stable_id("${safe_name(x.url)}/${path[from..path.len()]}/${x.name}")
+}
+
+/// What a copy with this rank usually carries, in kbit/s. It stands in until the copy is measured,
+/// so a copy that disappoints gives the next one a try.
+priv fn usual(rank: u64) -> u64 {
+    match rank { 0 | 1 => 800, 2 => 1200, 3 => 2500, 4 => 3500, 5 => 5000, 6 => 5500, _ => 6500 }
+}
+
+/// Adds a finished piece to what is known about a copy. `kind` is the picture's stream type.
+pub fn State.measure(mut s: State, copy: u64, kind: u64, bytes: u64, ms: u64, day: i64) {
+    // Radio has no picture, and a copy this computer can't show shouldn't move up.
+    if copy == 0 || kind == 0 || bytes == 0 || ms < 200 || s.blind.contains(kind) { return }
+    // HEVC needs fewer bits for the same picture than H.264, and MPEG-2 more.
+    let bits = match kind { 0x24 | 0x33 => bytes * 8 * 8 / 5, 0x01 | 0x02 => bytes * 4, _ => bytes * 8 }
+    let i = s.measures.find_index({ m => m.copy == copy }) ?? { s.measures.push(Measure { copy, bits: 0, ms: 0, day }); s.measures.len() - 1 }
+    if day - s.measures[i].day > FORGET_DAYS { s.measures[i].bits = 0; s.measures[i].ms = 0 }
+    s.measures[i].bits += bits
+    s.measures[i].ms += ms
+    s.measures[i].day = day
+    if s.measures[i].ms > FULL_MS { s.measures[i].bits /= 2; s.measures[i].ms /= 2 }
+    s.measures_due = true
+}
+
+/// How good a copy is thought to be: its class first, then kbit/s of H.264.
+priv fn State.worth(s: State, x: Source, wanted: str, day: i64) -> u64 {
+    let mark = x.mark()
+    let known = s.measures.find_index({ m => m.copy == mark && m.ms >= ENOUGH_MS && day - m.day <= FORGET_DAYS })
+    let rate = if known is .Some(i) {
+        // With about as much data, twice the pictures a second wins, and then the larger picture.
+        s.measures[i].bits / s.measures[i].ms * (if x.rank >= 6 { 130 } else if x.rank == 5 { 115 } else { 100 }) / 100
+    } else { usual(x.rank) }
+    // Not every computer plays 4K well, so it only comes before SD, unless it is asked for. SD has
+    // too few dots to pass a sharper copy, whatever it carries. A backup has to prove itself.
+    let class: u64 = if wanted.len() > 0 && x.quality == wanted { 2 }
+        else if x.quality == "SD" || (x.rank <= 1 && known is .None) { 0 }
+        else if x.quality == "4K" { 1 } else { 2 }
+    class * 1_000_000 + std.num.min(rate, 999_999)
+}
+
+/// Copies in the order to try them: the wanted quality first, then the most picture data. Equal
+/// copies keep the order of their names.
+pub fn State.order(s: State, sources: Vec<Source>, day: i64) -> Vec<Source> {
+    let rated: Vec<(u64, Source)> = []
+    for x in sources { rated.push((s.worth(x, s.cfg.quality, day), x.clone())) }
+    rated.sort_by { a, b => b.0.cmp(a.0) }
+    let out: Vec<Source> = []
+    for r in rated { out.push(r.1.clone()) }
+    order_for(out, s.cfg.quality)
+}
+
+/// Reads what earlier runs measured.
+pub fn load_measures(cfg: Config, day: i64) -> Vec<Measure> needs { Outside } {
+    let all = std.json.decode<Vec<Measure>>(std.sys.Fs.read_text(std.path.join(buffer_path(cfg), COPIES)) ?? "[]") ?? []
+    let out: Vec<Measure> = []
+    for m in all { if m.ms > 0 && m.ms <= FULL_MS && m.bits < 1_000_000_000_000 && m.day <= day && day - m.day <= FORGET_DAYS { out.push(m.clone()) } }
+    out
+}
+
+/// Saves the measurements if there are new ones.
+pub fn save_measures(hub: Shared<Mutex<State>>) needs { Outside } {
+    let text: Option<(str, str)> = Shared.with_mutex(hub, { mut s =>
+        if !s.measures_due { return .None }
+        s.measures_due = false
+        .Some((std.path.join(buffer_path(s.cfg), COPIES), std.json.encode<Vec<Measure>>(s.measures)))
+    })
+    if text is .Some(t) {
+        // Swapped in whole, so a crash never leaves half a list.
+        if (try std.sys.Fs.write("${t.0}.new", std.bytes.of_str(t.1))) is .Ok(_) { std.sys.Fs.rename("${t.0}.new", t.0) ?? () }
+    }
+}
+
+/// Today, in days since 1970.
+pub fn today() -> i64 needs { Outside } { std.sys.Clock.wall().ns / 86_400_000_000_000 }

@@ -37,6 +37,7 @@ jobs:
         run: brew install ffmpeg
       - run: python3 tests/e2e.py ./blood-iptv
       - run: python3 tests/hevc.py ./blood-iptv
+      - run: python3 tests/copies.py ./blood-iptv
       - run: tar -czf "blood-iptv-${{ matrix.name }}.tar.gz" blood-iptv LICENSE README.md
       - uses: actions/upload-artifact@v4
         with: { name: "${{ matrix.name }}", path: "blood-iptv-${{ matrix.name }}.tar.gz" }

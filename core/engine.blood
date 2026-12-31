@@ -21,6 +21,8 @@ pub fn clear_buffer(dir: str) -> bool needs { Outside } {
 
 /// Serves players on `listener` for as long as the program runs.
 pub fn serve_on(hub: Shared<Mutex<State>>, listener: std.os.Fd) needs { Outside, std.tasks.Tasks, std.os.Libc } {
+    let known = load_measures(Shared.with_mutex(hub, { mut s => s.cfg.clone() }), today())
+    Shared.with_mutex(hub, { mut s => s.measures = known.clone() })
     let starts: std.sync.Channel<(u64, u64)> = std.sync.Channel.new(0)
     defer std.sync.Channel.release(move starts)
     let conns: std.sync.Channel<std.os.Fd> = std.sync.Channel.new(256)
