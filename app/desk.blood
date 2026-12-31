@@ -117,6 +117,10 @@ pub enum Msg {
     Prefer(str)
     Wide
     Narrow
+    /// Into the small window that stays on top, and back.
+    Small
+    /// Moving that window by its picture: 0 begins, 1 goes on, 2 ends.
+    Carry(i32)
     Fold
     /// The mouse moved, which only Linux needs to be told.
     Moved
@@ -226,6 +230,18 @@ pub struct Desk {
     pub dry: bool = false
     pub muted: bool = false
     pub wide: bool = false
+    /// The small window that stays on top is asked for, and whether the window is one already.
+    pub small: bool = false
+    pub shrunk: bool = false
+    /// When to give the window its new size, and since when that has been tried.
+    pub small_due: u64 = 0
+    pub small_since: u64 = 0
+    /// Full screen comes next, once the window has its own size back.
+    pub widen: bool = false
+    pub carrying: bool = false
+    /// The window's size and place before it became small. Only Linux needs to be told.
+    pub was: ui.Size = ui.Size { w: 0.0, h: 0.0 }
+    pub was_at: Option<(f32, f32)> = .None
     /// Only for Linux; see `linux.blood`. A jump that is about to happen, and when.
     pub aim: Option<f64> = .None
     pub aim_due: u64 = 0
@@ -285,7 +301,7 @@ pub fn Desk.star(mut d: Desk, id: u64) {
 
 /// Whether the waiting drop is on screen, which needs a new frame each time.
 pub fn Desk.waiting(d: Desk) -> bool {
-    d.phase is .Loading || (d.phase is .Ready && d.fetching && !d.wide) || (d.phase is .Ready && d.current is .Some(_) && (!d.picture || d.lost))
+    d.phase is .Loading || (d.phase is .Ready && d.fetching && !d.bare()) || (d.phase is .Ready && d.current is .Some(_) && (!d.picture || d.lost))
 }
 
 /// Whether the controls lie over the picture. They go when the mouse rests.
@@ -307,11 +323,14 @@ pub fn usual_rate(tenths: u64) -> u64 {
     0
 }
 
+/// Whether the picture has the window to itself.
+pub fn Desk.bare(d: Desk) -> bool { d.wide || d.small }
+
 /// How wide the left side is.
-pub fn Desk.side(d: Desk) -> f32 { (if d.wide { 0.0 } else { RAIL }) + (if d.has_list() { SIDE } else { 0.0 }) }
+pub fn Desk.side(d: Desk) -> f32 { (if d.bare() { 0.0 } else { RAIL }) + (if d.has_list() { SIDE } else { 0.0 }) }
 
 /// Whether the list or the guide stands beside the picture.
-pub fn Desk.has_list(d: Desk) -> bool { if d.guide && d.channel() is .Some(_) { true } else { !d.wide && !d.memory.folded } }
+pub fn Desk.has_list(d: Desk) -> bool { if d.small { false } else if d.guide && d.channel() is .Some(_) { true } else { !d.wide && !d.memory.folded } }
 
 pub fn Section.index(s: Section) -> u64 { match s { .Tv => 0, .Movies => 1, .Series => 2, .Tapes => 3 } }
 

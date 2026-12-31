@@ -55,5 +55,10 @@ pub extern service Tv {
     fn zone(at: f64) -> i32 = "tv_zone"
     /// Shows or hides the mouse pointer.
     fn pointer(on: i32) = "tv_pointer"
+    /// Makes the window a small one that stays above all others, or gives it its own size back.
+    /// 0 while that has to wait, such as for full screen to end.
+    fn small(on: i32) -> i32 = "tv_small"
+    /// Moves the small window along with the mouse: 0 begins, 1 goes on, 2 ends. Tells whether it moved.
+    fn carry(step: i32) -> i32 = "tv_carry"
     fn state(mut out: TvState) = "tv_state"
 }

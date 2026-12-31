@@ -77,6 +77,26 @@ click(200,325);time.sleep(8);shot("32-no-index");loose=[moving()];click(650,581)
 click(32,72);time.sleep(1);click(200,162);time.sleep(8);shot("28-tv-again")
 # Record what is on, stop, and watch it.
 key(0x52);time.sleep(9);shot("40-recording");key(0x52);time.sleep(2);click(32,204);time.sleep(2);shot("41-recordings");click(200,70);time.sleep(7);shot("42-watching-it")
+# The small window: its size, above another window, moved by its picture, resized by its edge, and back.
+def rect():
+    r=T.RECT();u.GetWindowRect(h,C.byref(r));return r.left,r.top,r.right,r.bottom
+def above():return bool(u.GetWindowLongW(h,-20)&8)
+def pull(x,y,dx,dy):
+    u.SetCursorPos(x-3,y);time.sleep(.2);u.SetCursorPos(x,y);time.sleep(.4);u.mouse_event(2,0,0,0,0);time.sleep(.1)
+    for k in range(21):u.SetCursorPos(x+dx*k//20,y+dy*k//20);time.sleep(.03)
+    time.sleep(.2);u.mouse_event(4,0,0,0,0);time.sleep(.6)
+def near(p,q,by=6):return all(abs(m-n)<=by for m,n in zip(p,q))
+click(32,72);time.sleep(1);click(200,162);time.sleep(8);small={};usual=rect();front(h);key(0x50);time.sleep(2);p=rect();k=u.GetDpiForWindow(h)/96
+small["size"]=near((p[2]-p[0],p[3]-p[1]),(426*k,240*k));small["above"]=above()
+pad=S.Popen(["notepad.exe"]);time.sleep(4);pw=window(pad.pid) or u.GetForegroundWindow();u.ShowWindow(pw,3);front(pw);time.sleep(1.5);shot("70-small-over-notepad")
+u.WindowFromPoint.argtypes=[T.POINT];u.WindowFromPoint.restype=T.HWND;u.GetAncestor.restype=T.HWND
+small["in front of notepad"]=u.GetAncestor(u.WindowFromPoint(T.POINT((p[0]+p[2])//2,(p[1]+p[3])//2)),2)==h
+q=ImageGrab.grab(p).tobytes();time.sleep(1.5);small["runs"]=q!=ImageGrab.grab(p).tobytes()
+pull((p[0]+p[2])//2,(p[1]+p[3])//2-20,-200,-120);r=rect();small["moved"]=near(r,(p[0]-200,p[1]-120,p[2]-200,p[3]-120));shot("71-small-moved")
+pull(r[0]+2,(r[1]+r[3])//2,-160,0);z=rect();wide,high=z[2]-z[0],z[3]-z[1];small["resized"]=wide>r[2]-r[0]+120 and abs(wide*9/16-high)<=8;shot("72-small-resized")
+front(h);key(0x50);time.sleep(2);small["back"]=near(rect(),usual) and not above();shot("73-back")
+key(0x46);time.sleep(3);key(0x50);time.sleep(3);small["from full screen"]=near(rect(),z);key(0x1B);time.sleep(2);small["back again"]=near(rect(),usual);pad.kill()
+print("small window:",small,"first",p,"moved",r,"resized",z,"usual",usual,"now",rect())
 alive=a.poll() is None
 u.PostMessageW(h,0x10,0,0)
 try:print("closed by its own button:",a.wait(10))
@@ -99,4 +119,4 @@ json.dump({"port":8080,"username":"x","password":"y","buffer_dir":".","providers
 log4=open(shots+"/boxed.log","w");b=S.Popen([exe],env=dict(env,BLOOD_IPTV_AUTOPLAY="1"),stderr=log4,stdout=log4);time.sleep(16);shot("60-fragmented-mp4");b.kill();boxed.kill();b.wait()
 boxed=open(shots+"/boxed.log",encoding="utf-8",errors="replace").read();print(boxed)
 fake.kill();log.close();text=open(shots+"/play.log",encoding="utf-8",errors="replace").read();print(text);print(open(shots+"/setup.log").read())
-n=text.count("picture after");print("still running:",alive,"pictures:",n);sys.exit(not(alive and calm and all(dragged) and all(loose) and n>=10 and "picture after" in boxed and "playing PT: RTP1 HD" in text))
+n=text.count("picture after");print("still running:",alive,"pictures:",n);sys.exit(not(alive and all(small.values()) and calm and all(dragged) and all(loose) and n>=10 and "picture after" in boxed and "playing PT: RTP1 HD" in text))

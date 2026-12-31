@@ -121,8 +121,9 @@ jobs:
       - run: tools/linux_deps.sh
       - run: tools/make_deb.sh dist
       # Installed the way a user does, then used.
-      - run: sudo apt-get install -y ./dist/*.deb && sudo apt-get install -y ffmpeg xvfb xdotool imagemagick
+      - run: sudo apt-get install -y ./dist/*.deb && sudo apt-get install -y ffmpeg xvfb xdotool imagemagick openbox wmctrl x11-utils
       - run: xvfb-run -s "-screen 0 1000x650x24" python3 tests/linux_app.py /usr/bin/blood-iptv-app shots
+      - run: xvfb-run -s "-screen 0 1400x900x24" python3 tests/linux_small.py /usr/bin/blood-iptv-app shots
       - if: always() && matrix.name == 'linux-app-x64'
         run: tools/push_shots.sh shots-linux
         env: { TOKEN: "${{ github.token }}" }
